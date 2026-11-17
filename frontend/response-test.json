@@ -1,0 +1,270 @@
+﻿{
+    "task_id":  "6afad89cde93ed84be9197ee",
+    "conversation_id":  "6afad897de93ed84be9197ed",
+    "status":  "completed",
+    "plan":  {
+                 "task_type":  "product_suggestions",
+                 "scope":  "specific_product",
+                 "product_id":  "gid://shopify/Product/15394526363753",
+                 "product_names":  [
+                                       "Croton Plant"
+                                   ],
+                 "goals":  [
+                               "Generate improvement suggestions for Croton Plant"
+                           ],
+                 "requires_research":  false,
+                 "requires_merchant_approval":  false,
+                 "field_filters":  {
+
+                                   },
+                 "merchant_response":  "I will generate improvement suggestions for the Croton Plant.",
+                 "context_product_title":  "Croton Plant",
+                 "selected_product_ids":  [
+                                              "gid://shopify/Product/15394526363753"
+                                          ],
+                 "resolved_products":  [
+                                           {
+                                               "product_id":  "gid://shopify/Product/15394526363753",
+                                               "product_title":  "Croton Plant"
+                                           }
+                                       ]
+             },
+    "result":  {
+                   "task_type":  "product_suggestions",
+                   "message":  "Product improvement suggestions are ready.",
+                   "product":  {
+                                   "product_id":  "gid://shopify/Product/15394526363753",
+                                   "product_title":  "Croton Plant",
+                                   "audit":  {
+                                                 "product_id":  "gid://shopify/Product/15394526363753",
+                                                 "title":  "Croton Plant",
+                                                 "status":  "ACTIVE",
+                                                 "readiness_score":  65,
+                                                 "issue_count":  6,
+                                                 "is_ready":  false,
+                                                 "fields":  [
+                                                                {
+                                                                    "field":  "title",
+                                                                    "value":  "Croton Plant",
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null
+                                                                },
+                                                                {
+                                                                    "field":  "description",
+                                                                    "value":  {
+                                                                                  "text":  "",
+                                                                                  "word_count":  0
+                                                                              },
+                                                                    "status":  "issue",
+                                                                    "issue":  "Description is empty or weak.",
+                                                                    "action":  "Generate a factual customer-facing description."
+                                                                },
+                                                                {
+                                                                    "field":  "category",
+                                                                    "value":  "Uncategorized",
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null
+                                                                },
+                                                                {
+                                                                    "field":  "product_type",
+                                                                    "value":  "Outdoor Plants",
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null
+                                                                },
+                                                                {
+                                                                    "field":  "vendor",
+                                                                    "value":  "GreenRoot",
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null
+                                                                },
+                                                                {
+                                                                    "field":  "tags",
+                                                                    "value":  [
+                                                                                  "Foliage Plants",
+                                                                                  "Outdoor Plants",
+                                                                                  "Plants"
+                                                                              ],
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null
+                                                                },
+                                                                {
+                                                                    "field":  "images",
+                                                                    "value":  {
+                                                                                  "image_count":  1,
+                                                                                  "missing_alt_text":  1
+                                                                              },
+                                                                    "status":  "issue",
+                                                                    "issue":  "1 image(s) have no alt text.",
+                                                                    "action":  "Recommend image upload or suggest factual image alt text."
+                                                                },
+                                                                {
+                                                                    "field":  "sku",
+                                                                    "value":  [
+                                                                                  "GR-OP-003"
+                                                                              ],
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null,
+                                                                    "affected_count":  0
+                                                                },
+                                                                {
+                                                                    "field":  "barcode",
+                                                                    "value":  [
+                                                                                  "8901000000035"
+                                                                              ],
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null,
+                                                                    "affected_count":  0
+                                                                },
+                                                                {
+                                                                    "field":  "price",
+                                                                    "value":  [
+                                                                                  "2.49"
+                                                                              ],
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null,
+                                                                    "affected_count":  0
+                                                                },
+                                                                {
+                                                                    "field":  "compare_at_price",
+                                                                    "value":  [
+                                                                                  null
+                                                                              ],
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null,
+                                                                    "affected_count":  0
+                                                                },
+                                                                {
+                                                                    "field":  "inventory",
+                                                                    "value":  [
+                                                                                  {
+                                                                                      "variant":  "Outdoor",
+                                                                                      "tracked":  true,
+                                                                                      "quantity":  78
+                                                                                  }
+                                                                              ],
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null,
+                                                                    "affected_count":  0
+                                                                },
+                                                                {
+                                                                    "field":  "weight",
+                                                                    "value":  [
+                                                                                  {
+                                                                                      "value":  0.0,
+                                                                                      "unit":  "POUNDS"
+                                                                                  }
+                                                                              ],
+                                                                    "status":  "issue",
+                                                                    "issue":  "1 variant(s) have no valid weight.",
+                                                                    "action":  "Ask the merchant for the actual product weight.",
+                                                                    "affected_count":  1
+                                                                },
+                                                                {
+                                                                    "field":  "shipping",
+                                                                    "value":  {
+                                                                                  "physical_variant_count":  0,
+                                                                                  "shipping_required":  false
+                                                                              },
+                                                                    "status":  "ok",
+                                                                    "issue":  null,
+                                                                    "action":  null
+                                                                },
+                                                                {
+                                                                    "field":  "metafields",
+                                                                    "value":  [
+
+                                                                              ],
+                                                                    "status":  "issue",
+                                                                    "issue":  "No product metafields found.",
+                                                                    "action":  "Suggest relevant product attributes after identifying the product type."
+                                                                },
+                                                                {
+                                                                    "field":  "seo_title",
+                                                                    "value":  "",
+                                                                    "status":  "issue",
+                                                                    "issue":  "SEO title is missing.",
+                                                                    "action":  "Generate an SEO title using verified product facts."
+                                                                },
+                                                                {
+                                                                    "field":  "seo_description",
+                                                                    "value":  "",
+                                                                    "status":  "issue",
+                                                                    "issue":  "SEO description is missing.",
+                                                                    "action":  "Generate an SEO description using verified product facts."
+                                                                }
+                                                            ],
+                                                 "issues":  [
+                                                                {
+                                                                    "field":  "description",
+                                                                    "issue":  "Description is empty or weak.",
+                                                                    "action":  "Generate a factual customer-facing description."
+                                                                },
+                                                                {
+                                                                    "field":  "images",
+                                                                    "issue":  "1 image(s) have no alt text.",
+                                                                    "action":  "Recommend image upload or suggest factual image alt text."
+                                                                },
+                                                                {
+                                                                    "field":  "weight",
+                                                                    "issue":  "1 variant(s) have no valid weight.",
+                                                                    "action":  "Ask the merchant for the actual product weight."
+                                                                },
+                                                                {
+                                                                    "field":  "metafields",
+                                                                    "issue":  "No product metafields found.",
+                                                                    "action":  "Suggest relevant product attributes after identifying the product type."
+                                                                },
+                                                                {
+                                                                    "field":  "seo_title",
+                                                                    "issue":  "SEO title is missing.",
+                                                                    "action":  "Generate an SEO title using verified product facts."
+                                                                },
+                                                                {
+                                                                    "field":  "seo_description",
+                                                                    "issue":  "SEO description is missing.",
+                                                                    "action":  "Generate an SEO description using verified product facts."
+                                                                }
+                                                            ]
+                                             },
+                                   "suggestions":  {
+                                                       "product_id":  "gid://shopify/Product/15394526363753",
+                                                       "product_title":  "Croton Plant",
+                                                       "title_suggestion":  "Croton Plant",
+                                                       "description_suggestion":  "The Croton Plant is available as an outdoor plant from GreenRoot.",
+                                                       "product_type_suggestion":  "Outdoor Plants",
+                                                       "category_suggestion":  "Uncategorized",
+                                                       "tags_suggestion":  [
+                                                                               "Foliage Plants",
+                                                                               "Outdoor Plants",
+                                                                               "Plants"
+                                                                           ],
+                                                       "seo_title_suggestion":  "Croton Plant",
+                                                       "seo_description_suggestion":  "Shop the Croton Plant from GreenRoot.",
+                                                       "image_alt_suggestions":  [
+
+                                                                                 ],
+                                                       "missing_information":  [
+                                                                                   "What are the dimensions or size of the Croton Plant?",
+                                                                                   "Are there any specific care or watering instructions for this outdoor plant?"
+                                                                               ],
+                                                       "explanations":  [
+                                                                            "Retained the original product title, vendor, product type, category, and tags as provided in the source data.",
+                                                                            "Drafted a simple description and SEO metadata using only the provided facts without inventing unsupported features.",
+                                                                            "Listed missing information questions to prompt the merchant for details needed to create a more comprehensive product description."
+                                                                        ]
+                                                   }
+                               },
+                   "shopify_updated":  false,
+                   "approval_required":  false
+               }
+}
