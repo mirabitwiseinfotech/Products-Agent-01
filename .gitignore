@@ -38,3 +38,6 @@ backups/
 *.bak
 backups/
 
+
+# Local archive files
+*.zip
