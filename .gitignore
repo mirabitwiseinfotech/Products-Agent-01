@@ -33,3 +33,8 @@ Thumbs.db
 
 # Existing local backups
 backups/
+
+# Local backup and archive files
+*.bak
+backups/
+
