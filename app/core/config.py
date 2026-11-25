@@ -19,6 +19,12 @@ class Settings(BaseSettings):
 
     SHOPIFY_API_VERSION: str = "2026-07"
 
+    SHOPIFY_TOKEN_ENCRYPTION_KEY: SecretStr = SecretStr("")
+
+    SHOPIFY_SCOPES: str = "read_products,write_products"
+
+    SHOPIFY_REDIRECT_URI: str = ""
+
     # Deprecated compatibility setting.
     # The new authentication manager does not use this.
     SHOPIFY_ADMIN_ACCESS_TOKEN: str = ""
@@ -67,6 +73,13 @@ class Settings(BaseSettings):
 
     GROQ_MODELS: str = ""
 
+    # Image Generation Configuration
+    IMAGE_GENERATION_PROVIDER: str = "gemini"
+    IMAGE_GENERATION_MODEL: str = "gemini-2.5-flash-image"
+    IMAGE_GENERATION_API_KEY: str = ""
+    IMAGE_VISION_MODEL: str = "gemini-3.5-flash-lite"
+    IMAGE_STORAGE_DIR: str = "static/generated_images"
+
     # -----------------------------------------
     # FRONTEND CONFIGURATION
     # -----------------------------------------
@@ -80,6 +93,16 @@ class Settings(BaseSettings):
     MAX_PRODUCTS_PER_AUDIT: int = 50
 
     MIN_DESCRIPTION_WORDS: int = 35
+
+    # -----------------------------------------
+    # CONVERSATION & CHAT CONFIGURATION
+    # -----------------------------------------
+
+    CONVERSATION_HISTORY_LIMIT: int = 50
+
+    PLANNER_MAX_HISTORY_MESSAGES: int = 20
+
+    PLANNER_MAX_HISTORY_CHARS: int = 12000
 
     # -----------------------------------------
     # ENVIRONMENT CONFIGURATION

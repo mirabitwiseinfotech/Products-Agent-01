@@ -80,7 +80,7 @@ from app.agent.workflows.merchant_request import (
 def _is_new_catalog_request(message: str) -> bool:
     """True when a message clearly starts fresh catalog-level work."""
     intent = classify_message(message)
-    if intent in {"catalog_audit", "catalog_suggestions"}:
+    if intent in {"catalog_audit", "catalog_improvement", "catalog_suggestions"}:
         return True
     value = _normalize_message(message)
     if re.search(
@@ -92,16 +92,22 @@ def _is_new_catalog_request(message: str) -> bool:
         re.search(r"\b(improve|optimize|fix|find|identify)\b", value)
         and re.search(r"\b(my )?(shopify )?(catalog|all products|products)\b", value)
     )
-def _scope_repository_function(function, application_id):
-    """Return an application-scoped repository callback."""
-    if application_id is None:
+
+
+def _scope_repository_function(function, application_id=None, shop_domain=None):
+    """Return an application and store-scoped repository callback."""
+    if application_id is None and shop_domain is None:
         return function
 
     def scoped(*args, **kwargs):
-        kwargs["application_id"] = application_id
+        if application_id is not None:
+            kwargs["application_id"] = application_id
+        if shop_domain is not None:
+            kwargs["shop_domain"] = shop_domain
         return function(*args, **kwargs)
 
     return scoped
+
 
 def _task_result(task: dict) -> dict:
     result = task.get("result") or {}
@@ -111,6 +117,7 @@ def _task_result(task: dict) -> dict:
 
     return result
 
+
 def _save_response(
     task_id: str,
     conversation_id: str,
@@ -119,9 +126,12 @@ def _save_response(
     result: dict,
     *,
     application_id: str | None = None,
+    shop_domain: str | None = None,
 ):
     scoped_save_message = _scope_repository_function(
-        save_message, application_id
+        save_message,
+        application_id=application_id,
+        shop_domain=shop_domain,
     )
 
     scoped_save_message(
@@ -141,18 +151,24 @@ def _save_response(
         },
     }
 
+
 def _supersede_stale_research_task(
     conversation_id: str,
     new_task_id: str,
     application_id: str | None = None,
+    shop_domain: str | None = None,
 ):
     """Retire stale conversational workflows without deleting their history."""
 
     scoped_get_active_task = _scope_repository_function(
-        get_active_task, application_id
+        get_active_task,
+        application_id=application_id,
+        shop_domain=shop_domain,
     )
     scoped_transition_task = _scope_repository_function(
-        transition_task, application_id
+        transition_task,
+        application_id=application_id,
+        shop_domain=shop_domain,
     )
 
     previous = scoped_get_active_task(conversation_id)
@@ -186,15 +202,19 @@ def _supersede_stale_research_task(
         },
     )
 
+
 async def _start_selected_products_proposal_workflow(
     message: str,
     conversation_id: str,
     source_task: dict,
     candidates: list,
     application_id: str | None = None,
+    shop_domain: str | None = None,
 ):
     scoped = lambda function: _scope_repository_function(
-        function, application_id
+        function,
+        application_id=application_id,
+        shop_domain=shop_domain,
     )
 
     return await _start_selected_products_proposal_workflow_impl(
@@ -210,17 +230,24 @@ async def _start_selected_products_proposal_workflow(
                 conversation_id,
                 new_task_id,
                 application_id=application_id,
+                shop_domain=shop_domain,
             )
         ),
     )
+
+
 async def _answer_catalog_suggestions(
     message: str,
     conversation_id: str,
     requested_limit: int | None = None,
     application_id: str | None = None,
+    shop_domain: str | None = None,
+    shopify_client=None,
 ):
     scoped = lambda function: _scope_repository_function(
-        function, application_id
+        function,
+        application_id=application_id,
+        shop_domain=shop_domain,
     )
 
     return await _answer_catalog_suggestions_impl(
@@ -235,46 +262,122 @@ async def _answer_catalog_suggestions(
                 conversation_id,
                 new_task_id,
                 application_id=application_id,
+                shop_domain=shop_domain,
             )
         ),
-        audit_catalog_fn=audit_catalog_tool,
-        get_suggestions_fn=get_suggestions_tool,
+        audit_catalog_fn=lambda **kwargs: audit_catalog_tool(
+            shopify_client=shopify_client,
+            application_id=application_id,
+            **kwargs,
+        ),
+        get_suggestions_fn=lambda product_id: get_suggestions_tool(
+            product_id,
+            shopify_client=shopify_client,
+        ),
     )
 
-async def _approve_proposal_action(proposal_id: str, **action_context):
+
+async def _approve_proposal_action(
+    proposal_id: str,
+    shopify_client=None,
+    shop_domain=None,
+    application_id=None,
+    **action_context,
+):
     if action_context:
-        return await approve_description_proposal_bound(
+        res = await approve_description_proposal_bound(
             proposal_id,
+            shopify_client=shopify_client,
+            shop_domain=shop_domain,
+            application_id=application_id,
             **action_context,
         )
-    return await approve_description_proposal(proposal_id)
-
-
-def _reject_proposal_action(proposal_id: str, **action_context):
-    if action_context:
-        return reject_description_proposal_bound(
+    else:
+        res = await approve_description_proposal(
             proposal_id,
+            shopify_client=shopify_client,
+            shop_domain=shop_domain,
+            application_id=application_id,
+        )
+
+    if application_id and shop_domain and isinstance(res, dict) and res.get("approval_status") == "approved":
+        try:
+            from app.agent.memory_service import learn_from_proposal_approval
+            proposal_details = get_proposal_details(proposal_id)
+            if proposal_details:
+                learn_from_proposal_approval(application_id, shop_domain, proposal_details)
+        except Exception:
+            pass
+
+    return res
+
+
+def _reject_proposal_action(
+    proposal_id: str,
+    shop_domain=None,
+    application_id=None,
+    message=None,
+    **action_context,
+):
+    if action_context:
+        res = reject_description_proposal_bound(
+            proposal_id,
+            shop_domain=shop_domain,
+            application_id=application_id,
             **action_context,
         )
-    return reject_description_proposal(proposal_id)
+    else:
+        res = reject_description_proposal(
+            proposal_id,
+            shop_domain=shop_domain,
+            application_id=application_id,
+        )
+
+    if application_id and shop_domain and message and len(str(message).strip()) > 5:
+        try:
+            from app.agent.memory_service import learn_from_merchant_feedback
+            learn_from_merchant_feedback(application_id, shop_domain, str(message).strip())
+        except Exception:
+            pass
+
+    return res
 
 
-async def _verify_proposal_action(proposal_id: str, **action_context):
+async def _verify_proposal_action(
+    proposal_id: str,
+    shopify_client=None,
+    shop_domain=None,
+    application_id=None,
+    **action_context,
+):
     if action_context:
         return await verify_proposal_update_bound(
             proposal_id,
+            shopify_client=shopify_client,
+            shop_domain=shop_domain,
+            application_id=application_id,
             **action_context,
         )
-    return await verify_proposal_update(proposal_id)
+    return await verify_proposal_update(
+        proposal_id,
+        shopify_client=shopify_client,
+        shop_domain=shop_domain,
+    )
+
 
 async def _handle_active_task(
     message: str,
     conversation_id: str,
     active_task: dict,
     application_id: str | None = None,
+    shop_domain: str | None = None,
+    shopify_client=None,
+    store_profile: dict | None = None,
 ):
     scoped = lambda function: _scope_repository_function(
-        function, application_id
+        function,
+        application_id=application_id,
+        shop_domain=shop_domain,
     )
 
     return await _handle_active_task_impl(
@@ -287,11 +390,14 @@ async def _handle_active_task(
             *args,
             **kwargs,
             application_id=application_id,
+            shop_domain=shop_domain,
         ),
         get_task_fn=scoped(get_task),
         confirm_fn=lambda **kwargs: confirm_merchant_task(
             **kwargs,
             application_id=application_id,
+            shop_domain=shop_domain,
+            shopify_client=shopify_client,
         ),
         transition_fn=scoped(transition_task),
         is_new_catalog_request_fn=_is_new_catalog_request,
@@ -300,30 +406,70 @@ async def _handle_active_task(
         is_yes_fn=_is_yes,
         is_no_fn=_is_no,
         is_reject_fn=_is_reject,
-        approve_proposal_fn=_approve_proposal_action,
-        reject_proposal_fn=_reject_proposal_action,
-        verify_proposal_fn=_verify_proposal_action,
+        approve_proposal_fn=lambda proposal_id, **kwargs: _approve_proposal_action(
+            proposal_id,
+            shopify_client=shopify_client,
+            shop_domain=shop_domain,
+            application_id=application_id,
+            **kwargs,
+        ),
+        reject_proposal_fn=lambda proposal_id, **kwargs: _reject_proposal_action(
+            proposal_id,
+            shop_domain=shop_domain,
+            application_id=application_id,
+            **kwargs,
+        ),
+        verify_proposal_fn=lambda proposal_id, **kwargs: _verify_proposal_action(
+            proposal_id,
+            shopify_client=shopify_client,
+            shop_domain=shop_domain,
+            application_id=application_id,
+            **kwargs,
+        ),
         update_decision_fn=_update_proposal_decision,
         pending_proposal_fn=_handle_pending_proposal,
         normalize_message_fn=_normalize_message,
         process_next_product_fn=lambda task_id: process_next_product(
             task_id,
             application_id=application_id,
+            shop_domain=shop_domain,
+            shopify_client=shopify_client,
         ),
-        format_evidence_response_fn=format_stored_evidence_response,
+        format_evidence_response_fn=format_evidence_response_fn if 'format_evidence_response_fn' in locals() else format_stored_evidence_response,
     )
+
+
 async def run_merchant_agent(
     message: str,
     conversation_id: str | None = None,
     application_id: str | None = None,
+    shop_domain: str | None = None,
+    shopify_client=None,
+    store_profile: dict | None = None,
+    scope: str | None = None,
+    product_ids: list[str] | None = None,
+    target_fields: list[str] | None = None,
 ):
+    # Conservative learning: record explicit merchant preference statements into store memory
+    if application_id and shop_domain and message:
+        try:
+            from app.agent.memory_service import learn_from_merchant_instruction
+            learn_from_merchant_instruction(application_id, shop_domain, message)
+        except Exception:
+            pass
+
     scoped = lambda function: _scope_repository_function(
-        function, application_id
+        function,
+        application_id=application_id,
+        shop_domain=shop_domain,
     )
 
     return await _run_merchant_request_impl(
         message,
         conversation_id,
+        scope=scope,
+        product_ids=product_ids,
+        target_fields=target_fields,
         validate_conversation_fn=scoped(validate_conversation),
         classify_message_fn=classify_message,
         save_message_fn=scoped(save_message),
@@ -334,6 +480,8 @@ async def run_merchant_agent(
                 *args,
                 **kwargs,
                 application_id=application_id,
+                shop_domain=shop_domain,
+                shopify_client=shopify_client,
             )
         ),
         is_selected_products_proposal_request_fn=_is_selected_products_proposal_request,
@@ -345,6 +493,7 @@ async def run_merchant_agent(
                 *args,
                 **kwargs,
                 application_id=application_id,
+                shop_domain=shop_domain,
             )
         ),
         get_active_task_fn=scoped(get_active_task),
@@ -353,9 +502,16 @@ async def run_merchant_agent(
             *args,
             **kwargs,
             application_id=application_id,
+            shop_domain=shop_domain,
+            shopify_client=shopify_client,
+            store_profile=store_profile,
         ),
         get_conversation_messages_fn=scoped(get_conversation_messages),
-        understand_merchant_request_fn=understand_merchant_request,
+        understand_merchant_request_fn=lambda *args, **kwargs: understand_merchant_request(
+            *args,
+            store_profile=store_profile,
+            **kwargs,
+        ),
         normalize_message_fn=_normalize_message,
         create_task_fn=scoped(create_task),
         supersede_stale_research_task_fn=lambda conversation_id, new_task_id: (
@@ -363,16 +519,47 @@ async def run_merchant_agent(
                 conversation_id,
                 new_task_id,
                 application_id=application_id,
+                shop_domain=shop_domain,
             )
         ),
         update_task_fn=scoped(update_task),
-        audit_catalog_tool_fn=audit_catalog_tool,
+        audit_catalog_tool_fn=lambda **kwargs: audit_catalog_tool(
+            shopify_client=shopify_client,
+            application_id=application_id,
+            **kwargs,
+        ),
         prioritize_description_products_fn=prioritize_description_products,
-        inspect_product_tool_fn=inspect_product_tool,
-        get_suggestions_tool_fn=get_suggestions_tool,
-        search_products_by_name_fn=search_products_by_name,
+        inspect_product_tool_fn=lambda product_id: inspect_product_tool(
+            product_id,
+            shopify_client=shopify_client,
+        ),
+        get_suggestions_tool_fn=lambda product_id: get_suggestions_tool(
+            product_id,
+            shopify_client=shopify_client,
+        ),
+        search_products_by_name_fn=lambda *args, **kwargs: search_products_by_name(
+            *args,
+            shopify_client=shopify_client,
+            **kwargs,
+        ),
         transition_task_fn=scoped(transition_task),
-        create_shopify_facts_proposal_fn=create_shopify_facts_proposal_for_task,
-        get_proposal_status_fn=get_proposal_status,
-        get_proposal_details_fn=get_proposal_details,
+        create_shopify_facts_proposal_fn=lambda product_id, **kwargs: create_shopify_facts_proposal_for_task(
+            product_id,
+            application_id=kwargs.pop("application_id", application_id),
+            shop_domain=kwargs.pop("shop_domain", shop_domain),
+            shopify_client=kwargs.pop("shopify_client", shopify_client),
+            **kwargs,
+        ),
+        get_proposal_status_fn=lambda proposal_id: get_proposal_status(
+            proposal_id,
+            shopify_client=shopify_client,
+            shop_domain=shop_domain,
+            application_id=application_id,
+        ),
+        get_proposal_details_fn=lambda *args, **kwargs: get_proposal_details(
+            *args,
+            shop_domain=shop_domain,
+            application_id=application_id,
+            **kwargs,
+        ),
     )

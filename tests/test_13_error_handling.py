@@ -1,14 +1,32 @@
 
 import pytest
 from fastapi.testclient import TestClient
-
+from app.integrations.auth import authenticate_application
 from app.main import app
 from app.api.v1 import agent_chat
 
 
 client = TestClient(app)
 
+@pytest.fixture(autouse=True)
+def authenticated_test_application():
+    app.dependency_overrides[authenticate_application] = lambda: {
+        "application_id": "error-test-app",
+        "name": "Error Test Application",
+        "connection_types": ["rest"],
+        "permissions": [
+            "catalog:read",
+            "audit:read",
+            "proposals:read",
+            "proposals:write",
+            "tasks:read",
+            "tasks:confirm",
+        ],
+    }
 
+    yield
+
+    app.dependency_overrides.pop(authenticate_application, None)
 def test_empty_message_returns_validation_error():
     response = client.post(
         "/api/v1/agent-chat/message",
@@ -64,7 +82,7 @@ def test_invalid_research_request_is_rejected():
 
 
 def test_unknown_conversation_returns_not_found(monkeypatch):
-    def fake_get_messages(conversation_id, limit=20):
+    def fake_get_messages(conversation_id, limit=20, application_id=None):
         raise ValueError("Conversation not found.")
 
     monkeypatch.setattr(

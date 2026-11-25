@@ -39,6 +39,7 @@ _PRODUCT_QUERY_WORDS = {
     "without","numeric", "issue", "issues", "isuue", "isuues","improve", "improvement", 
     "improvements","improving", "problem", "problems",
 "quality", "better", "enhance", "enhancement",
+    "prepare", "preparing", "using", "use", "used", "make", "draft", "create", "generate", "generating",
 }
 
 
@@ -119,6 +120,7 @@ def match_products_by_name(products: list[dict], names: list[str]) -> list[dict]
             product_id, product = next(iter(unique.items()))
             seen.add(product_id)
             matches.append({
+                "requested_name": requested_name,
                 "product_id": product_id,
                 "product_gid": product_id,
                 "numeric_product_id": product_id.rstrip("/").split("/")[-1],
@@ -276,10 +278,18 @@ async def search_products_by_name(
             return results
 
     queries = list(names or [])
-    if message:
-        message_query = _product_title_query_from_message(message)
-        if message_query and len(queries) <= 1:
-            queries = [message_query]
+    if not queries and message:
+        from app.agent.workflows.product_matcher import extract_explicit_product_names
+        extracted = extract_explicit_product_names(message)
+        if extracted:
+            queries = extracted
+        else:
+            message_query = _product_title_query_from_message(message)
+            if message_query:
+                queries = [message_query]
+    elif queries and message:
+        # Preserve existing explicit queries
+        pass
 
     if callable(product_search) and queries:
         matches = []
@@ -414,6 +424,7 @@ async def run_product_audit(
     audit_collection,
     settings,
     progress_callback=None,
+    application_id: str | None = None,
 ):
     scan_error = None
     try:
@@ -440,10 +451,13 @@ async def run_product_audit(
         else "partial"
     )
     report["created_at"] = datetime.now(timezone.utc)
+    resolved_store = getattr(shopify_client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN
     saved_report = {
         **report,
-        "store": settings.SHOPIFY_STORE_DOMAIN,
+        "store": resolved_store,
     }
+    if application_id is not None:
+        saved_report["application_id"] = str(application_id).strip()
     result = audit_collection.insert_one(saved_report)
     report["audit_id"] = str(result.inserted_id)
     return report

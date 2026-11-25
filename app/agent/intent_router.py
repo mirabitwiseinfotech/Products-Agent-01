@@ -7,11 +7,36 @@ import re
 
 
 def normalize_message(message: str) -> str:
-    return re.sub(
+    val = re.sub(
         r"\s+",
         " ",
         (message or "").strip().casefold()
     )
+    if not val:
+        return ""
+
+    # Contextual typo normalization for recognizable merchant issue patterns
+    # 1. "miss description" / "description is miss" -> missing description
+    val = re.sub(r"\bmiss\s+descriptions?\b", "missing description", val)
+    val = re.sub(r"\bdescriptions?\s+(?:is|are)\s+miss\b", "description is missing", val)
+    val = re.sub(r"\bdescriptions?\s+miss\b", "description missing", val)
+
+    # 2. "weak descripton" / "missing descrption" -> weak/missing description
+    val = re.sub(r"\bdescripton(s?)\b", r"description\1", val)
+    val = re.sub(r"\bdescrption(s?)\b", r"description\1", val)
+
+    # 3. "missing tage" / "miss tags" -> missing tags
+    val = re.sub(r"\bmissing\s+tage\b", "missing tags", val)
+    val = re.sub(r"\bmiss\s+tags?\b", "missing tags", val)
+    val = re.sub(r"\btags?\s+(?:is|are)\s+miss\b", "tags are missing", val)
+
+    # 4. Images / titles typo patterns
+    val = re.sub(r"\bmiss\s+images?\b", "missing images", val)
+    val = re.sub(r"\bimages?\s+(?:is|are)\s+miss\b", "images are missing", val)
+    val = re.sub(r"\bmiss\s+titles?\b", "missing title", val)
+    val = re.sub(r"\btitles?\s+(?:is|are)\s+miss\b", "title is missing", val)
+
+    return val
 
 
 
@@ -60,17 +85,25 @@ def classify_message(message: str) -> str | None:
 
     # Suggestions for a limited set of catalog products.
     # Product-ID-specific requests are left to the planner.
+    # Exclude explicit creation/improvement instructions like "Generate image suggestions for all products"
     asks_for_suggestions = bool(
      re.search(
           r"\b(suggestions?|suggetions?|suggetion|recommendations?|ideas)\b",
           value,
       )
+      and not re.search(r"\b(generate|improve|create|make|build|optimize|enhance)\b", value)
    )
     mentions_multiple_products = bool(
         re.search(r"\b(products|items|catalog)\b", value)
     )
+    from app.agent.workflows.product_matcher import (
+        _has_explicit_product_target,
+        extract_explicit_product_names,
+    )
     names_product_after_for = bool(
-        re.search(
+        _has_explicit_product_target(value)
+        or bool(extract_explicit_product_names(value))
+        or re.search(
             r"\bfor\s+(?!my\b|all\b|these\b|those\b|selected\b|"
             r"this\b|that\b|same\b|first\b|second\b|third\b|next\b|"
             r"remaining\b|above\b|products?\b|items?\b|catalog\b)[a-z0-9]",
@@ -92,7 +125,7 @@ def classify_message(message: str) -> str | None:
     asks_to_create_proposal = bool(
         mentions_proposal
         and re.search(
-            r"\b(create|generate|make|draft)\b|"
+            r"\b(create|generate|make|draft|prepare|build|write|setup|set up)\b|"
             r"\bnew\s+(?:seo\s+)?(?:title\s+)?proposal\b",
             value,
         )
@@ -136,6 +169,18 @@ def classify_message(message: str) -> str | None:
     if asks_about_proposal_status:
         return "proposal_status_question"
 
+    asks_to_improve_catalog = bool(
+        re.search(
+            r"\b(improve|rewrite|optimi[sz]e|fix|enhance|generate|suggest)\b",
+            value,
+        )
+        and re.search(r"\b(products|catalog|all affected|all incomplete)\b", value)
+        and not names_product_after_for
+        and not names_one_product_id
+    )
+    if asks_to_improve_catalog:
+        return "catalog_improvement"
+
     mentions_catalog_products = bool(
         re.search(r"\b(products|items?|catalog)\b", value)
     )
@@ -148,28 +193,43 @@ def classify_message(message: str) -> str | None:
     mentions_issue_condition = bool(
         re.search(
             r"\b(issues?|problems?|need(?:s|ed)? attention|attention|"
-            r"missing|without|weak|incomplete|not ready|invalid|ready)\b",
+            r"missing|without|weak|poor|low[- ]quality|empty|no|incomplete|not ready|invalid|ready|"
+            r"optimi[sz]ed|good|excellent|acceptable|updated|recent)\b",
             value,
         )
     )
+    if (
+        mentions_catalog_products
+        and asks_for_issue_count
+        and not mentions_issue_condition
+    ):
+        return "catalog_product_count"
+
     asks_for_issue_list = bool(
         re.search(
             r"\b(show|list|give me|find|search|which|what|need|needs|worst|top)\b",
             value,
         )
     )
+    asks_direct_issue_filter = bool(
+        re.search(
+            r"^(?:show|find|list|get|which|what)?\s*(?:missing|without|weak|poor|low[- ]quality|empty|no)\s+(?:descriptions?|seo|tags?|images?|titles?)[.?!]*$",
+            value,
+        )
+    )
     if (
-        mentions_catalog_products
+        (mentions_catalog_products or asks_direct_issue_filter)
         and not mentions_proposal
         and (mentions_issue_condition or re.search(r"\bworst\b", value))
-        and (asks_for_issue_count or asks_for_issue_list)
+        and (asks_for_issue_count or asks_for_issue_list or asks_direct_issue_filter)
     ):
         if asks_for_issue_count:
             return "catalog_issue_count"
         specific_issue_filter = bool(
             re.search(
-                r"\b(descriptions?|seo|images?|photos?|alt[\s-]*text|"
-                r"tags?|weights?|incomplete|ready|attention|not ready)\b",
+                r"\b(titles?|descriptions?|seo|images?|photos?|alt[\s-]*text|"
+                r"tags?|weights?|incomplete|ready|attention|not ready|"
+                r"optimi[sz]ed|good|excellent|acceptable|updated|recent)\b",
                 value,
             )
         )
@@ -223,14 +283,16 @@ def classify_message(message: str) -> str | None:
     ):
         return "stop"
 
-    # Follow-up about existing research
-    if re.search(
+    # Follow-up about existing research or proposal
+    if not names_product_after_for and re.search(
         r"\b(verified facts?|facts? (?:(?:are|that are) )verified|"
         r"research sources|sources|evidence|unsupported claims?|"
         r"what did (?:you|the agent) find|what (?:facts|information) "
         r"(?:(?:that )?(?:are|is) )?(?:verified|missing)|what is missing|"
         r"original description|proposed description|"
-        r"show.*proposal|review.*proposals?|proposal details)\b",
+        r"what(?:'s|\s+is)\s+the\s+proposal|show.*proposal|view.*proposals?|"
+        r"review.*proposals?|proposal details|current and proposed|"
+        r"proposed updates?)\b",
         value
     ):
         return "active_context_question"
@@ -238,7 +300,7 @@ def classify_message(message: str) -> str | None:
     asks_product_action = bool(re.search(
         r"\b(show|find|search|audit|inspect|check|compare|improve|"
         r"optimi[sz]e|update|updated|change|changes|explain|missing|readiness|details?|suggestions?|"
-        r"recommendations?|images?|photos?|description|seo)\b",
+        r"recommendations?|images?|photos?|description|seo|issues?|problems?)\b",
         value,
     ))
     # Product-ID-specific instructions are handled by the planner,
@@ -247,3 +309,261 @@ def classify_message(message: str) -> str | None:
         return "product_request"
 
     return None
+
+
+def classify_product_intent(message: str) -> dict:
+    """
+    Classify merchant product instructions into distinct operational workflows:
+    - image inspection and improvement
+    - description improvement
+    - SEO improvement
+    - tags and product type improvement
+    - general readiness suggestions
+    - combined full improvement
+    """
+    value = normalize_message(message)
+    if not value:
+        return {
+            "improvement_type": "general",
+            "target_fields": [],
+            "action_type": "inspect",
+            "is_image_request": False,
+        }
+
+    # Specific Image Intent: image, photo, picture, media, alt text, photography, image prompt
+    mentions_image = bool(re.search(
+        r"\b(images?|photos?|pictures?|media|alt[\s-]*text|featured[\s-]*image|photography|photographs?|picture\s+is\s+not\s+good|suitable\s+image|image[\s-]*prompts?|photo[\s-]*prompts?|prompts?)\b",
+        value,
+    ))
+    mentions_missing_info = bool(re.search(
+        r"\b(missing\s+(?:information|fields?|data|details?)|incomplete\s+(?:information|fields?|data|details?|product)|what(?:\s+information)?\s+is\s+missing|find\s+missing|check\s+missing|fields?\s+need(?:ing)?\s+attention|needs?\s+attention)\b",
+        value,
+    ))
+    mentions_description = bool(re.search(
+        r"\b(descriptions?|copy|body text|writeup|product copy)\b",
+        value,
+    ))
+    mentions_seo = bool(re.search(
+        r"\b(seo|meta[\s-]*title|meta[\s-]*description|meta[\s-]*tags?|search engine|seo title|seo description)\b",
+        value,
+    ))
+    mentions_title = bool(re.search(
+        r"\b(titles?|headline|product\s+name|product\s+title)\b",
+        value,
+    ) and not re.search(r"\b(?:meta|seo)\s+titles?\b", value))
+    mentions_tags_only = bool(re.search(
+        r"\btags?\b",
+        value,
+    ) and not re.search(r"\bmeta[\s-]*tags?\b", value)
+      and not re.search(r"\b(product[\s-]*type|category|type)\b", value))
+    mentions_tags_type = bool(re.search(
+        r"\b(tags?|product[\s-]*type|category|type)\b",
+        value,
+    ) and not re.search(r"\bmeta[\s-]*tags?\b", value))
+    is_mutation = bool(re.search(
+        r"\b(change|update|improve|optimize|optimi[sz]e|replace|fix|new|upload|add|modify|set|rewrite|draft|create|prepare|generate|suggest|suggest a better image|suggest better image)\b",
+        value,
+    ))
+    is_inspection = bool(re.search(
+        r"\b(inspect|check|view|show|audit|review|examine|what is|how is|look at|details?|issues?|problems?|what should i improve|what can i improve)\b",
+        value,
+    ))
+    is_suggestion = bool(re.search(
+        r"\b(suggestions?|suggetions?|recommendations?|ideas?|readiness)\b",
+        value,
+    ))
+
+    # Combined / full revamp intent takes precedence when "all issues" or "all fields" or "all incomplete" is asked
+    is_combined = bool(re.search(
+        r"\b(all fields|all issues|every issue|everything|complete|full revamp|total|entire|both|all incomplete products?|all incomplete)\b",
+        value,
+    ) and re.search(
+        r"\b(improve|update|fix|change|optimize|overhaul|revamp|resolve)\b",
+        value,
+    ))
+    if is_combined:
+        return {
+            "improvement_type": "combined",
+            "target_fields": ["descriptionHtml", "seo", "tags", "title", "media"],
+            "action_type": "improve",
+            "is_image_request": True,
+        }
+
+    # Explicit single or paired field checks
+    if mentions_title and not mentions_description and not mentions_seo and not mentions_image and not mentions_tags_type:
+        return {
+            "improvement_type": "title",
+            "target_fields": ["title"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_tags_only and not mentions_description and not mentions_seo and not mentions_image and not mentions_title:
+        return {
+            "improvement_type": "tags",
+            "target_fields": ["tags"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_description and mentions_seo and not mentions_image and not mentions_title:
+        return {
+            "improvement_type": "description_and_seo",
+            "target_fields": ["descriptionHtml", "seo"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_description and not mentions_seo and not mentions_image and not mentions_tags_type and not mentions_title:
+        return {
+            "improvement_type": "description",
+            "target_fields": ["descriptionHtml"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_seo and not mentions_description and not mentions_image and not mentions_tags_type and not mentions_title:
+        return {
+            "improvement_type": "seo",
+            "target_fields": ["seo"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_image and not mentions_description and not mentions_seo and not mentions_tags_type and not mentions_title:
+        return {
+            "improvement_type": "image",
+            "target_fields": ["media"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": True,
+        }
+
+    if mentions_image and mentions_description and not mentions_seo and not mentions_title:
+        return {
+            "improvement_type": "image_and_description",
+            "target_fields": ["descriptionHtml", "media"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": True,
+        }
+
+    if mentions_tags_type and not mentions_image and not mentions_description and not mentions_seo and not mentions_title:
+        return {
+            "improvement_type": "tags_and_type",
+            "target_fields": ["tags", "productType"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_missing_info and not mentions_description and not mentions_seo and not mentions_image and not mentions_title:
+        return {
+            "improvement_type": "missing_information",
+            "target_fields": ["missing_information"],
+            "action_type": "inspect",
+            "is_image_request": False,
+        }
+
+    # Product issues discovery / inspection intent
+    is_asking_what_to_improve = bool(re.search(
+        r"\b(what should i improve|what can i improve|what to improve|how can i improve|how to improve|what needs improvement)\b",
+        value,
+    ))
+    is_issue_discovery = (bool(re.search(
+        r"\b(issues?|problems?|check|inspect|review|audit|examine)\b",
+        value,
+    )) and not is_mutation) or is_asking_what_to_improve
+
+    if mentions_image and mentions_description and not mentions_seo:
+        return {
+            "improvement_type": "image_and_description",
+            "target_fields": ["descriptionHtml", "media"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": True,
+        }
+
+    if mentions_image and not mentions_description and not mentions_seo:
+        return {
+            "improvement_type": "image",
+            "target_fields": ["media"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": True,
+        }
+
+    if mentions_seo and not mentions_image and not mentions_description:
+        return {
+            "improvement_type": "seo",
+            "target_fields": ["seo"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_tags_type and not mentions_image and not mentions_description and not mentions_seo:
+        return {
+            "improvement_type": "tags_and_type",
+            "target_fields": ["tags", "productType"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_missing_info and not mentions_description and not mentions_seo and not mentions_image:
+        return {
+            "improvement_type": "missing_information",
+            "target_fields": ["missing_information"],
+            "action_type": "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_description and mentions_seo and not mentions_image:
+        return {
+            "improvement_type": "description_and_seo",
+            "target_fields": ["descriptionHtml", "seo"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_description and not mentions_image and not mentions_seo:
+        return {
+            "improvement_type": "description",
+            "target_fields": ["descriptionHtml"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_title and not mentions_description and not mentions_seo and not mentions_image:
+        return {
+            "improvement_type": "title",
+            "target_fields": ["title"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if mentions_tags_only and not mentions_description and not mentions_seo and not mentions_image:
+        return {
+            "improvement_type": "tags",
+            "target_fields": ["tags"],
+            "action_type": "improve" if is_mutation else "inspect",
+            "is_image_request": False,
+        }
+
+    if is_issue_discovery:
+        return {
+            "improvement_type": "product_issues",
+            "target_fields": [],
+            "action_type": "inspect",
+            "is_image_request": False,
+        }
+
+    if is_suggestion and not is_mutation:
+        return {
+            "improvement_type": "general_suggestions",
+            "target_fields": [],
+            "action_type": "suggest",
+            "is_image_request": False,
+        }
+
+    return {
+        "improvement_type": "general",
+        "target_fields": ["descriptionHtml", "seo"],
+        "action_type": "improve" if is_mutation else "inspect",
+        "is_image_request": False,
+    }
+

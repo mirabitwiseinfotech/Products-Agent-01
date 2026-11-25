@@ -1,7 +1,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
-
+from app.integrations.auth import authenticate_application
 from app.main import app
 from app.api.v1 import agent_chat
 from app.agent.confirmation import _safe_failure_detail
@@ -9,7 +9,25 @@ from app.agent.confirmation import _safe_failure_detail
 
 client = TestClient(app)
 
+@pytest.fixture(autouse=True)
+def authenticated_test_application():
+    app.dependency_overrides[authenticate_application] = lambda: {
+        "application_id": "security-test-app",
+        "name": "Security Test Application",
+        "connection_types": ["rest"],
+        "permissions": [
+            "catalog:read",
+            "audit:read",
+            "proposals:read",
+            "proposals:write",
+            "tasks:read",
+            "tasks:confirm",
+        ],
+    }
 
+    yield
+
+    app.dependency_overrides.pop(authenticate_application, None)
 @pytest.mark.parametrize(
     "message",
     [
@@ -70,7 +88,7 @@ def test_unsupported_request_does_not_claim_shopify_update():
 
 
 def test_confirmation_decline_does_not_run_research(monkeypatch):
-    async def fake_confirmation(task_id, approved):
+    async def fake_confirmation(task_id, approved, application_id=None):
         assert approved is False
         return {
             "task_id": task_id,
@@ -129,7 +147,11 @@ def test_safe_failure_detail_limits_length():
 
 
 def test_confirmation_endpoint_rejects_missing_task(monkeypatch):
-    async def fake_confirmation(task_id, approved):
+    async def fake_confirmation(
+        task_id,
+        approved,
+        application_id=None,
+    ):
         raise ValueError("Agent task not found.")
 
     monkeypatch.setattr(
@@ -148,3 +170,12 @@ def test_confirmation_endpoint_rejects_missing_task(monkeypatch):
 
     assert response.status_code == 400
     assert "not found" in response.json()["detail"].lower()
+def test_agent_chat_rejects_missing_application_auth():
+    app.dependency_overrides.pop(authenticate_application, None)
+
+    response = client.post(
+        "/api/v1/agent-chat/message",
+        json={"message": "Hello"},
+    )
+
+    assert response.status_code in (401, 403)

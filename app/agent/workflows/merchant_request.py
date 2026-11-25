@@ -1,408 +1,94 @@
 """Route a new merchant message into the appropriate task workflow."""
 
+from __future__ import annotations
+
 import json
 import re
 
+from app.core.config import settings
+from app.agent.intent_router import classify_product_intent
+from app.agent.workflows.conversational_intents import (
+    _format_saved_proposal_details,
+    _needs_filtered_audit_plan,
+    _proposal_context_from_history,
+    _proposal_contexts_from_history,
+    format_saved_proposal_details,
+    needs_filtered_audit_plan,
+    proposal_context_from_history,
+    proposal_contexts_from_history,
+)
+from app.agent.workflows.product_matcher import (
+    _has_explicit_product_target,
+    _is_bare_product_reference,
+    _is_read_only_product_details_lookup,
+    _latest_product_context_task,
+    _normalize_product_reference,
+    _product_search_text,
+    _product_title_is_mentioned,
+    _task_has_product_context,
+    _task_has_stored_evidence,
+    _task_product_ids,
+    extract_explicit_product_names,
+    has_explicit_product_target,
+    is_bare_product_reference,
+    is_read_only_product_details_lookup,
+    latest_product_context_task,
+    normalize_product_reference,
+    product_search_text,
+    product_title_is_mentioned,
+    task_has_product_context,
+    task_has_stored_evidence,
+    task_product_ids,
+)
 from app.agent.workflows.product_selection import (
     referenced_selected_candidate,
 )
+from app.agent.workflows.shopify_change_response import format_proposal_status
 from app.agent.workflows.task_execution import (
     execute_planned_task,
 )
-from app.agent.workflows.shopify_change_response import format_proposal_status
 from app.shopify.client import ShopifyProductSearchError
 
-
-def _needs_filtered_audit_plan(message: str) -> bool:
-    value = (message or "").casefold()
-    asks_for_condition = re.search(
-        r"\b(without|missing|incomplete|weak|poor|good|complete|has|have)\b",
-        value,
-    )
-    mentions_audit_field = re.search(
-        r"\b(images?|photos?|descriptions?|seo|titles?|tags|skus?|"
-        r"barcodes?|prices?|inventory|weight|metafields?|vendor|category)\b",
-        value,
-    )
-    return bool(asks_for_condition and mentions_audit_field)
-
-
-def _has_explicit_product_target(message: str) -> bool:
-    value = message or ""
-    generic_targets = (
-        r"me|my|all|these|those|selected|this|that|same|first|second|third|"
-        r"next|remaining|above|products?|items?|catalog|images?|photos?|"
-        r"descriptions?|details?|seo|readiness|suggestions?|missing|"
-        r"improvements?|issues?"
-    )
-    return bool(re.search(
-        rf"\b(?:for|about|on|of)\s+(?:the\s+)?(?!(?:{generic_targets})\b)[a-z0-9]",
-        value,
-        re.IGNORECASE,
-    ) or re.search(
-        rf"\bproduct\s+(?!(?:{generic_targets})\b)[a-z0-9]",
-        value,
-        re.IGNORECASE,
-    ))
-
-
-def _normalize_product_reference(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (value or "").casefold()).strip()
-
-def _product_search_text(message: str) -> str:
-    """Remove request wording while preserving the product title."""
-    value = (message or "").casefold()
-
-    value = re.sub(
-        r"\b(give me|show me|find|search for|look up|"
-        r"suggestions?|suggetions?|suggetion|recommendations?|ideas|"
-        r"please|products?|items?|of|for|about)\b",
-        " ",
-        value,
-    )
-
-    return re.sub(r"\s+", " ", value).strip()
-    
-def _product_title_is_mentioned(message: str, title: str) -> bool:
-    message_words = _normalize_product_reference(message).split()
-    title_words = _normalize_product_reference(title).split()
-    if not message_words or not title_words:
-        return False
-    if " ".join(title_words) in " ".join(message_words):
-        return True
-    if " ".join(message_words) in " ".join(title_words):
-        return True
-    return any(
-        " ".join(title_words[index:index + width]) in " ".join(message_words)
-        for width in range(2, len(title_words))
-        for index in range(len(title_words) - width + 1)
-    )
-
-
-def _is_bare_product_reference(message: str) -> bool:
-    normalized = _normalize_product_reference(message)
-    words = normalized.split()
-    if not words or normalized.isdigit():
-        return False
-    conversational_phrase = re.fullmatch(
-        r"(?:thank you|thanks(?: a lot)?|hello(?: there)?|hi|hey|"
-        r"yes|no|ok|okay|sure|good morning|good afternoon|good evening)",
-        normalized,
-    )
-    conversational_sentence = re.match(
-        r"^(?:i|we|you|they)\s+(?:am|are|can|could|do|have|need|"
-        r"want|would|will|love|like)\b|"
-        r"^(?:thanks|thank|please|how|what|where|why)\b",
-        normalized,
-    )
-    return bool(
-        1 <= len(words) <= 8
-        and not conversational_phrase
-        and not conversational_sentence
-    )
-
-
-def _is_read_only_product_details_lookup(message: str) -> bool:
-    value = (message or "").casefold()
-    asks_to_find_or_show = re.search(
-        r"\b(find|search|show|display|list)\b",
-        value,
-    )
-    asks_for_product_details = re.search(
-        r"\b(product\s+id|title|description|product\s+type|tags?|"
-        r"images?|seo|details?)\b",
-        value,
-    )
-    non_mutating_value = re.sub(
-        r"\b(?:do not|don't|never)\s+(?:change|update|edit|modify)\b",
-        " ",
-        value,
-    )
-    avoids_change_request = not re.search(
-        r"\b(improve|rewrite|optimi[sz]e|update|change|edit|modify|"
-        r"proposal|suggestions?)\b",
-        non_mutating_value,
-    )
-    return bool(asks_to_find_or_show and asks_for_product_details and avoids_change_request)
-
-
-def _proposal_context_from_history(message: str, tasks: list[dict]):
-    normalized_message = re.sub(
-        r"[^a-z0-9]+",
-        " ",
-        (message or "").casefold(),
-    ).strip()
-    candidates = []
-    seen = set()
-
-    for task in tasks:
-        result = task.get("result") or {}
-        proposals = list(result.get("proposals") or [])
-        current_proposal_id = result.get("current_proposal_id")
-        if current_proposal_id and not any(
-            item.get("proposal_id") == current_proposal_id
-            for item in proposals
-            if isinstance(item, dict)
-        ):
-            proposals.append({
-                "proposal_id": current_proposal_id,
-                "product_id": result.get("current_product_id"),
-                "product_title": result.get("current_product_title"),
-            })
-
-        for proposal in reversed(proposals):
-            if not isinstance(proposal, dict):
-                continue
-            proposal_id = proposal.get("proposal_id")
-            if not proposal_id or str(proposal_id) in seen:
-                continue
-            seen.add(str(proposal_id))
-            title = (
-                proposal.get("product_title")
-                or result.get("current_product_title")
-                or ""
-            )
-            normalized_title = re.sub(
-                r"[^a-z0-9]+",
-                " ",
-                str(title).casefold(),
-            ).strip()
-            candidates.append({
-                **proposal,
-                "proposal_id": str(proposal_id),
-                "product_title": title,
-                "task_id": str(task.get("_id")),
-                "normalized_title": normalized_title,
-            })
-
-    matching = [
-        item for item in candidates
-        if item["normalized_title"]
-        and item["normalized_title"] in normalized_message
-    ]
-    if matching:
-        return matching[0], None
-    if len(candidates) == 1:
-        return candidates[0], None
-    if not candidates:
-        return None, (
-            "I could not find a saved proposal in this conversation. "
-            "I have not created a new proposal or changed Shopify."
-        )
-    return None, (
-        "I found multiple saved proposals in this conversation. "
-        "Please include the product title so I can check the correct proposal."
-    )
-
-
-def _proposal_contexts_from_history(message: str, tasks: list[dict]):
-    normalized_message = re.sub(
-        r"[^a-z0-9]+",
-        " ",
-        (message or "").casefold(),
-    ).strip()
-    explicit_product_id = re.search(
-        r"\b(?:shopify\s+)?product\s*id\s*[:#]?\s*(?:gid://shopify/product/)?(\d{6,})\b",
-        message or "",
-        re.IGNORECASE,
-    )
-    requested_product_id = (
-        explicit_product_id.group(1) if explicit_product_id else None
-    )
-    candidates = []
-    seen = set()
-
-    for task in tasks:
-        result = task.get("result") or {}
-        proposals = list(result.get("proposals") or [])
-        current_proposal_id = result.get("current_proposal_id")
-        if current_proposal_id and not any(
-            isinstance(item, dict)
-            and item.get("proposal_id") == current_proposal_id
-            for item in proposals
-        ):
-            proposals.append({
-                "proposal_id": current_proposal_id,
-                "product_id": result.get("current_product_id"),
-                "product_title": result.get("current_product_title"),
-                "approval_status": result.get("approval_status"),
-            })
-
-        for item in reversed(proposals):
-            if not isinstance(item, dict):
-                continue
-            proposal_id = item.get("proposal_id")
-            if not proposal_id or str(proposal_id) in seen:
-                continue
-            seen.add(str(proposal_id))
-            title = (
-                item.get("product_title")
-                or result.get("current_product_title")
-                or ""
-            )
-            normalized_title = re.sub(
-                r"[^a-z0-9]+",
-                " ",
-                str(title).casefold(),
-            ).strip()
-            candidates.append({
-                **item,
-                "proposal_id": str(proposal_id),
-                "product_id": (
-                    item.get("product_id")
-                    or result.get("current_product_id")
-                ),
-                "product_title": title,
-                "task_id": str(task.get("_id")),
-                "normalized_title": normalized_title,
-            })
-
-    if requested_product_id:
-        candidates = [
-            item for item in candidates
-            if str(item.get("product_id", "")).rstrip("/").split("/")[-1]
-            == requested_product_id
-        ]
-
-    title_matches = [
-        item for item in candidates
-        if item["normalized_title"]
-        and item["normalized_title"] in normalized_message
-    ]
-    if title_matches:
-        product_ids = {item.get("product_id") for item in title_matches}
-        if len(product_ids) == 1:
-            return title_matches, None
-        return [], (
-            "I found proposals for multiple products with that title. "
-            "Please identify the product by its Shopify product ID."
-        )
-
-    product_ids = {item.get("product_id") for item in candidates}
-    if len(product_ids) == 1 and candidates:
-        return candidates, None
-    if not candidates:
-        return [], (
-            "I could not find a saved proposal in this conversation. "
-            "I will not create a new proposal."
-        )
-    return [], (
-        "I found proposals for multiple products in this conversation. "
-        "Please include the product title so I can show the correct proposal."
-    )
-
-
-def _format_saved_proposal_details(proposal: dict) -> str:
-    title = proposal.get("product_title") or "the selected product"
-    lines = [
-        f"Saved proposal details for {title}:",
-        f"Status: {proposal.get('approval_status', 'unknown')}.",
-        f"Proposal ID: {proposal.get('proposal_id')}.",
-        "Current values:\n" + json.dumps(
-            proposal.get("current_values") or {},
-            ensure_ascii=False,
-            indent=2,
-            default=str,
-        ),
-        "Proposed values:\n" + json.dumps(
-            proposal.get("proposed_updates") or {},
-            ensure_ascii=False,
-            indent=2,
-            default=str,
-        ),
-    ]
-    reasons = proposal.get("field_reasons") or {}
-    if reasons:
-        lines.append(
-            "Reasons:\n" + json.dumps(
-                reasons,
-                ensure_ascii=False,
-                indent=2,
-                default=str,
-            )
-        )
-    explanations = proposal.get("explanations") or []
-    if explanations:
-        lines.append(
-            "Explanations:\n" + "\n".join(f"- {item}" for item in explanations)
-        )
-    return "\n".join(lines)
-
-
-def _task_has_product_context(task: dict) -> bool:
-    result = task.get("result") or {}
-    plan = task.get("plan") or {}
-    product = result.get("product") or {}
-    return bool(
-        result.get("current_product_id")
-        or result.get("product_id")
-        or result.get("product_details")
-        or (isinstance(product, dict) and (
-            product.get("product_id") or product.get("id")
-        ))
-        or plan.get("product_id")
-        or plan.get("resolved_products")
-        or result.get("description_candidates")
-        or result.get("selected_products")
-    )
-
-
-def _latest_product_context_task(tasks: list[dict]) -> dict | None:
-    return next(
-        (
-            task for task in tasks
-            if isinstance(task, dict) and _task_has_product_context(task)
-        ),
-        None,
-    )
-
-
-def _task_product_ids(task: dict) -> set[str]:
-    result = task.get("result") or {}
-    plan = task.get("plan") or {}
-    product = result.get("product") or result.get("product_details") or {}
-    values = [
-        result.get("current_product_id"),
-        result.get("product_id"),
-        product.get("product_id") if isinstance(product, dict) else None,
-        product.get("id") if isinstance(product, dict) else None,
-        plan.get("product_id"),
-        *(
-            item.get("product_id")
-            for item in (result.get("proposals") or [])
-            if isinstance(item, dict)
-        ),
-        *(
-            item.get("product_id")
-            for item in (result.get("description_candidates") or [])
-            if isinstance(item, dict)
-        ),
-        *(plan.get("selected_product_ids") or []),
-    ]
-    return {
-        str(value).rstrip("/").split("/")[-1]
-        for value in values
-        if value
-    }
-
-
-def _task_has_stored_evidence(task: dict) -> bool:
-    result = task.get("result") or {}
-    return bool(
-        result.get("evidence")
-        or result.get("research")
-        or any(
-            isinstance(item, dict)
-            and (item.get("evidence") or item.get("research"))
-            for item in (result.get("proposals") or [])
-        )
-    )
+__all__ = [
+    "run_merchant_request",
+    "_needs_filtered_audit_plan",
+    "_has_explicit_product_target",
+    "_normalize_product_reference",
+    "_product_search_text",
+    "_product_title_is_mentioned",
+    "_is_bare_product_reference",
+    "_is_read_only_product_details_lookup",
+    "_proposal_context_from_history",
+    "_proposal_contexts_from_history",
+    "_format_saved_proposal_details",
+    "_task_has_product_context",
+    "_latest_product_context_task",
+    "_task_product_ids",
+    "_task_has_stored_evidence",
+    "needs_filtered_audit_plan",
+    "proposal_context_from_history",
+    "proposal_contexts_from_history",
+    "format_saved_proposal_details",
+    "has_explicit_product_target",
+    "normalize_product_reference",
+    "product_search_text",
+    "product_title_is_mentioned",
+    "is_bare_product_reference",
+    "is_read_only_product_details_lookup",
+    "task_has_product_context",
+    "latest_product_context_task",
+    "task_product_ids",
+    "task_has_stored_evidence",
+]
 
 
 async def run_merchant_request(
     message: str,
     conversation_id: str | None = None,
     *,
+    scope: str | None = None,
+    product_ids: list[str] | None = None,
+    target_fields: list[str] | None = None,
     validate_conversation_fn,
     classify_message_fn,
     save_message_fn,
@@ -489,9 +175,7 @@ async def run_merchant_request(
         "proposal_approval",
         "proposal_rejection",
     }
-    if intent not in proposal_lookup_intents and not (
-        selection_reply_is_valid and intent is None
-    ) and (
+    if intent not in proposal_lookup_intents and not selection_reply_is_valid and (
        intent == "product_request"
         or (
             intent == "catalog_suggestions"
@@ -500,8 +184,9 @@ async def run_merchant_request(
     
     ):
         try:
+            extracted_names = extract_explicit_product_names(message)
             mentioned_products = await search_products_by_name_fn(
-                [],
+                extracted_names or [],
                 message=message,
             )
         except ShopifyProductSearchError as exc:
@@ -557,23 +242,70 @@ async def run_merchant_request(
             and item.get("lookup_status") == "query_unavailable"
             for item in mentioned_products
         ):
-            reply = (
-                "I could not identify a product title to search in Shopify. "
-                "Please include the product's exact or partial title. "
-                "No product was selected and no changes were made."
+            # Attempt to resolve product context ONLY if merchant explicitly refers to conversational context
+            recovered_match = None
+            is_referring_to_context = bool(
+                re.search(
+                    r"\b(this|the|that)\s+product\b|\bthis\b|\bfor\s+it\b|\babout\s+it\b|\bthese\s+products\b",
+                    message,
+                    re.IGNORECASE,
+                )
             )
-            save_message_fn(None, "merchant", message, conversation_id=conversation_id)
-            save_message_fn(None, "agent", reply, conversation_id=conversation_id)
-            return {
-                "task_id": None,
-                "conversation_id": conversation_id,
-                "status": "product_name_required",
-                "result": {
-                    "message": reply,
-                    "lookup_status": "query_unavailable",
-                    "shopify_updated": False,
-                },
-            }
+            if is_referring_to_context:
+                try:
+                    historical_tasks = get_conversation_tasks_fn(conversation_id, limit=20)
+                    context_task = _latest_product_context_task(historical_tasks) if historical_tasks else None
+                    if not context_task and active_task and _task_has_product_context(active_task):
+                        context_task = active_task
+
+                    if context_task:
+                        c_res = task_result_fn(context_task)
+                        c_plan = context_task.get("plan") or {}
+                        c_prod = c_res.get("product") or c_res.get("product_details") or {}
+                        ctx_prod_id = (
+                            c_res.get("current_product_id")
+                            or c_res.get("product_id")
+                            or c_plan.get("product_id")
+                            or (c_prod.get("id") or c_prod.get("product_id") if isinstance(c_prod, dict) else None)
+                        )
+                        ctx_prod_title = (
+                            c_res.get("current_product_title")
+                            or c_res.get("product_title")
+                            or c_plan.get("context_product_title")
+                            or (c_prod.get("title") or c_prod.get("name") if isinstance(c_prod, dict) else None)
+                        )
+                        if ctx_prod_id:
+                            clean_id = str(ctx_prod_id).rstrip("/").split("/")[-1]
+                            clean_gid = f"gid://shopify/Product/{clean_id}"
+                            recovered_match = {
+                                "product_id": clean_id,
+                                "product_gid": clean_gid,
+                                "numeric_product_id": clean_id,
+                                "product_title": str(ctx_prod_title or f"Product {clean_id}"),
+                            }
+                except Exception:
+                    recovered_match = None
+
+            if recovered_match:
+                mentioned_products = [recovered_match]
+            else:
+                reply = (
+                    "I could not identify a product title to search in Shopify. "
+                    "Please include the product's exact or partial title. "
+                    "No product was selected and no changes were made."
+                )
+                save_message_fn(None, "merchant", message, conversation_id=conversation_id)
+                save_message_fn(None, "agent", reply, conversation_id=conversation_id)
+                return {
+                    "task_id": None,
+                    "conversation_id": conversation_id,
+                    "status": "product_name_required",
+                    "result": {
+                        "message": reply,
+                        "lookup_status": "query_unavailable",
+                        "shopify_updated": False,
+                    },
+                }
         if intent is None:
             mentioned_products = [
                 item for item in mentioned_products
@@ -617,27 +349,61 @@ async def run_merchant_request(
                     for item in choices
                 )
             )
-            save_message_fn(None, "merchant", message, conversation_id=conversation_id)
-            save_message_fn(None, "agent", reply, conversation_id=conversation_id)
+            parsed_intent = classify_product_intent(message)
+            ambig_imp_type = parsed_intent.get("improvement_type") or "description"
+            ambig_tgt_fields = parsed_intent.get("target_fields") or (["media"] if ambig_imp_type == "image" else ["descriptionHtml"])
+            selection_plan = {
+                "task_type": "improve_catalog" if intent in {"product_request", "catalog_improvement"} else (intent or "improve_catalog"),
+                "scope": "specific_product",
+                "requested_intent": intent,
+                "target_fields": ambig_tgt_fields,
+                "improvement_type": ambig_imp_type,
+                "original_message": message,
+                "product_selection_action": intent or "improve_catalog",
+            }
+            selection_result = {
+                "task_type": "product_selection",
+                "message": reply,
+                "description_candidates": choices,
+                "shopify_updated": False,
+            }
+            task_id = None
+            if create_task_fn:
+                import inspect
+                created = create_task_fn(
+                    message,
+                    selection_plan,
+                    conversation_id=conversation_id,
+                )
+                if inspect.iscoroutine(created):
+                    created = await created
+                task_id = str(created.get("_id") or created.get("task_id") or "") if isinstance(created, dict) else str(created or "")
+            if task_id and supersede_stale_research_task_fn:
+                supersede_stale_research_task_fn(conversation_id, task_id)
+            if task_id and update_task_fn:
+                update_task_fn(task_id, "awaiting_product_selection", selection_result)
+            save_message_fn(task_id, "merchant", message, conversation_id=conversation_id)
+            save_message_fn(task_id, "agent", reply, conversation_id=conversation_id)
             return {
-                "task_id": None,
+                "task_id": task_id,
                 "conversation_id": conversation_id,
-                "status": "needs_product_id",
-                "result": {
-                    "task_type": "product_selection",
-                    "message": reply,
-                    "description_candidates": choices,
-                    "shopify_updated": False,
-                },
+                "status": "awaiting_product_selection",
+                "plan": selection_plan,
+                "result": selection_result,
             }
         explicit_matches = [
             item for item in mentioned_products
             if isinstance(item, dict) and item.get("product_id")
         ]
         explicit_product_matches = explicit_matches
-        if len(explicit_matches) == 1:
+        unmatched_items = [
+            item.get("requested_name")
+            for item in mentioned_products
+            if isinstance(item, dict) and item.get("not_found") and item.get("requested_name")
+        ]
+        if len(explicit_matches) == 1 and not unmatched_items:
             explicit_product_match = explicit_matches[0]
-        elif has_product_id and any(
+        elif not explicit_matches and has_product_id and any(
             isinstance(item, dict) and item.get("not_found")
             for item in mentioned_products
         ):
@@ -653,7 +419,7 @@ async def run_merchant_request(
                 "status": "product_not_found",
                 "result": {"message": reply, "shopify_updated": False},
             }
-        elif not is_comparison_request and (
+        elif not explicit_matches and not is_comparison_request and (
             _has_explicit_product_target(message)
             or bare_product_reference
             or (
@@ -664,22 +430,15 @@ async def run_merchant_request(
                 )
             )
         ):
-            no_matches = next(
-                (
-                    item for item in mentioned_products
-                    if isinstance(item, dict)
-                    and item.get("lookup_status") == "zero_matches"
-                ),
-                None,
-            )
             searched_title = (
-                no_matches.get("requested_name")
-                if no_matches
+                ", ".join(unmatched_items)
+                if unmatched_items
                 else "the requested product"
             )
             reply = (
                 f"Shopify returned zero matching products for '{searched_title}'. "
-                "No other product was selected."
+                "Please check the product title or ID in your Shopify store. "
+                "No task was started and no changes were made."
             )
             save_message_fn(None, "merchant", message, conversation_id=conversation_id)
             save_message_fn(None, "agent", reply, conversation_id=conversation_id)
@@ -709,36 +468,86 @@ async def run_merchant_request(
             conversation_id,
             limit=100,
         )
-        contexts, context_error = _proposal_contexts_from_history(
-            message,
-            historical_tasks,
-        )
-        product_ids = {
-            item.get("product_id")
-            for item in contexts
-            if item.get("product_id")
-        }
-        if not contexts or len(product_ids) != 1:
-            reply = context_error or (
-                "I found multiple products in this conversation. Please "
-                "specify which product should get a new proposal."
-            )
-            save_message_fn(None, "merchant", message, conversation_id=conversation_id)
-            save_message_fn(None, "agent", reply, conversation_id=conversation_id)
-            return {
-                "task_id": None,
-                "conversation_id": conversation_id,
-                "status": "needs_product_selection",
-                "result": {
-                    "task_type": "new_proposal",
-                    "message": reply,
-                    "shopify_updated": False,
-                },
-            }
+        product_id = None
+        product_title = None
 
-        selected_context = contexts[0]
-        product_id = next(iter(product_ids))
-        product_title = selected_context.get("product_title")
+        is_referring_to_context = bool(
+            re.search(
+                r"\b(this|the|that)\s+product\b|\bthis\b|\bthe\s+suggestions?\b|\bthese\s+suggestions?\b|\bfor\s+it\b",
+                message,
+                re.IGNORECASE,
+            )
+        )
+
+        latest_task_with_prod = _latest_product_context_task(historical_tasks)
+        if latest_task_with_prod and is_referring_to_context:
+            lt_res = latest_task_with_prod.get("result") or {}
+            lt_plan = latest_task_with_prod.get("plan") or {}
+            lt_prod = lt_res.get("product") or lt_res.get("product_details") or {}
+            cand_id = (
+                (lt_prod.get("id") or lt_prod.get("product_id"))
+                if isinstance(lt_prod, dict)
+                else None
+            ) or lt_res.get("current_product_id") or lt_res.get("product_id") or lt_plan.get("product_id")
+            cand_title = (
+                (lt_prod.get("title") or lt_prod.get("name"))
+                if isinstance(lt_prod, dict)
+                else None
+            ) or lt_res.get("current_product_title") or lt_res.get("product_title") or lt_plan.get("context_product_title") or ((lt_plan.get("product_names") or [None])[0])
+            if cand_id:
+                product_id = str(cand_id).rstrip("/").split("/")[-1]
+                product_title = cand_title
+
+        if not product_id:
+            contexts, context_error = _proposal_contexts_from_history(
+                message,
+                historical_tasks,
+            )
+            product_ids = {
+                item.get("product_id")
+                for item in contexts
+                if item.get("product_id")
+            }
+            if not contexts or len(product_ids) != 1:
+                if latest_task_with_prod:
+                    lt_res = latest_task_with_prod.get("result") or {}
+                    lt_plan = latest_task_with_prod.get("plan") or {}
+                    lt_prod = lt_res.get("product") or lt_res.get("product_details") or {}
+                    cand_id = (
+                        (lt_prod.get("id") or lt_prod.get("product_id"))
+                        if isinstance(lt_prod, dict)
+                        else None
+                    ) or lt_res.get("current_product_id") or lt_res.get("product_id") or lt_plan.get("product_id")
+                    cand_title = (
+                        (lt_prod.get("title") or lt_prod.get("name"))
+                        if isinstance(lt_prod, dict)
+                        else None
+                    ) or lt_res.get("current_product_title") or lt_res.get("product_title") or lt_plan.get("context_product_title") or ((lt_plan.get("product_names") or [None])[0])
+                    if cand_id:
+                        product_id = str(cand_id).rstrip("/").split("/")[-1]
+                        product_title = cand_title
+
+                if not product_id:
+                    reply = context_error or (
+                        "I found multiple products in this conversation. Please "
+                        "specify which product should get a new proposal."
+                    )
+                    save_message_fn(None, "merchant", message, conversation_id=conversation_id)
+                    save_message_fn(None, "agent", reply, conversation_id=conversation_id)
+                    return {
+                        "task_id": None,
+                        "conversation_id": conversation_id,
+                        "status": "needs_product_selection",
+                        "result": {
+                            "task_type": "new_proposal",
+                            "message": reply,
+                            "shopify_updated": False,
+                        },
+                    }
+            else:
+                selected_context = contexts[0]
+                product_id = next(iter(product_ids))
+                product_title = selected_context.get("product_title")
         plan = {
             "task_type": "improve_catalog",
             "scope": "specific_product",
@@ -1019,13 +828,25 @@ async def run_merchant_request(
                 None,
             )
         else:
-            active_task = next(
-                (
-                    task for task in history_tasks
-                    if _task_has_stored_evidence(task)
-                ),
-                active_task or get_latest_task_fn(conversation_id),
+            has_current_context = (
+                active_task
+                and (
+                    _task_has_stored_evidence(active_task)
+                    or bool((active_task.get("result") or {}).get("proposals"))
+                    or bool((active_task.get("result") or {}).get("current_proposal_id"))
+                    or active_task.get("status") == "awaiting_proposal_approval"
+                )
             )
+            if not has_current_context:
+                active_task = next(
+                    (
+                        task for task in history_tasks
+                        if _task_has_stored_evidence(task)
+                        or bool((task.get("result") or {}).get("proposals"))
+                        or bool((task.get("result") or {}).get("current_proposal_id"))
+                    ),
+                    active_task or get_latest_task_fn(conversation_id),
+                )
         if not active_task:
             reply = (
                 "There is no saved research or evidence in this conversation yet. "
@@ -1074,6 +895,7 @@ async def run_merchant_request(
                     "product_request",
                     "catalog_suggestions",
                     "catalog_audit",
+                    "catalog_improvement",
                 }
                 and not _has_explicit_product_target(message)
             )
@@ -1109,10 +931,17 @@ async def run_merchant_request(
             }
 
         plan = dict(active_task.get("plan") or {})
-        plan["product_id"] = chosen["product_id"]
-        plan["product_names"] = [chosen["product_title"]]
-        plan["context_product_title"] = chosen["product_title"]
+        chosen_pid = chosen.get("product_id") or chosen.get("product_gid") or chosen.get("numeric_product_id")
+        chosen_title = chosen.get("product_title") or "Selected product"
+        plan["product_id"] = chosen_pid
+        plan["product_names"] = [chosen_title]
+        plan["context_product_title"] = chosen_title
         plan["scope"] = "specific_product"
+        plan["selected_product_ids"] = [chosen_pid]
+        plan["resolved_products"] = [{
+            "product_id": chosen_pid,
+            "product_title": chosen_title,
+        }]
         claimed = transition_task_fn(
             task_id=str(active_task.get("_id")),
             expected_status="awaiting_product_selection",
@@ -1158,6 +987,7 @@ async def run_merchant_request(
             "product_request",
             "catalog_audit",
             "catalog_suggestions",
+            "catalog_improvement",
         }
     ):
 
@@ -1183,13 +1013,16 @@ async def run_merchant_request(
 
     history = get_conversation_messages_fn(
         conversation_id,
-        limit=20,
+        limit=settings.CONVERSATION_HISTORY_LIMIT,
     )
 
     if (
         explicit_product_match
         and intent == "product_request"
-        and _is_read_only_product_details_lookup(message)
+        and (
+            _is_read_only_product_details_lookup(message)
+            or classify_product_intent(message).get("action_type") == "inspect"
+        )
     ):
         product_id = explicit_product_match["product_id"]
         product_title = explicit_product_match["product_title"]
@@ -1237,9 +1070,55 @@ async def run_merchant_request(
             "resolved_products": [{
                 "product_id": product_id,
                 "product_title": product_title,
+                "product": explicit_product_match.get("product"),
             }],
             "requires_research": False,
             "requires_merchant_approval": False,
+        }
+    elif (
+        explicit_product_match
+        and (intent == "product_request" or intent == "catalog_improvement")
+        and classify_product_intent(message).get("action_type") == "improve"
+    ):
+        prod_intent = classify_product_intent(message)
+        imp_type = prod_intent.get("improvement_type") or "description"
+        tgt_fields = prod_intent.get("target_fields") or ["descriptionHtml"]
+        product_id = explicit_product_match["product_id"]
+        product_title = explicit_product_match["product_title"]
+        plan = {
+            "task_type": "improve_catalog",
+            "scope": "specific_product",
+            "product_id": product_id,
+            "product_names": [product_title],
+            "context_product_title": product_title,
+            "selected_product_ids": [product_id],
+            "resolved_products": [{
+                "product_id": product_id,
+                "product_title": product_title,
+                "product": explicit_product_match.get("product"),
+            }],
+            "improvement_type": imp_type,
+            "target_fields": tgt_fields,
+            "goals": [f"Prepare {imp_type} improvement proposal for {product_title}."],
+            "requires_research": False,
+            "requires_merchant_approval": True,
+        }
+    elif intent == "catalog_improvement":
+        catalog_intent = classify_product_intent(message)
+        imp_type = catalog_intent.get("improvement_type") or "description"
+        tgt_fields = catalog_intent.get("target_fields") or ["descriptionHtml"]
+        plan = {
+            "task_type": "improve_catalog",
+            "scope": "all_products",
+            "product_id": None,
+            "product_names": [],
+            "goals": [
+                f"Audit the catalog and prepare {imp_type} improvement proposals for products with issues."
+            ],
+            "requires_research": True,
+            "requires_merchant_approval": True,
+            "improvement_type": imp_type,
+            "target_fields": tgt_fields,
         }
     elif intent == "catalog_audit":
         if _needs_filtered_audit_plan(message):
@@ -1267,6 +1146,43 @@ async def run_merchant_request(
             message,
             conversation_history=history,
         )
+        prod_intent_early = classify_product_intent(message)
+        if prod_intent_early.get("improvement_type") and prod_intent_early["improvement_type"] != "general":
+            plan["improvement_type"] = prod_intent_early["improvement_type"]
+            plan["target_fields"] = prod_intent_early.get("target_fields", [])
+            if prod_intent_early.get("action_type") == "improve":
+                plan["task_type"] = "improve_catalog"
+
+    # Explicit UI Scope and Target Fields take precedence
+    if scope:
+        plan["scope"] = scope
+        plan["task_type"] = "improve_catalog"
+        if scope == "all_products":
+            plan["product_id"] = None
+            plan["product_names"] = []
+            plan["resolved_products"] = []
+        elif scope == "specific_product" and product_ids:
+            plan["product_id"] = product_ids[0]
+            plan["selected_product_ids"] = [product_ids[0]]
+            plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
+        elif scope == "selected_products" and product_ids:
+            plan["selected_product_ids"] = product_ids
+            plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
+
+    if target_fields:
+        plan["target_fields"] = target_fields
+        if "descriptionHtml" in target_fields and "seo" in target_fields:
+            plan["improvement_type"] = "description_and_seo"
+        elif "descriptionHtml" in target_fields:
+            plan["improvement_type"] = "description"
+        elif "seo" in target_fields:
+            plan["improvement_type"] = "seo"
+        elif "tags" in target_fields:
+            plan["improvement_type"] = "tags"
+        elif "title" in target_fields:
+            plan["improvement_type"] = "title"
+        elif "media" in target_fields:
+            plan["improvement_type"] = "image"
 
     if explicit_product_match:
         plan["product_id"] = explicit_product_match["product_id"]
@@ -1277,9 +1193,22 @@ async def run_merchant_request(
         plan["resolved_products"] = [{
             "product_id": explicit_product_match["product_id"],
             "product_title": explicit_product_match["product_title"],
+            "product": explicit_product_match.get("product"),
         }]
+        product_intent = classify_product_intent(message)
+        if product_intent.get("improvement_type") in {"image", "missing_information", "description", "seo", "description_and_seo", "image_and_description", "tags", "title", "tags_and_type", "combined"}:
+            plan["improvement_type"] = product_intent["improvement_type"]
+            plan["target_fields"] = product_intent.get("target_fields") or plan.get("target_fields")
+            if product_intent.get("action_type") == "improve":
+                plan["task_type"] = "improve_catalog"
     elif len(explicit_product_matches) > 1:
-        if plan.get("task_type") != "compare_products":
+        extracted_names = extract_explicit_product_names(message)
+        is_multi_product_workflow = (
+            bool(extracted_names)
+            or plan.get("task_type") in {"improve_catalog", "catalog_improvement", "audit_catalog", "product_suggestions"}
+            or plan.get("scope") == "selected_products"
+        )
+        if not is_multi_product_workflow and plan.get("task_type") != "compare_products":
             reply = (
                 "I found multiple Shopify product IDs. Please ask about one "
                 "product, or use a compare request to compare them."
@@ -1307,12 +1236,26 @@ async def run_merchant_request(
             item["product_id"] for item in plan["resolved_products"]
         ]
         plan["scope"] = "selected_products"
+        plan["task_type"] = "improve_catalog"
+        if unmatched_items:
+            plan["unmatched_products"] = unmatched_items
 
+    if not plan.get("product_names"):
+        extracted_names = extract_explicit_product_names(message)
+        if extracted_names:
+            plan["product_names"] = extracted_names
+            if len(extracted_names) > 1:
+                plan["scope"] = "selected_products"
+                plan["task_type"] = plan.get("task_type") or "improve_catalog"
     product_names = plan.get("product_names") or []
-    refers_to_saved_selection = not explicit_product_match and bool(re.search(
-        r"\b(this|that|same|first|second|third|next|remaining|selected|these|those|all)\b",
-        normalize_message_fn(message),
-    ))
+    refers_to_saved_selection = (
+        not explicit_product_match
+        and not product_names
+        and bool(re.search(
+            r"\b(this|that|same|first|second|third|next|remaining|selected|these|those|all)\b",
+            normalize_message_fn(message),
+        ))
+    )
     if refers_to_saved_selection:
         product_names = []
     product_id_in_message = re.search(
@@ -1320,6 +1263,37 @@ async def run_merchant_request(
         message,
         re.IGNORECASE,
     )
+    # Explicit UI Scope and Target Fields take precedence
+    if scope:
+        plan["scope"] = scope
+        plan["task_type"] = "improve_catalog"
+        if scope == "all_products":
+            plan["product_id"] = None
+            plan["product_names"] = []
+            plan["resolved_products"] = []
+        elif scope == "specific_product" and product_ids:
+            plan["product_id"] = product_ids[0]
+            plan["selected_product_ids"] = [product_ids[0]]
+            plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
+        elif scope == "selected_products" and product_ids:
+            plan["selected_product_ids"] = product_ids
+            plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
+
+    if target_fields:
+        plan["target_fields"] = target_fields
+        if "descriptionHtml" in target_fields and "seo" in target_fields:
+            plan["improvement_type"] = "description_and_seo"
+        elif "descriptionHtml" in target_fields:
+            plan["improvement_type"] = "description"
+        elif "seo" in target_fields:
+            plan["improvement_type"] = "seo"
+        elif "tags" in target_fields:
+            plan["improvement_type"] = "tags"
+        elif "title" in target_fields:
+            plan["improvement_type"] = "title"
+        elif "media" in target_fields:
+            plan["improvement_type"] = "image"
+
     if explicit_product_match:
         plan["product_id"] = explicit_product_match["product_id"]
         plan["scope"] = "specific_product"
@@ -1368,6 +1342,32 @@ async def run_merchant_request(
             for match in matches
             if isinstance(match, dict) and match.get("not_found")
         ]
+        # If the user requested an improvement across a category or keyword (e.g. 'Improve description for pots'),
+        # resolve the matched products into a selected-products workflow rather than halting with a 'choose one' prompt.
+        if ambiguous_matches and len(product_names) == 1 and plan.get("task_type") in {"improve_catalog", "audit_catalog", "product_suggestions"}:
+            choices = [
+                candidate
+                for match in ambiguous_matches
+                for candidate in match.get("matches", [])
+            ]
+            seen_choice_ids = set()
+            unique_choices = []
+            for c in choices:
+                cid = c.get("product_id")
+                if cid and cid not in seen_choice_ids:
+                    seen_choice_ids.add(cid)
+                    unique_choices.append({
+                        "product_id": cid,
+                        "product_title": c.get("product_title") or "Untitled product",
+                    })
+            if unique_choices:
+                plan["resolved_products"] = unique_choices
+                plan["selected_product_ids"] = [c["product_id"] for c in unique_choices]
+                plan["scope"] = "selected_products"
+                plan["task_type"] = "improve_catalog"
+                plan["category_keyword"] = product_names[0]
+                ambiguous_matches = []
+
         if ambiguous_matches:
             choices = [
                 candidate
@@ -1399,7 +1399,16 @@ async def run_merchant_request(
                 "plan": plan,
                 "result": result,
             }
-        if missing_names or len(matches) != len(product_names):
+
+        resolved_products = [
+            {
+                "product_id": match["product_id"],
+                "product_title": match["product_title"],
+            }
+            for match in matches
+            if isinstance(match, dict) and match.get("product_id")
+        ]
+        if not resolved_products:
             requested = ", ".join(missing_names or product_names)
             reply = (
                 f"Shopify returned zero matching products for '{requested}'. "
@@ -1416,21 +1425,15 @@ async def run_merchant_request(
                     "shopify_updated": False,
                 },
             }
-        resolved_products = [
-            {
-                "product_id": match["product_id"],
-                "product_title": match["product_title"],
-            }
-            for match in matches
-            if isinstance(match, dict) and match.get("product_id")
-        ]
-        if len(resolved_products) != len(product_names):
-            raise ValueError("A requested product could not be resolved safely.")
+
+        if missing_names:
+            plan["unmatched_products"] = missing_names
+
         plan["resolved_products"] = resolved_products
         plan["selected_product_ids"] = [
             item["product_id"] for item in resolved_products
         ]
-        if len(resolved_products) == 1:
+        if len(resolved_products) == 1 and not missing_names:
             plan["product_id"] = resolved_products[0]["product_id"]
             plan["context_product_title"] = resolved_products[0]["product_title"]
             plan["scope"] = "specific_product"
@@ -1463,11 +1466,27 @@ async def run_merchant_request(
             latest_context_task or {}
         )
 
-    refers_to_saved_group = bool(re.search(
-        r"\b(all|remaining|these|those|selected|same)\s+(?:the\s+)?(?:\d+\s+)?products?\b|"
-        r"\b(?:improve|prepare|research)\s+(?:all|these|those|selected)\b",
-        normalize_message_fn(message),
-    ))
+    is_catalog_wide_request = bool(
+        plan.get("scope") == "all_products"
+        or plan.get("task_type") in {"audit_catalog", "catalog_improvement"}
+        or re.search(
+            r"\b(all|entire|whole|every)\s+(?:catalog|store|inventory|products?|items?)\b|\ball\s+products\b",
+            normalize_message_fn(message),
+        )
+    )
+
+    refers_to_saved_group = bool(
+        not is_catalog_wide_request
+        and not plan.get("resolved_products")
+        and not plan.get("product_names")
+        and not product_names
+        and re.search(
+            r"\b(remaining|these|those|selected|same)\s+(?:the\s+)?(?:\d+\s+)?products?\b|"
+            r"\ball\s+(?:of\s+)?(?:these|those|the\s+selected)\s+products?\b|"
+            r"\b(?:improve|prepare|research)\s+(?:these|those|selected|remaining)\b",
+            normalize_message_fn(message),
+        )
+    )
     if context_candidates and refers_to_saved_group:
         current_index = context_result.get("current_candidate_index", -1)
         if not isinstance(current_index, int):
@@ -1536,7 +1555,8 @@ async def run_merchant_request(
         current_candidate_index,
     )
     implicit_product_context = bool(
-        intent == "product_request"
+        not is_catalog_wide_request
+        and intent == "product_request"
         and not plan.get("product_id")
         and not (plan.get("product_names") or [])
         and plan.get("task_type") != "compare_products"
@@ -1620,11 +1640,17 @@ async def run_merchant_request(
         plan["scope"] = "specific_product"
         plan["context_product_title"] = referenced_candidate.get("product_title")
 
-    explicit_context_reference = bool(re.search(
-        r"\b(this product|that product|same product|selected product|first product|next product|it)\b",
-        normalize_message_fn(message),
-    )) or implicit_product_context
-    if not plan.get("product_id") and explicit_context_reference:
+    explicit_context_reference = (
+        not is_catalog_wide_request
+        and (
+            bool(re.search(
+                r"\b(this product|that product|same product|selected product|first product|next product|it)\b",
+                normalize_message_fn(message),
+            ))
+            or implicit_product_context
+        )
+    )
+    if not is_catalog_wide_request and not plan.get("product_id") and explicit_context_reference:
         resolved_product_id = (
             context_result.get("current_product_id")
             or context_result.get("product_id")

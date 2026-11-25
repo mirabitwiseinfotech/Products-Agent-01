@@ -9,8 +9,12 @@ def get_candidates(task: dict) -> list:
     )
     if not isinstance(candidates, list):
         return []
-    return [
-        candidate
-        for candidate in candidates
-        if isinstance(candidate, dict) and candidate.get("product_id")
-    ]
+    valid = []
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            pid = candidate.get("product_id") or candidate.get("product_gid") or candidate.get("numeric_product_id")
+            if pid:
+                cand = dict(candidate)
+                cand["product_id"] = str(pid)
+                valid.append(cand)
+    return valid

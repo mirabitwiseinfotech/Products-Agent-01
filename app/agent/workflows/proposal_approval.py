@@ -1,5 +1,7 @@
 """Merchant approval and rejection handling for one product proposal."""
 
+import re
+
 from app.agent.workflows.shopify_change_response import (
     format_verified_shopify_changes,
 )
@@ -28,7 +30,235 @@ async def handle_pending_proposal(
     # 4. Merchant approves or rejects one proposal
     # --------------------------------------------------
 
-    if task_status == "awaiting_proposal_approval":
+    if task_status in {"awaiting_proposal_approval", "awaiting_approval"} or (
+        isinstance(task_result, dict)
+        and task_result.get("remaining_products", 0) > 0
+        and task_status in {"completed", "in_progress"}
+    ):
+
+        # Check for bulk approval / rejection intent
+        msg_lower = (message or "").lower().strip()
+        is_bulk_approve = bool(re.search(r"\b(approve\s+all|apply\s+all|accept\s+all)\b", msg_lower))
+        is_bulk_reject = bool(re.search(r"\b(reject\s+all|decline\s+all|dismiss\s+all)\b", msg_lower))
+        is_continue_batch = bool(re.search(r"\b(continue|next\s+batch|process\s+next|process\s+remaining|proceed)\b", msg_lower))
+
+        if is_continue_batch and task_result.get("remaining_products", 0) > 0:
+            from app.services.bulk_job_service import BulkJobService
+            from app.agent.service import create_shopify_facts_proposal_for_task
+            from app.db.mongodb import database
+            job_id = task_result.get("job_id")
+            if not job_id:
+                job_coll = database["bulk_jobs"]
+                job_doc = job_coll.find_one({"task_id": task_id})
+                if job_doc:
+                    job_id = str(job_doc["_id"])
+            if job_id:
+                batch_res = await BulkJobService.process_next_batch(
+                    job_id,
+                    create_proposal_fn=create_shopify_facts_proposal_for_task,
+                    message=message,
+                )
+                job = batch_res.get("job") or {}
+                new_batch_proposals = batch_res.get("batch_proposals", [])
+                total_candidates = job.get("total_products", len(task_result.get("description_candidates", [])))
+                current_idx = job.get("current_index", len(task_result.get("proposals", [])))
+                remaining = max(0, total_candidates - current_idx)
+
+                existing_proposals = list(task_result.get("proposals", []))
+                seen_pids = {p.get("product_id") for p in existing_proposals if isinstance(p, dict)}
+                for p in new_batch_proposals:
+                    if p.get("product_id") not in seen_pids:
+                        existing_proposals.append(p)
+                        seen_pids.add(p.get("product_id"))
+
+                is_image_job = task_result.get("improvement_type") == "image" or any(p.get("improvement_type") == "image" or p.get("prompt") for p in existing_proposals if isinstance(p, dict))
+                if is_image_job:
+                    prep_count = sum(1 for p in existing_proposals if isinstance(p, dict) and (p.get("prompt") or p.get("generation_prompt") or p.get("proposed_updates")) and p.get("status") != "failed" and p.get("prompt_status") != "Failed")
+                else:
+                    prep_count = sum(1 for p in existing_proposals if isinstance(p, dict) and p.get("proposed_updates") and p.get("approval_status") == "pending")
+
+                if remaining > 0:
+                    batch_msg = (
+                        f"Processed next batch: {current_idx} of {total_candidates} products processed "
+                        f"({len(new_batch_proposals)} proposals in this batch, {remaining} remaining in job). "
+                        "Review and approve eligible proposals below, or reply 'Continue' to process the next batch."
+                    )
+                else:
+                    batch_msg = (
+                        f"All {total_candidates} products in this job have been processed ({prep_count} total proposals prepared). "
+                        "Review and approve eligible proposals below. No Shopify changes have been made yet."
+                    )
+
+                new_result = {
+                    **task_result,
+                    "message": batch_msg,
+                    "proposals": existing_proposals,
+                    "products_inspected": current_idx,
+                    "remaining_products": remaining,
+                    "is_incomplete": remaining > 0,
+                    "proposals_prepared": prep_count,
+                    "approval_required": prep_count > 0,
+                }
+                transition_fn(
+                    task_id=task_id,
+                    expected_status=task_status,
+                    new_status="awaiting_proposal_approval",
+                    result=new_result,
+                )
+                return save_response_fn(
+                    task_id,
+                    conversation_id,
+                    batch_msg,
+                    "awaiting_proposal_approval",
+                    new_result,
+                )
+
+        if is_bulk_approve or is_bulk_reject:
+            from app.services.bulk_job_service import BulkJobService
+            from app.db.mongodb import database
+            app_collection = database["applications"]
+            app_doc = app_collection.find_one({}) or {}
+            app_id = str(app_doc.get("_id", "default_app"))
+            store_domain = app_doc.get("store_domain") or app_doc.get("shop_domain", "default_store")
+
+            if is_bulk_approve:
+                bulk_res = await BulkJobService.bulk_approve_eligible(
+                    task_id=task_id,
+                    shopify_client=None,
+                    shop_domain=store_domain,
+                    application_id=app_id,
+                )
+                approved_count = bulk_res.get("approved_count", 0)
+                failed_count = bulk_res.get("failed_count", 0)
+
+                updated_proposals = []
+                for prop in task_result.get("proposals", []):
+                    if isinstance(prop, dict):
+                        is_prop_approved = any(
+                            a.get("proposal_id") == prop.get("proposal_id") and a.get("status") == "approved"
+                            for a in (bulk_res.get("approved_proposals") or bulk_res.get("approved") or [])
+                        )
+                        updated_proposals.append({
+                            **prop,
+                            "approval_status": "approved" if is_prop_approved else prop.get("approval_status"),
+                            "lifecycle_status": "verified" if is_prop_approved else prop.get("lifecycle_status"),
+                            "status": "verified" if is_prop_approved else prop.get("status"),
+                            "verified": is_prop_approved,
+                        })
+
+                remaining_products = task_result.get("remaining_products", 0)
+                approved_proposals_list = bulk_res.get("approved_proposals") or bulk_res.get("approved") or []
+                successful_titles = [a.get("product_title") or "Product" for a in approved_proposals_list if a.get("status") == "approved"]
+                is_description_only = task_result.get("improvement_type") == "description" or task_result.get("target_fields") == ["descriptionHtml"]
+
+                if is_description_only and failed_count == 0 and len(successful_titles) > 0:
+                    lines = [
+                        f"All {len(successful_titles)} product descriptions have been successfully updated and verified in Shopify.",
+                        "",
+                        "Updated products:",
+                    ]
+                    for idx, title in enumerate(successful_titles, start=1):
+                        lines.append(f"{idx}. {title}")
+                    lines.append("")
+                    lines.append("Only product descriptions were changed.")
+                    if remaining_products > 0:
+                        lines.append("")
+                        lines.append(f"Processing is still ongoing for this job ({remaining_products} products remaining). Reply 'Continue' to process the next batch.")
+                    msg = "\n".join(lines)
+                elif approved_count > 0:
+                    lines = [
+                        "Bulk approval completed.",
+                        "",
+                        f"{len(approved_proposals_list) + failed_count} proposals reviewed.",
+                        f"{approved_count} successfully applied and verified.",
+                    ]
+                    if successful_titles:
+                        lines.append("")
+                        lines.append("Updated products:")
+                        for idx, title in enumerate(successful_titles, start=1):
+                            lines.append(f"{idx}. {title}")
+                    if failed_count > 0:
+                        lines.append("")
+                        lines.append(f"{failed_count} failed:")
+                        for f in bulk_res.get("failed_proposals") or bulk_res.get("failed") or []:
+                            prod_t = f.get("product_title", "Product")
+                            err_m = f.get("error", "Unknown error")
+                            lines.append(f"  • {prod_t}: {err_m}")
+                    lines.append("")
+                    lines.append("No unapproved changes were made.")
+                    if remaining_products > 0:
+                        lines.append("")
+                        lines.append(f"Processing is still ongoing for this job ({remaining_products} products remaining). Reply 'Continue' to process the next batch.")
+                    msg = "\n".join(lines)
+                else:
+                    msg = (
+                        f"No proposals were applied (0 approved). "
+                        + (f"{failed_count} proposal(s) failed or could not be verified on Shopify. " if failed_count else "No pending proposals were eligible for application. ")
+                        + "No modifications were made to your live Shopify catalog."
+                    )
+                if remaining_products > 0:
+                    final_status = "awaiting_proposal_approval"
+                else:
+                    final_status = "completed" if failed_count == 0 and approved_count > 0 else ("failed" if failed_count > 0 else "completed")
+                new_result = {
+                    **task_result,
+                    "message": msg,
+                    "bulk_approval_result": bulk_res,
+                    "shopify_updated": approved_count > 0,
+                    "approval_required": failed_count > 0,
+                    "proposals": updated_proposals,
+                }
+                transition_fn(
+                    task_id=task_id,
+                    expected_status="awaiting_proposal_approval",
+                    new_status=final_status,
+                    result=new_result,
+                )
+                return save_response_fn(
+                    task_id,
+                    conversation_id,
+                    msg,
+                    final_status,
+                    new_result,
+                )
+            else:
+                bulk_res = BulkJobService.bulk_reject_all(
+                    task_id=task_id,
+                    shop_domain=store_domain,
+                    application_id=app_id,
+                )
+                updated_proposals = []
+                for prop in task_result.get("proposals", []):
+                    if isinstance(prop, dict):
+                        updated_proposals.append({
+                            **prop,
+                            "approval_status": "declined",
+                            "lifecycle_status": "declined",
+                            "status": "declined",
+                        })
+
+                msg = f"Declined all {bulk_res.get('rejected_count', 0)} proposals. No Shopify changes were made."
+                new_result = {
+                    **task_result,
+                    "message": msg,
+                    "bulk_rejection_result": bulk_res,
+                    "shopify_updated": False,
+                    "approval_required": False,
+                    "proposals": updated_proposals,
+                }
+                transition_fn(
+                    task_id=task_id,
+                    expected_status="awaiting_proposal_approval",
+                    new_status="declined",
+                    result=new_result,
+                )
+                return save_response_fn(
+                    task_id,
+                    conversation_id,
+                    msg,
+                    "declined",
+                    new_result,
+                )
 
         proposal_id = task_result.get("current_proposal_id")
 
@@ -380,8 +610,50 @@ async def handle_pending_proposal(
             )
 
         # ----------------------------------------------
-        # 4C. Ask merchant for a clear decision
+        # 4C. View proposal details or ask merchant for a decision
         # ----------------------------------------------
+
+        asks_to_view_proposal = bool(
+            re.search(
+                r"\b(show|view|inspect|what|details?|see|display|compare|read)\b.*\b(proposal|description|update|change)s?\b|"
+                r"\bwhat(?:'s|\s+is)\s+the\s+proposal\b|"
+                r"\b(current\s+and\s+proposed|proposed\s+updates?)\b",
+                message,
+                re.IGNORECASE,
+            )
+        )
+        if asks_to_view_proposal:
+            proposals = task_result.get("proposals") or []
+            prop = next(
+                (p for p in proposals if isinstance(p, dict) and p.get("proposal_id") == proposal_id),
+                proposals[0] if proposals and isinstance(proposals[0], dict) else {},
+            )
+            prod_title = prop.get("product_title") or task_result.get("current_product_title") or "the product"
+            curr_vals = prop.get("current_values") or {}
+            curr_desc = curr_vals.get("description") or curr_vals.get("descriptionHtml") or "Empty (no content in Shopify yet)"
+            updates = prop.get("proposed_updates") or {}
+            prop_desc = (
+                (updates.get("description") or updates.get("descriptionHtml"))
+                if isinstance(updates, dict)
+                else None
+            ) or prop.get("proposed_description") or str(updates)
+
+            review_text = (
+                f"Proposal details for {prod_title}:\n"
+                f"- Product: {prod_title}\n"
+                f"- Status: PENDING approval\n"
+                f"- Current Shopify description:\n{curr_desc}\n\n"
+                f"- Proposed description:\n{prop_desc}\n\n"
+                "Reply 'Approve' to apply these changes to Shopify, or 'Reject' to discard them. "
+                "No Shopify changes have been made yet."
+            )
+            return save_response_fn(
+                task_id,
+                conversation_id,
+                review_text,
+                task_status,
+                task_result,
+            )
 
         return save_response_fn(
             task_id,

@@ -633,3 +633,97 @@ async def test_response_uses_correct_task_and_conversation(
 
     assert args[0] == TASK_ID
     assert args[1] == CONVERSATION_ID
+
+
+# ---------------------------------------------------------
+# 21. confirm_merchant_task handles awaiting_proposal_approval
+# ---------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_confirm_merchant_task_approves_awaiting_proposal_approval(monkeypatch):
+    from app.agent.confirmation import confirm_merchant_task
+
+    mock_task = {
+        "_id": "507f1f77bcf86cd799439011",
+        "conversation_id": "conv-1",
+        "store": "test-store.myshopify.com",
+        "status": "awaiting_proposal_approval",
+        "plan": {"task_type": "improve_catalog"},
+        "result": {
+            "current_proposal_id": "6afd7f2d8746cc28e90ce9cd",
+            "current_product_title": "Grand Duke of Tuscany",
+        },
+    }
+
+    mock_approve = AsyncMock(
+        return_value={
+            "approval_status": "approved",
+            "verified": True,
+            "product_title": "Grand Duke of Tuscany",
+        }
+    )
+    mock_transition = Mock(return_value=mock_task)
+
+    monkeypatch.setattr("app.agent.confirmation.get_task", Mock(return_value=mock_task))
+    monkeypatch.setattr("app.agent.confirmation.approve_description_proposal", mock_approve)
+    monkeypatch.setattr("app.agent.confirmation.transition_task", mock_transition)
+
+    result = await confirm_merchant_task(
+        task_id="507f1f77bcf86cd799439011",
+        approved=True,
+        application_id="app-1",
+        shop_domain="test-store.myshopify.com",
+    )
+
+    assert result["status"] == "completed"
+    assert result["result"]["shopify_updated"] is True
+    assert result["result"]["proposal_status"] == "approved"
+    mock_approve.assert_awaited_once_with(
+        "6afd7f2d8746cc28e90ce9cd",
+        shopify_client=None,
+        shop_domain="test-store.myshopify.com",
+        application_id="app-1",
+    )
+    mock_transition.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_confirm_merchant_task_declines_awaiting_proposal_approval(monkeypatch):
+    from app.agent.confirmation import confirm_merchant_task
+
+    mock_task = {
+        "_id": "507f1f77bcf86cd799439011",
+        "conversation_id": "conv-1",
+        "store": "test-store.myshopify.com",
+        "status": "awaiting_proposal_approval",
+        "plan": {"task_type": "improve_catalog"},
+        "result": {
+            "current_proposal_id": "6afd7f2d8746cc28e90ce9cd",
+            "current_product_title": "Grand Duke of Tuscany",
+        },
+    }
+
+    mock_reject = Mock(return_value={"approval_status": "rejected"})
+    mock_transition = Mock(return_value=mock_task)
+
+    monkeypatch.setattr("app.agent.confirmation.get_task", Mock(return_value=mock_task))
+    monkeypatch.setattr("app.agent.confirmation.reject_description_proposal_bound", mock_reject)
+    monkeypatch.setattr("app.agent.confirmation.transition_task", mock_transition)
+
+    result = await confirm_merchant_task(
+        task_id="507f1f77bcf86cd799439011",
+        approved=False,
+        application_id="app-1",
+        shop_domain="test-store.myshopify.com",
+    )
+
+    assert result["status"] == "declined"
+    assert result["result"]["shopify_updated"] is False
+    assert result["result"]["proposal_status"] == "declined"
+    mock_reject.assert_called_once_with(
+        "6afd7f2d8746cc28e90ce9cd",
+        shop_domain="test-store.myshopify.com",
+        application_id="app-1",
+        task_id="507f1f77bcf86cd799439011",
+    )
+    mock_transition.assert_called_once()

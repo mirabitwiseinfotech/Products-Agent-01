@@ -35,9 +35,27 @@ def classify_provider_error(error):
     )
     text = str(error).lower()
 
+    # Confirmed daily / per-day quota exhaustion should fail over immediately without sleeping/retrying the same model
+    is_daily_quota = any(
+        marker in text
+        for marker in (
+            "per day",
+            "per_day",
+            "daily",
+            "free_tier_requests",
+            "requestsperday",
+            "quota metric",
+            "quota_metric",
+            "quota failure",
+            "resource_exhausted",
+        )
+    )
+    if is_daily_quota:
+        return ClassifiedProviderError("quota", False)
+
     if status_code == 429 or any(
         marker in text
-        for marker in ("resource_exhausted", "quota exceeded", "rate limit")
+        for marker in ("quota exceeded", "rate limit", "too many requests")
     ):
         return ClassifiedProviderError("quota", True)
     if status_code in (401, 403) or any(

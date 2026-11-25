@@ -1,5 +1,7 @@
 """Formatting of evidence already saved in a merchant task."""
 
+import json
+
 
 def format_stored_evidence_response(
     task_result: dict,
@@ -28,17 +30,42 @@ def format_stored_evidence_response(
         )
         or "the selected product"
     )
+    current_values = current.get("current_values") or task_result.get("current_values") or {}
+    current_desc = (
+        current_values.get("description")
+        or current_values.get("descriptionHtml")
+        or current.get("current_description")
+    )
+    proposed_updates = current.get("proposed_updates") or {}
+    proposed_desc = (
+        (proposed_updates.get("description") or proposed_updates.get("descriptionHtml"))
+        if isinstance(proposed_updates, dict)
+        else None
+    ) or current.get("proposed_description")
+
     proposal_text = (
-        current.get("proposed_updates")
-        or current.get("proposed_description")
+        proposed_desc
+        or (
+            json.dumps(proposed_updates, indent=2)
+            if isinstance(proposed_updates, dict) and proposed_updates
+            else None
+        )
     ) if include_proposal else None
     evidence = current.get("evidence") or task_result.get("evidence") or {}
     research = current.get("research") or task_result.get("research") or {}
     failures = task_result.get("failures") or []
     details = []
 
-    if proposal_text:
-        details.append(f"Proposed updates: {proposal_text}")
+    if include_proposal:
+        if current_desc:
+            details.append(f"Current Shopify description:\n{current_desc.strip()}")
+        elif current_values:
+            details.append(f"Current Shopify content:\n{current_values}")
+        if proposed_desc:
+            details.append(f"Proposed description:\n{proposed_desc.strip()}")
+        elif proposal_text:
+            details.append(f"Proposed updates:\n{proposal_text}")
+        details.append("Status: PENDING approval. No changes have been applied to Shopify.")
 
     verified_facts = (
         evidence.get("verified_facts")

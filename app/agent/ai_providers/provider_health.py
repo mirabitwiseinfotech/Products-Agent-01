@@ -11,6 +11,7 @@ class ProviderHealth:
         self._lock = threading.Lock()
         self._provider_cooldowns = {}
         self._key_cooldowns = {}
+        self._model_cooldowns = {}
 
     @staticmethod
     def _key_id(key):
@@ -26,6 +27,10 @@ class ProviderHealth:
                 (provider, self._key_id(key)), 0
             ) <= self._clock()
 
+    def model_available(self, provider, model):
+        with self._lock:
+            return self._model_cooldowns.get((provider, model), 0) <= self._clock()
+
     def mark_provider_unavailable(self, provider, cooldown_seconds):
         with self._lock:
             self._provider_cooldowns[provider] = (
@@ -38,6 +43,12 @@ class ProviderHealth:
                 self._clock() + max(0, cooldown_seconds)
             )
 
+    def mark_model_unavailable(self, provider, model, cooldown_seconds):
+        with self._lock:
+            self._model_cooldowns[(provider, model)] = (
+                self._clock() + max(0, cooldown_seconds)
+            )
+
     def mark_provider_healthy(self, provider):
         with self._lock:
             self._provider_cooldowns.pop(provider, None)
@@ -45,3 +56,7 @@ class ProviderHealth:
     def mark_key_healthy(self, provider, key):
         with self._lock:
             self._key_cooldowns.pop((provider, self._key_id(key)), None)
+
+    def mark_model_healthy(self, provider, model):
+        with self._lock:
+            self._model_cooldowns.pop((provider, model), None)

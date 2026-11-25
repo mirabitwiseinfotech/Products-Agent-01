@@ -194,3 +194,112 @@ class ShopifyAuthManager:
 
                 self.access_token = None
                 self.expires_at = 0.0
+
+
+class MerchantTokenAuthProvider:
+    """
+    Authentication adapter for independent merchant stores using offline OAuth tokens
+    or client credentials tokens.
+    Provides the same get_access_token/invalidate interface as ShopifyAuthManager.
+    Supports auto-renewal when client credentials are provided for the store.
+    """
+
+    def __init__(
+        self,
+        access_token: str,
+        shop_domain: str | None = None,
+        application_id: str | None = None,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+    ):
+        if not access_token or not isinstance(access_token, str) or not access_token.strip():
+            raise ValueError("A valid non-empty Shopify merchant access token is required.")
+        self._access_token = access_token.strip()
+        self.shop_domain = (shop_domain or "").strip().lower()
+        self.application_id = (application_id or "").strip()
+        self.client_id = (client_id or "").strip()
+        self.client_secret = client_secret or ""
+        self._lock = asyncio.Lock()
+
+    async def get_access_token(self) -> str:
+        return self._access_token
+
+    async def invalidate(self, rejected_token: str) -> None:
+        """
+        Invalidation hook for rejected merchant tokens.
+        If client credentials are configured, requests a new access token from Shopify,
+        encrypts it, and updates the MongoDB connection record.
+        """
+        async with self._lock:
+            # If token was already renewed by another concurrent call, keep new token
+            if self._access_token != rejected_token:
+                return
+
+            if self.shop_domain and self.client_id and self.client_secret:
+                try:
+                    token_url = f"https://{self.shop_domain}/admin/oauth/access_token"
+                    payload = {
+                        "grant_type": "client_credentials",
+                        "client_id": self.client_id,
+                        "client_secret": self.client_secret,
+                    }
+                    async with httpx.AsyncClient(timeout=30) as client:
+                        resp = await client.post(
+                            token_url,
+                            data=payload,
+                            headers={
+                                "Accept": "application/json",
+                                "Content-Type": "application/x-www-form-urlencoded",
+                            },
+                        )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        new_token = data.get("access_token")
+                        if new_token and isinstance(new_token, str):
+                            self._access_token = new_token
+                            from datetime import datetime, timezone
+                            from app.shopify.token_encryption import encrypt_token
+                            from app.repositories.shopify_connections import connection_collection
+                            encrypted = encrypt_token(new_token)
+                            update_fields = {
+                                "encrypted_access_token": encrypted,
+                                "status": "active",
+                                "verification_status": "verified",
+                                "verification_error": None,
+                                "updated_at": datetime.now(timezone.utc),
+                            }
+                            if "scope" in data:
+                                raw_scopes = str(data["scope"])
+                                update_fields["scopes"] = [s.strip() for s in raw_scopes.split(",") if s.strip()]
+                            if self.application_id:
+                                connection_collection.update_one(
+                                    {"application_id": self.application_id, "shop_domain": self.shop_domain},
+                                    {"$set": update_fields},
+                                )
+                            return
+                except Exception as exc:
+                    import logging
+                    logging.getLogger(__name__).warning("Failed to auto-renew merchant token: %s", exc)
+
+            # If renewal not possible or failed, mark connection as needing attention
+            if self.application_id and self.shop_domain:
+                try:
+                    from datetime import datetime, timezone
+                    from app.repositories.shopify_connections import connection_collection
+                    connection_collection.update_one(
+                        {"application_id": self.application_id, "shop_domain": self.shop_domain},
+                        {
+                            "$set": {
+                                "status": "attention_needed",
+                                "verification_status": "failed",
+                                "verification_error": "Shopify API HTTP 401: Unauthorized access token.",
+                                "updated_at": datetime.now(timezone.utc),
+                            }
+                        },
+                    )
+                except Exception:
+                    pass
+
+    def __repr__(self) -> str:
+        return "<MerchantTokenAuthProvider token=***>"
+

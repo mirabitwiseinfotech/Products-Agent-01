@@ -1,5 +1,6 @@
 
 import json
+import os
 import urllib.request
 import urllib.error
 
@@ -11,12 +12,23 @@ API_URL = "http://127.0.0.1:8000/api/v1/agent/audit"
 
 @pytest.fixture(scope="module")
 def audit_result():
-    """Run one live, read-only catalog audit for these tests."""
+    """Run one authenticated, read-only catalog audit."""
+
+    api_key = os.getenv("CATALOG_AUDIT_API_KEY")
+
+    if not api_key:
+        pytest.fail(
+            "CATALOG_AUDIT_API_KEY is not set. "
+            "Set a valid application API key before running this test."
+        )
 
     request = urllib.request.Request(
         API_URL,
         data=json.dumps({}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "X-API-Key": api_key,
+        },
         method="POST",
     )
 
@@ -36,8 +48,7 @@ def audit_result():
 
     except TimeoutError:
         pytest.fail("Catalog audit timed out after 300 seconds.")
-
-
+        
 def test_audit_returns_valid_response(audit_result):
     assert isinstance(audit_result, dict)
     print("\nAudit API returned a valid JSON object.")

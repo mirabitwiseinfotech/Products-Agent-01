@@ -1,6 +1,8 @@
 
+import html
 import re
 
+from app.agent_guides.rules import is_meaningless_or_gibberish
 from app.core.config import settings
 
 
@@ -8,8 +10,9 @@ def clean_text(value: str) -> str:
     if not value:
         return ""
 
-    value = re.sub(r"<[^>]*>", " ", str(value))
-    value = re.sub(r"\s+", " ", value)
+    value = html.unescape(str(value))
+    value = re.sub(r"<[^>]*>", " ", value)
+    value = re.sub(r"[\s\u00a0\u200b]+", " ", value)
 
     return value.strip()
 
@@ -64,20 +67,29 @@ def audit_product(product: dict) -> dict:
     metafields = (product.get("metafields") or {}).get("nodes", [])
 
     # 1. Title
-    unclear_title = (
-        len(title) < 3
-        or title.lower() in {"product", "untitled", "new product"}
+    is_title_empty = not title or not title.strip()
+    is_title_weak = (
+        not is_title_empty
+        and (len(title) < 3 or title.lower() in {"product", "untitled", "new product"})
     )
+    title_status = "missing" if is_title_empty else ("weak" if is_title_weak else "ok")
+    title_problem = None
+    if is_title_empty:
+        title_problem = "Title is missing."
+    elif is_title_weak:
+        title_problem = "Title is unclear or generic."
 
     add_field(
         "title",
         title,
-        "Title is empty or unclear." if unclear_title else None,
+        title_problem,
         "Generate an improved title suggestion.",
     )
 
     # 2. Description
-    word_count = len(description.split())
+    has_desc = bool(description and len(description.split()) > 0)
+    word_count = len(description.split()) if has_desc else 0
+    is_desc_gib, desc_gib_reason = is_meaningless_or_gibberish(description)
 
     generic_phrases = [
         "best quality",
@@ -87,8 +99,9 @@ def audit_product(product: dict) -> dict:
         "best product",
     ]
 
-    weak_description = (
-        not description
+    is_weak = (
+        not has_desc
+        or is_desc_gib
         or word_count < settings.MIN_DESCRIPTION_WORDS
         or any(
             phrase in description.lower()
@@ -96,14 +109,32 @@ def audit_product(product: dict) -> dict:
         )
     )
 
+    desc_status = "missing" if not has_desc else ("weak" if is_weak else "ok")
+    desc_missing = not has_desc
+
+    desc_problem = None
+    desc_action = None
+    if not has_desc:
+        desc_problem = "Description is missing."
+        desc_action = "Generate a factual customer-facing description."
+    elif is_desc_gib:
+        desc_problem = f"Description contains meaningless or gibberish content ({desc_gib_reason})."
+        desc_action = "Replace gibberish with a factual customer-facing description."
+    elif is_weak:
+        desc_problem = (
+            f"Description is weak or brief ({word_count} words; "
+            f"minimum {settings.MIN_DESCRIPTION_WORDS} recommended)."
+        )
+        desc_action = "Expand and improve the description using verified product facts."
+
     add_field(
         "description",
         {
             "text": description,
             "word_count": word_count,
         },
-        "Description is empty or weak." if weak_description else None,
-        "Generate a factual customer-facing description.",
+        desc_problem,
+        desc_action,
     )
 
     # 3. Shopify category
@@ -143,7 +174,10 @@ def audit_product(product: dict) -> dict:
     )
 
     # 7. Images
+    has_featured = bool((product.get("featuredImage") or {}).get("url"))
     image_count = len(images)
+    has_images = (image_count > 0) or has_featured
+    images_missing = not has_images
 
     missing_alt = sum(
         1 for image in images
@@ -152,7 +186,7 @@ def audit_product(product: dict) -> dict:
 
     image_problem = None
 
-    if image_count == 0:
+    if not has_images:
         image_problem = "Product has no images."
     elif missing_alt:
         image_problem = f"{missing_alt} image(s) have no alt text."
@@ -335,24 +369,41 @@ def audit_product(product: dict) -> dict:
 
     # 14. SEO title
     seo_title = (seo.get("title") or "").strip()
+    is_seo_title_gib, seo_title_gib_reason = is_meaningless_or_gibberish(seo_title)
+    seo_title_issue = None
+    if not seo_title:
+        seo_title_issue = "SEO title is missing."
+    elif is_seo_title_gib:
+        seo_title_issue = f"SEO title is meaningless or gibberish ({seo_title_gib_reason})."
+    elif len(seo_title) < 15:
+        seo_title_issue = f"SEO title is very short ({len(seo_title)} chars)."
+    elif len(seo_title) > 75:
+        seo_title_issue = f"SEO title is too long and may be truncated ({len(seo_title)} chars)."
 
     add_field(
         "seo_title",
         seo_title,
-        "SEO title is missing." if not seo_title else None,
+        seo_title_issue,
         "Generate an SEO title using verified product facts.",
     )
 
     # 15. SEO description
     seo_description = (seo.get("description") or "").strip()
+    is_seo_desc_gib, seo_desc_gib_reason = is_meaningless_or_gibberish(seo_description)
+    seo_desc_issue = None
+    if not seo_description:
+        seo_desc_issue = "SEO description is missing."
+    elif is_seo_desc_gib:
+        seo_desc_issue = f"SEO description is meaningless or gibberish ({seo_desc_gib_reason})."
+    elif len(seo_description) < 50:
+        seo_desc_issue = f"SEO description is very short ({len(seo_description)} chars)."
+    elif len(seo_description) > 165:
+        seo_desc_issue = f"SEO description is too long and may be truncated ({len(seo_description)} chars)."
 
     add_field(
         "seo_description",
         seo_description,
-        (
-            "SEO description is missing."
-            if not seo_description else None
-        ),
+        seo_desc_issue,
         "Generate an SEO description using verified product facts.",
     )
 
@@ -371,6 +422,16 @@ def audit_product(product: dict) -> dict:
         "readiness_score": readiness_score,
         "issue_count": len(issues),
         "is_ready": len(issues) == 0,
+        "has_title": not is_title_empty,
+        "title_status": title_status,
+        "title_missing": is_title_empty,
+        "has_description": has_desc,
+        "description_status": desc_status,
+        "description_missing": desc_missing,
+        "description_word_count": word_count,
+        "has_images": has_images,
+        "images_count": image_count,
+        "images_missing": images_missing,
         "fields": fields,
         "issues": issues,
     }

@@ -200,8 +200,12 @@ class ProviderManager:
 
             for combination in combinations:
                 key = combination.get("api_key")
+                model_name = combination.get("model")
 
                 if key and not self.health.key_available(provider, key):
+                    continue
+
+                if model_name and hasattr(self.health, "model_available") and not self.health.model_available(provider, model_name):
                     continue
 
                 attempted = True
@@ -218,6 +222,9 @@ class ProviderManager:
                     if key:
                         self.health.mark_key_healthy(provider, key)
 
+                    if model_name and hasattr(self.health, "mark_model_healthy"):
+                        self.health.mark_model_healthy(provider, model_name)
+
                     return (
                         result.text.strip()
                         if provider == "gemini"
@@ -230,6 +237,13 @@ class ProviderManager:
                     self.health.mark_key_unavailable(
                         provider,
                         key,
+                        self.config.cooldown_seconds,
+                    )
+
+                if model_name and failure["category"] in ("quota", "model_not_found") and hasattr(self.health, "mark_model_unavailable"):
+                    self.health.mark_model_unavailable(
+                        provider,
+                        model_name,
                         self.config.cooldown_seconds,
                     )
 
@@ -269,8 +283,12 @@ class ProviderManager:
 
         for combination in combinations:
             key = combination.get("api_key")
+            model_name = combination.get("model")
 
             if key and not self.health.key_available(provider, key):
+                continue
+
+            if model_name and hasattr(self.health, "model_available") and not self.health.model_available(provider, model_name):
                 continue
 
             attempted = True
@@ -288,6 +306,9 @@ class ProviderManager:
                 if key:
                     self.health.mark_key_healthy(provider, key)
 
+                if model_name and hasattr(self.health, "mark_model_healthy"):
+                    self.health.mark_model_healthy(provider, model_name)
+
                 return result
 
             failures.append(failure)
@@ -296,6 +317,13 @@ class ProviderManager:
                 self.health.mark_key_unavailable(
                     provider,
                     key,
+                    self.config.cooldown_seconds,
+                )
+
+            if model_name and failure["category"] in ("quota", "model_not_found") and hasattr(self.health, "mark_model_unavailable"):
+                self.health.mark_model_unavailable(
+                    provider,
+                    model_name,
                     self.config.cooldown_seconds,
                 )
 
@@ -334,16 +362,44 @@ class ProviderManager:
         retries = self.config.max_retries_per_request
 
         while True:
+            t0 = time.perf_counter()
             try:
+                res = self.generators[provider](prompt, **kwargs)
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                try:
+                    from app.services.ai_usage_service import record_ai_usage
+                    record_ai_usage(
+                        provider=provider,
+                        model=combination.get("model", "default"),
+                        prompt=prompt,
+                        completion=str(res) if res else "",
+                        latency_ms=latency_ms,
+                        success=True,
+                    )
+                except Exception:
+                    pass
                 return (
-                    self.generators[provider](prompt, **kwargs),
+                    res,
                     None,
                 )
 
             except Exception as exc:
+                latency_ms = int((time.perf_counter() - t0) * 1000)
                 classified = classify_provider_error(exc)
 
                 if not classified.retryable or retries <= 0:
+                    try:
+                        from app.services.ai_usage_service import record_ai_usage
+                        record_ai_usage(
+                            provider=provider,
+                            model=combination.get("model", "default"),
+                            prompt=prompt,
+                            latency_ms=latency_ms,
+                            success=False,
+                            error_category=classified.category,
+                        )
+                    except Exception:
+                        pass
                     return (
                         None,
                         {

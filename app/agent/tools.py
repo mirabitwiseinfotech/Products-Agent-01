@@ -6,25 +6,41 @@ from app.agent.service import (
 )
 
 
-async def audit_catalog_tool(progress_callback=None):
-    """Inspect the Shopify product catalog."""
+async def audit_catalog_tool(
+    progress_callback=None,
+    *,
+    shopify_client=None,
+    application_id=None,
+):
+    """Inspect the Shopify product catalog for the authenticated store."""
+    return await run_product_audit(
+        progress_callback=progress_callback,
+        shopify_client=shopify_client,
+        application_id=application_id,
+    )
 
-    return await run_product_audit(progress_callback=progress_callback)
 
-
-async def inspect_product_tool(product_id: str):
+async def inspect_product_tool(product_id: str, *, shopify_client=None):
     """Return Shopify product details and its readiness assessment."""
+    return await get_product_details(product_id, shopify_client=shopify_client)
 
-    return await get_product_details(product_id)
 
-
-async def get_suggestions_tool(product_id: str):
+async def get_suggestions_tool(product_id: str, *, shopify_client=None):
     """Generate AI improvement suggestions for one product."""
+    return await get_product_suggestions(product_id, shopify_client=shopify_client)
 
-    return await get_product_suggestions(product_id)
 
-
-async def prepare_proposal_tool(product_id: str):
+async def prepare_proposal_tool(
+    product_id: str,
+    *,
+    shopify_client=None,
+    shop_domain=None,
+    application_id=None,
+):
     """Prepare a proposal without updating Shopify."""
-
-    return await create_description_proposal(product_id)
+    return await create_description_proposal(
+        product_id,
+        application_id=application_id,
+        shopify_client=shopify_client,
+        shop_domain=shop_domain,
+    )

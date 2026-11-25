@@ -84,18 +84,21 @@ def referenced_selected_candidate(
         re.IGNORECASE,
     )
     if not requested_ids:
-        standalone_id = re.fullmatch(r"\s*(\d{6,})\s*", message or "")
+        standalone_id = re.search(r"(\d{6,})", message or "")
         if standalone_id:
             requested_ids = [standalone_id.group(1)]
     if requested_ids:
         requested_id = requested_ids[-1]
         id_matches = [
             item for item in candidates
-            if str(item.get("product_id", "")).rstrip("/").split("/")[-1]
+            if str(item.get("product_id") or item.get("numeric_product_id") or item.get("product_gid") or "").rstrip("/").split("/")[-1]
             == requested_id
         ]
         if len(id_matches) == 1:
-            return True, id_matches[0]
+            matched = dict(id_matches[0])
+            if not matched.get("product_id"):
+                matched["product_id"] = matched.get("product_gid") or matched.get("numeric_product_id")
+            return True, matched
         return True, None
 
     normalized_message = re.sub(r"[^a-z0-9]+", " ", value).strip()

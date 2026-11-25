@@ -57,12 +57,21 @@ async def start_selected_products_proposal_workflow(
         "shopify_updated": False,
     }
     update_task_fn(task_id, "awaiting_research_permission", result)
-    save_message_fn(
-        task_id,
-        "agent",
-        result["message"],
-        conversation_id=conversation_id,
-    )
+    try:
+        save_message_fn(
+            task_id,
+            "agent",
+            result["message"],
+            conversation_id=conversation_id,
+            data=result,
+        )
+    except TypeError:
+        save_message_fn(
+            task_id,
+            "agent",
+            result["message"],
+            conversation_id=conversation_id,
+        )
     return {
         "task_id": task_id,
         "conversation_id": conversation_id,
@@ -231,12 +240,21 @@ async def answer_catalog_suggestions(
         update_task_fn(task_id, "failed", result)
         final_status = "failed"
 
-    save_message_fn(
-        task_id,
-        "agent",
-        result["message"],
-        conversation_id=conversation_id,
-    )
+    try:
+        save_message_fn(
+            task_id,
+            "agent",
+            result["message"],
+            conversation_id=conversation_id,
+            data=result,
+        )
+    except TypeError:
+        save_message_fn(
+            task_id,
+            "agent",
+            result["message"],
+            conversation_id=conversation_id,
+        )
     return {
         "task_id": task_id,
         "conversation_id": conversation_id,

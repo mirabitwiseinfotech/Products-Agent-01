@@ -8,13 +8,20 @@ from app.agent.catalog.issue_analyzer import (
     matches_issue_filter,
     to_issue_product,
 )
+from app.agent.intent_router import normalize_message
 
 
 _FILTER_LABELS = {
     "all": "products with issues",
+    "catalog": "products in the catalog",
     "ready": "ready products",
     "attention": "products needing attention",
+    "title": "products with title issues",
+    "missing_title": "products with missing titles",
+    "weak_title": "products with weak or unclear titles",
     "description": "products with description issues",
+    "missing_description": "products with missing descriptions",
+    "weak_description": "products with weak descriptions",
     "seo": "products with SEO issues",
     "images": "products missing images",
     "image_alt_text": "products with missing image alt text",
@@ -24,11 +31,15 @@ _FILTER_LABELS = {
 
 
 def issue_filter_from_message(message: str) -> str:
-    value = (message or "").casefold()
+    value = normalize_message(message)
     if re.search(r"\balt[\s-]*text\b", value):
         return "image_alt_text"
     if re.search(r"\bseo\b", value):
         return "seo"
+    if re.search(r"\b(?:missing|empty|no|without)\s+descriptions?\b|\bdescriptions?\s+(?:is\s+)?(?:missing|empty|miss)\b|\bmiss\s+descriptions?\b", value):
+        return "missing_description"
+    if re.search(r"\b(?:weak|poor|low[- ]quality|brief|short|incomplete)\s+descriptions?\b|\bdescriptions?\s+(?:is\s+)?(?:weak|poor|low[- ]quality|brief|short)\b", value):
+        return "weak_description"
     if re.search(r"\bdescriptions?\b", value):
         return "description"
     if re.search(r"\bimages?\b|\bphotos?\b", value):
@@ -37,6 +48,12 @@ def issue_filter_from_message(message: str) -> str:
         return "tags"
     if re.search(r"\bweights?\b", value):
         return "weight"
+    if re.search(r"\b(?:missing|empty|no|without)\s+titles?\b|\btitles?\s+(?:is\s+)?(?:missing|empty)\b", value):
+        return "missing_title"
+    if re.search(r"\b(?:weak|generic|unclear|short)\s+titles?\b|\btitles?\s+(?:is\s+)?(?:weak|unclear|generic|short)\b", value):
+        return "weak_title"
+    if re.search(r"\btitles?\b", value):
+        return "title"
     if re.search(r"\bready\b", value) and not re.search(
         r"\b(?:issues?|attention|not ready|needing)\b",
         value,
@@ -59,12 +76,19 @@ def build_issue_report(
 ) -> dict:
     audit_results = audit_report.get("results") or []
     issue_filter = issue_filter_from_message(message)
-    selected = [
-        product
-        for product in audit_results
-        if isinstance(product, dict)
-        and matches_issue_filter(product, issue_filter)
-    ]
+    if intent == "catalog_product_count":
+        issue_filter = "catalog"
+        selected = [
+            product for product in audit_results
+            if isinstance(product, dict)
+        ]
+    else:
+        selected = [
+            product
+            for product in audit_results
+            if isinstance(product, dict)
+            and matches_issue_filter(product, issue_filter)
+        ]
 
     is_worst_list = bool(re.search(r"\b(?:worst|top)\b", message or "", re.I))
     if is_worst_list:
@@ -123,8 +147,34 @@ def build_issue_report(
         if len(selected) == 1
         else filter_label
     )
-    message_text = f"I found {len(selected)} {count_label}. {coverage}"
-    if intent != "catalog_issue_count":
+    product_count = len(selected)
+    if intent == "catalog_product_count":
+        if summary["scan_complete"]:
+            product_count = summary["scanned_count"]
+            message_text = f"Your catalog contains {product_count} products. {coverage}"
+        elif summary["total_count"] is not None:
+            product_count = summary["total_count"]
+            qualifier = (
+                ""
+                if str(summary["total_count_precision"]).casefold() == "exact"
+                else "approximately "
+            )
+            message_text = (
+                f"Shopify reports {qualifier}{product_count} products in your "
+                f"catalog. {coverage}"
+            )
+        else:
+            product_count = None
+            message_text = (
+                f"I inspected {summary['scanned_count']} products, but could "
+                f"not verify the total catalog count. {coverage}"
+            )
+    else:
+        if not selected:
+            message_text = f"I found no {filter_label} out of {scanned_count} products inspected."
+        else:
+            message_text = f"I found {len(selected)} {count_label} out of {scanned_count} products inspected."
+    if intent not in {"catalog_issue_count", "catalog_product_count"}:
         if is_worst_list:
             if len(selected) == 1:
                 message_text = (
@@ -137,17 +187,22 @@ def build_issue_report(
                 )
         elif not selected:
             message_text = (
-                f"I found no {filter_label} among the products inspected. "
-                f"{coverage}"
+                f"I found no {filter_label} out of {scanned_count} products inspected."
             )
 
     result = {
         "task_type": intent,
+        "title": filter_label.replace("products", "Products"),
         "message": message_text,
         "issue_filter": issue_filter,
-        "product_count": len(selected),
+        "filterField": issue_filter,
+        "product_count": product_count,
+        "matching_count": len(selected),
+        "total_selected": len(selected),
+        "total_inspected": scanned_count,
         "catalog_summary": summary,
-        "audit_summary": matching_summary,
+        "audit_summary": summary,
+        "matching_summary": matching_summary,
         "scanned_count": summary["scanned_count"],
         "total_count": summary["total_count"],
         "pages_fetched": summary["pages_fetched"],
@@ -161,9 +216,11 @@ def build_issue_report(
         "shopify_updated": False,
         "approval_required": False,
     }
-    if intent != "catalog_issue_count":
-        result["audit_results"] = [
+    if intent not in {"catalog_issue_count", "catalog_product_count"}:
+        products_out = [
             to_issue_product(product, issue_filter)
             for product in selected
         ]
+        result["audit_results"] = products_out
+        result["candidates"] = products_out
     return result

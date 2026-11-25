@@ -36,14 +36,21 @@ async def process_next_product(
     next_index = current_index + 1
 
     if next_index >= len(candidates):
+        proposals = result.get("proposals") or []
         completed_result = {
             **result,
             "message": (
-                "All products in this research workflow have been "
-                "processed. No additional products remain."
+                f"All {len(candidates)} products in this workflow have been processed. "
+                "No additional products remain."
             ),
             "next_action": "none",
             "remaining_products": 0,
+            "total_selected": len(candidates),
+            "products_inspected": len(candidates),
+            "proposals_prepared": sum(1 for p in proposals if isinstance(p, dict) and bool(p.get("proposed_updates"))),
+            "awaiting_information": sum(1 for p in proposals if isinstance(p, dict) and (p.get("approval_status") == "needs_information" or p.get("lifecycle_status") == "needs_information")),
+            "no_changes": sum(1 for p in proposals if isinstance(p, dict) and not bool(p.get("proposed_updates")) and p.get("approval_status") != "needs_information"),
+            "products_failed": len(result.get("failures") or []),
         }
 
         completed_task = transition_task_fn(
@@ -63,6 +70,7 @@ async def process_next_product(
             "agent",
             completed_result["message"],
             conversation_id=task.get("conversation_id"),
+            data=completed_result,
         )
 
         return {
@@ -101,7 +109,19 @@ async def process_next_product(
         )
 
     try:
-        proposal = await create_description_proposal_fn(product_id)
+        task_plan = task.get("plan") or {}
+        task_res = task.get("result") or {}
+        imp_type = task_res.get("improvement_type") or task_plan.get("improvement_type")
+        tgt_fields = task_res.get("target_fields") or task_plan.get("target_fields")
+
+        try:
+            proposal = await create_description_proposal_fn(
+                product_id,
+                improvement_type=imp_type,
+                target_fields=tgt_fields,
+            )
+        except TypeError:
+            proposal = await create_description_proposal_fn(product_id)
 
         proposal_summary = {
             "proposal_id": proposal.get("proposal_id"),
@@ -120,31 +140,43 @@ async def process_next_product(
             "audit": proposal.get("audit", {}),
         }
 
-        previous_proposals = result.get("proposals", [])
+        has_updates = bool(proposal.get("proposed_updates"))
+        is_needs_info = proposal.get("approval_status") == "needs_information" or not has_updates
+        task_status = "awaiting_information" if is_needs_info else "awaiting_proposal_approval"
+        task_message = (
+            "I prepared a proposal for the next product using verified Shopify facts. "
+            "Please review it before deciding whether to approve it. "
+            "I have not updated Shopify."
+            if not is_needs_info
+            else (
+                f"I inspected {proposal.get('product_title') or candidate.get('product_title')}. "
+                + " ".join(proposal.get("missing_information", []))
+                + " Please provide the missing product facts so I can prepare an accurate proposal."
+            )
+        )
 
-        updated_proposals = previous_proposals + [proposal_summary]
+        previous_proposals = result.get("proposals", [])
+        updated_proposals = previous_proposals if is_needs_info else (previous_proposals + [proposal_summary])
 
         new_result = {
             **claimed_result,
-            "message": (
-                "I prepared a proposal for the next product. "
-                "Please review it before deciding whether to approve it. "
-                "I have not updated Shopify."
-            ),
-            "current_proposal_id": proposal.get("proposal_id"),
+            "message": task_message,
+            "current_proposal_id": None if is_needs_info else proposal.get("proposal_id"),
             "proposals": updated_proposals,
             "next_action": (
                 "merchant_review_and_individual_proposal_approval"
+                if not is_needs_info
+                else "merchant_provide_information_or_retry"
             ),
             "shopify_updated": False,
-            "approval_required": True,
+            "approval_required": not is_needs_info,
             "remaining_products": len(candidates) - next_index - 1,
         }
 
         updated_task = transition_task_fn(
             task_id=task_id,
             expected_status="research_in_progress",
-            new_status="awaiting_proposal_approval",
+            new_status=task_status,
             result=new_result,
         )
 
@@ -158,12 +190,13 @@ async def process_next_product(
             "agent",
             new_result["message"],
             conversation_id=task.get("conversation_id"),
+            data=new_result,
         )
 
         return {
             "task_id": task_id,
             "conversation_id": task.get("conversation_id"),
-            "status": "awaiting_proposal_approval",
+            "status": task_status,
             "result": new_result,
         }
 
@@ -222,6 +255,7 @@ async def process_next_product(
                 "agent",
                 failed_result["message"],
                 conversation_id=task.get("conversation_id"),
+                data=failed_result,
             )
 
         return {

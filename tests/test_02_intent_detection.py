@@ -5,6 +5,7 @@ import json
 import pytest
 
 from app.agent import planner
+from app.agent.intent_router import classify_message, classify_product_intent
 
 
 def make_gemini_response(
@@ -450,6 +451,33 @@ def test_history_content_is_limited_to_3000_characters(monkeypatch):
 
     assert "A" * 3000 in captured["prompt"]
     assert "A" * 3001 not in captured["prompt"]
+
+
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        ("Audit my catalog.", "catalog_audit"),
+        ("How many products are in my catalog?", "catalog_product_count"),
+        ("Find products with missing descriptions.", "catalog_issue_filter"),
+        ("Find products with missing images.", "catalog_issue_filter"),
+        ("Show products with poor SEO.", "catalog_issue_filter"),
+        ("Improve descriptions for products with low readiness scores.", "catalog_improvement"),
+    ],
+)
+def test_requested_catalog_commands_have_deterministic_routes(message, expected):
+    assert classify_message(message) == expected
+
+
+def test_low_readiness_description_request_is_an_approved_improvement_intent():
+    message = "Improve descriptions for products with low readiness scores."
+
+    assert classify_message(message) == "catalog_improvement"
+    assert classify_product_intent(message) == {
+        "improvement_type": "description",
+        "target_fields": ["descriptionHtml"],
+        "action_type": "improve",
+        "is_image_request": False,
+    }
 
 
 #python -m pytest tests/test_02_intent_detection.py -v

@@ -9,14 +9,45 @@ from app.repositories.application_registry import (
 
 
 def authenticate_application(
-    x_api_key: str = Header(default=None, alias="X-API-Key"),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> dict:
     """
-    Authenticate an external application using its API key.
+    Authenticate an external application using its API key or Shopify App Bridge session token.
 
     Returns the application's identity and allowed permissions.
     """
     if not x_api_key:
+        if authorization and authorization.strip():
+            token_str = authorization.strip()
+            if token_str.lower().startswith("bearer "):
+                token_str = token_str[7:].strip()
+            from app.integrations.merchant_context import verify_shopify_session_token
+            from app.repositories.shopify_connections import connection_collection
+            payload = verify_shopify_session_token(token_str)
+            shop_domain = payload["shop_domain"]
+            connection = connection_collection.find_one(
+                {"shop_domain": shop_domain, "status": "active"}
+            )
+            if not connection or not connection.get("application_id"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Store '{shop_domain}' has not authorized this application or its connection is inactive.",
+                )
+            application = get_active_application(connection["application_id"])
+            if not application:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Application is inactive.",
+                )
+            return {
+                "application_id": application["application_id"],
+                "name": application["name"],
+                "permissions": application["permissions"],
+                "connection_types": application["connection_types"],
+                "shop_domain": shop_domain,
+            }
+
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing API key.",
