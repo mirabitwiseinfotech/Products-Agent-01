@@ -73,12 +73,10 @@ class Settings(BaseSettings):
 
     GROQ_MODELS: str = ""
 
-    # Image Generation Configuration
-    IMAGE_GENERATION_PROVIDER: str = "gemini"
-    IMAGE_GENERATION_MODEL: str = "gemini-2.5-flash-image"
-    IMAGE_GENERATION_API_KEY: str = ""
+    # Image Vision Configuration (Gemini-based analysis of existing Shopify product images)
+    # Note: Local AI image generation (Stable Diffusion, LCM-LoRA) is fully removed.
+    # The agent generates text-based image prompts only; actual image generation is disabled.
     IMAGE_VISION_MODEL: str = "gemini-3.5-flash-lite"
-    IMAGE_STORAGE_DIR: str = "static/generated_images"
 
     # -----------------------------------------
     # FRONTEND CONFIGURATION

@@ -22,13 +22,29 @@ def _normalize_product_reference(value: str) -> str:
 
 
 def _product_search_text(message: str) -> str:
-    """Remove request wording while preserving the product title."""
+    """Remove request wording and instruction clauses while preserving the product title."""
     value = (message or "").casefold()
+
+    # Strip trailing instruction clauses
+    value = re.sub(
+        r"\b(?:using|with|as|based on)\s+(?:its\s+|the\s+)?(?:existing\s+)?(?:shopify\s+)?(?:product\s+)?(?:images?|photos?|reference).*$",
+        " ",
+        value,
+    )
+    value = re.sub(
+        r"\b(?:show me|review|do not|don'?t|without)\s+.*$",
+        " ",
+        value,
+    )
 
     value = re.sub(
         r"\b(give me|show me|find|search for|look up|"
         r"suggestions?|suggetions?|suggetion|recommendations?|ideas|"
-        r"please|products?|items?|of|for|about)\b",
+        r"please|products?|items?|of|for|about|"
+        r"generate|generating|generated|prompt|prompts|"
+        r"photo|photos|photograph|photographs|photography|picture|pictures|"
+        r"reference|references|review|reviews|not|upload|uploads|uploading|"
+        r"actual|candidate|candidates|existing|image|images)\b",
         " ",
         value,
     )
@@ -138,10 +154,28 @@ def extract_explicit_product_names(message: str) -> list[str]:
     if re.search(r"\b(?:with|having|that|which|where|whose|low|missing|without|needing|incomplete|affected)\b", remainder, re.IGNORECASE):
         return []
 
+    # Strip subsequent sentences
+    remainder = re.split(r"[.!?;\n]", remainder)[0].strip()
+
+    # Strip trailing instruction clauses
+    remainder = re.sub(
+        r"\b(?:using|with|as|based on|where|which|from|show|review|upload|without|do not|don'?t|and do not)\b.*$",
+        "",
+        remainder,
+        flags=re.IGNORECASE,
+    ).strip()
+
     raw_parts = re.split(r",\s*|\s+and\s+", remainder)
-    candidates = [p.strip().rstrip(".:;,") for p in raw_parts if p.strip()]
-    stopwords = {"all", "products", "items", "catalog", "the", "my", "these", "those", "selected"}
-    return [c for c in candidates if c.lower() not in stopwords]
+    candidates = []
+    stopwords = {"all", "products", "items", "catalog", "the", "my", "these", "those", "selected", "product", "item"}
+    for p in raw_parts:
+        c = p.strip().rstrip(".:;,")
+        # Strip leading/trailing instruction words
+        c = re.sub(r"^(?:these|those|the|my|selected|a|an)\s+", "", c, flags=re.IGNORECASE).strip()
+        c = re.sub(r"\s+\b(?:product|item|products|items)\b$", "", c, flags=re.IGNORECASE).strip()
+        if c and c.lower() not in stopwords:
+            candidates.append(c)
+    return candidates
 
 
 def detect_title_description_conflict(title: str, description: str) -> dict[str, Any]:

@@ -40,6 +40,14 @@ _PRODUCT_QUERY_WORDS = {
     "improvements","improving", "problem", "problems",
 "quality", "better", "enhance", "enhancement",
     "prepare", "preparing", "using", "use", "used", "make", "draft", "create", "generate", "generating",
+    "generated", "generation",
+    "prompt", "prompts", "prompting",
+    "photo", "photos", "photograph", "photographs", "photography", "picture", "pictures", "shot", "shots",
+    "reference", "references", "referencing",
+    "review", "reviews", "reviewing", "reviewed",
+    "not", "don't", "dont", "never",
+    "upload", "uploads", "uploading", "uploaded",
+    "as", "by", "candidate", "candidates", "existing",
 }
 
 
@@ -53,8 +61,7 @@ def _normalize_product_name(value: str) -> str:
 
 
 def _product_title_query_from_message(message: str) -> str:
-    value = _normalize_product_name(message)
-    if not value:
+    if not message:
         return ""
 
     quoted_title = re.search(
@@ -74,6 +81,23 @@ def _product_title_query_from_message(message: str) -> str:
     if named_title:
         return _normalize_product_name(named_title.group(1))
 
+    # Pattern: "for <product>" (stopping before instruction clauses or punctuation)
+    for_match = re.search(
+        r"\b(?:for|on|about)\s+(?:(?:the|this|my)\s+)?([a-zA-Z0-9\s\-]+?)(?=\s*(?:\b(?:using|with|as|based on|show|review|do not|don'?t|without)\b|[.!?;]|$))",
+        message,
+        re.IGNORECASE,
+    )
+    if for_match:
+        cand = for_match.group(1).strip()
+        cand_norm = _normalize_product_name(cand)
+        cand_tokens = [
+            t for t in cand_norm.split()
+            if t not in _PRODUCT_QUERY_WORDS and not t.isdigit()
+        ]
+        if cand_tokens:
+            return " ".join(cand_tokens)
+
+    value = _normalize_product_name(message)
     value = re.sub(r"\b(?:gid shopify product|shopify product id|product id)\b", " ", value)
     tokens = [
         token for token in value.split()
@@ -144,11 +168,42 @@ def match_products_by_name(products: list[dict], names: list[str]) -> list[dict]
                 ],
             })
         else:
-            matches.append({
+            # Check for candidate suggestions based on token overlap
+            suggestion_candidates = []
+            if query_tokens:
+                for product in products:
+                    if not isinstance(product, dict) or not product.get("id"):
+                        continue
+                    p_title = _normalize_product_name(product.get("title"))
+                    if not p_title:
+                        continue
+                    p_tokens = set(p_title.split())
+                    overlap = [
+                        qt for qt in query_tokens
+                        if any(pt.startswith(qt) or qt.startswith(pt) for pt in p_tokens)
+                    ]
+                    if len(overlap) >= 1:
+                        suggestion_candidates.append((len(overlap), product))
+                suggestion_candidates.sort(key=lambda x: x[0], reverse=True)
+
+            suggestion_products = [item[1] for item in suggestion_candidates[:5]]
+            match_entry = {
                 "requested_name": requested_name,
                 "not_found": True,
                 "lookup_status": "zero_matches",
-            })
+            }
+            if suggestion_products:
+                match_entry["suggestions"] = [
+                    {
+                        "product_id": str(p["id"]),
+                        "product_gid": str(p["id"]),
+                        "numeric_product_id": str(p["id"]).rstrip("/").split("/")[-1],
+                        "product_title": p.get("title") or "Untitled product",
+                        "product": p,
+                    }
+                    for p in suggestion_products
+                ]
+            matches.append(match_entry)
     return matches
 
 
@@ -291,6 +346,27 @@ async def search_products_by_name(
         # Preserve existing explicit queries
         pass
 
+    # Clean queries to remove instruction words and clauses
+    cleaned_queries = []
+    for q in queries:
+        q_str = str(q or "").strip()
+        q_str = re.sub(
+            r"\b(?:using|with|as|based on|where|which|from|show|review|upload|without|do not|don'?t|and do not)\b.*$",
+            "",
+            q_str,
+            flags=re.IGNORECASE,
+        ).strip()
+        q_str = re.split(r"[.!?;\n]", q_str)[0].strip()
+        q_tokens = [
+            t for t in _normalize_product_name(q_str).split()
+            if t not in _PRODUCT_QUERY_WORDS and not t.isdigit()
+        ]
+        if q_tokens:
+            cleaned_queries.append(" ".join(q_tokens))
+        elif q_str:
+            cleaned_queries.append(q_str)
+    queries = cleaned_queries
+
     if callable(product_search) and queries:
         matches = []
         seen_queries = set()
@@ -302,6 +378,15 @@ async def search_products_by_name(
                 continue
             seen_queries.add(normalized_query)
             products = await product_search(requested_name)
+            # If 0 products found and requested_name has multiple terms, try relaxed fallback search
+            if not products and len(normalized_query.split()) > 1:
+                q_terms = [t for t in normalized_query.split() if t not in _PRODUCT_QUERY_WORDS]
+                if len(q_terms) >= 2:
+                    relaxed_query = " ".join(q_terms[:2])
+                    try:
+                        products = await product_search(relaxed_query)
+                    except Exception:
+                        products = []
             products_retrieved += len(products)
             diagnostics = getattr(products, "diagnostics", {})
             search_diagnostics.append(diagnostics)

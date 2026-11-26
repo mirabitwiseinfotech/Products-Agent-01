@@ -22,8 +22,9 @@ logger = logging.getLogger(__name__)
 
 NEGATIVE_CONSTRAINTS = (
     "Negative instructions: No text, typography, watermarks, logos, brand badges, or decorative borders. "
-    "No unnecessary decorative objects, clutter, or invented product accessories. "
-    "No unsupported product characteristics, fictional cultivars, or misleading representation."
+    "No blurry details, distorted shapes, pixelation, or low resolution. "
+    "No incorrect plant species, fictional cultivars, invented flowers on planters, or mismatched colors. "
+    "No clutter, unrelated objects, or invented accessories."
 )
 
 
@@ -48,22 +49,70 @@ def build_ecommerce_image_prompt(
     clean_desc = re.sub(r"\s+", " ", clean_desc).strip()
     desc_excerpt = clean_desc[:250].strip()
 
-    # Determine product domain characteristics
-    is_plant = any(kw in title.lower() or kw in product_type.lower() for kw in ["plant", "tree", "flower", "succulent", "palm", "lily", "rose", "fig", "botanical"])
-    is_apparel = any(kw in title.lower() or kw in product_type.lower() for kw in ["shirt", "dress", "jacket", "pants", "hoodie", "apparel", "clothing", "shoe"])
-    is_jewellery = any(kw in title.lower() or kw in product_type.lower() for kw in ["ring", "necklace", "earring", "bracelet", "pendant", "jewel", "gold", "silver"])
+    title_lower = title.lower()
+    type_lower = product_type.lower()
+    combined_text = f"{title_lower} {type_lower} {clean_desc.lower()}"
+
+    # Disambiguate planters/pots from live plants
+    is_planter_or_pot = bool(re.search(
+        r"\b(planter|planters|pot|pots|pottery|vase|vases|container|containers|saucer|saucers|holder|holders|urn|urns|stoneware)\b",
+        combined_text,
+    ))
+    has_live_indicator = bool(re.search(
+        r"\b(live plant|succulent|succulents|rose|roses|flower|flowers|flowering|bloom|blooms|blossom|blossoms|tree|trees|palm|palms|lily|lilies|fern|ferns|monstera|ficus|foliage|cactus|cacti|botanical|pinkflower)\b",
+        combined_text,
+    ))
+    is_live_plant = has_live_indicator or (bool(re.search(r"\bplant\b", title_lower)) and not is_planter_or_pot)
+
+    is_apparel = any(kw in title_lower or kw in type_lower for kw in ["shirt", "dress", "jacket", "pants", "hoodie", "apparel", "clothing", "shoe"])
+    is_jewellery = any(kw in title_lower or kw in type_lower for kw in ["ring", "necklace", "earring", "bracelet", "pendant", "jewel", "gold", "silver"])
 
     prompt_parts = [
         f"Commercial e-commerce studio product photograph of {title}."
     ]
 
-    if is_plant:
+    if is_planter_or_pot and not is_live_plant:
         prompt_parts.append(
-            f"Subject: The actual {title} displayed with accurate botanical appearance, natural proportions, "
-            f"healthy vibrant foliage, and realistic organic textures matching verified plant identity. "
-            f"Professional botanical nursery e-commerce photography, balanced softbox diffuse studio lighting, "
-            f"tack-sharp focus across leaves, clean seamless neutral white studio background, true-to-life colors, "
-            f"high-resolution commercial product listing composition."
+            f"Subject: Centered commercial hero product photograph of {title}, showcasing the authentic ceramic pot/planter material craftsmanship, "
+            f"smooth surface finish, clean structural lines, and empty presentation on a neutral studio surface. "
+            f"No invented plants, flowers, or accessories."
+        )
+    elif is_live_plant:
+        # Check specific botanical sub-categories
+        is_succulent = bool(re.search(r"\b(succulent|succulents|aeonium|black rose|cactus|cacti|rosette|echeveria|crassula|sedum)\b", combined_text))
+        is_pink_flower = bool(re.search(r"\b(pinkflower|pink flower|pink roses?|pink blooms?)\b", combined_text)) or ("pink" in combined_text and bool(re.search(r"\b(flower|flowers|blooms?|blossoms?)\b", combined_text)))
+        is_flowering = is_pink_flower or bool(re.search(r"\b(flower|flowers|flowering|bloom|blooms|blossom|blossoms|hibiscus|orchid|daisy)\b", combined_text))
+
+        if is_succulent:
+            if "black rose" in combined_text or "dark" in combined_text or "aeonium" in combined_text:
+                prompt_parts.append(
+                    f"Subject: The authentic {title} displaying characteristic dark burgundy-purple to black fleshy succulent leaves "
+                    f"arranged in a natural geometric rosette formation, emerald green center core, healthy foliage, and verified botanical plant proportions."
+                )
+            else:
+                prompt_parts.append(
+                    f"Subject: The authentic {title} displaying natural fleshy succulent foliage arranged in a compact rosette formation, "
+                    f"healthy organic textures, clean details, and verified botanical plant proportions."
+                )
+        elif is_pink_flower:
+            prompt_parts.append(
+                f"Subject: The authentic {title} displaying vibrant pink floral blossoms, delicate petals, healthy fresh green foliage, "
+                f"natural branches and flower arrangement, and verified botanical plant proportions."
+            )
+        elif is_flowering:
+            prompt_parts.append(
+                f"Subject: The authentic {title} displaying natural floral blossoms, delicate petals, healthy fresh green foliage, "
+                f"natural botanical stems and flower arrangement, and verified botanical plant proportions."
+            )
+        else:
+            prompt_parts.append(
+                f"Subject: The actual {title} displayed with accurate botanical appearance, natural proportions, "
+                f"healthy vibrant foliage, and realistic organic textures matching verified plant identity."
+            )
+        prompt_parts.append(
+            "Professional botanical nursery e-commerce photography, balanced softbox diffuse studio lighting, "
+            "tack-sharp focus across leaves, clean seamless neutral white studio background, true-to-life colors, "
+            "high-resolution commercial product listing composition."
         )
     elif is_jewellery:
         prompt_parts.append(
@@ -168,9 +217,10 @@ async def generate_ai_image_prompt(
         "3. Accurate product appearance matching the verified Shopify details.\n"
         "4. If the product is a plant/flower/botanical: describe natural botanical proportions, healthy lush foliage, "
         "and realistic leaf textures matching the verified plant identity without inventing fictional cultivars or accessories.\n"
-        "5. Lighting: balanced diffuse softbox studio lighting, natural depth of field, tack-sharp focus.\n"
-        "6. Background: clean, neutral, seamless commercial studio background.\n"
-        "7. Include explicit negative instructions: No text, typography, watermarks, logos, decorative borders, "
+        "5. If the product is a planter, pot, or container: describe only the clean empty vessel itself showcasing its material craftsmanship, without inventing plants or flowers inside unless explicitly requested.\n"
+        "6. Lighting: balanced diffuse softbox studio lighting, natural depth of field, tack-sharp focus.\n"
+        "7. Background: clean, neutral, seamless commercial studio background.\n"
+        "8. Include explicit negative instructions: No text, typography, watermarks, logos, decorative borders, "
         "unnecessary decorative clutter, invented accessories, or unsupported claims.\n\n"
         "OUTPUT FORMAT:\n"
         "Return ONLY the final prompt text ready for copy-pasting into an image generator. "

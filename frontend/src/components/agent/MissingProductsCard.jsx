@@ -219,7 +219,7 @@ export function MissingProductsCard({
                           disabled={disabled}
                           onClick={() => onImproveProduct(prod, 'image')}
                         >
-                          Image
+                          {missingImg ? 'Image Prompt' : 'Image'}
                         </Button>
                         <Button
                           size="micro"

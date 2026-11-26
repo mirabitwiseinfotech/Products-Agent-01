@@ -33,6 +33,9 @@ _DIRECTIVE_PATTERNS = [
     re.compile(r"\b(?:we prefer|we always|we never|our policy is|rule:)\b", re.IGNORECASE),
     re.compile(r"\b(?:keep descriptions?|all descriptions?)\s+(?:under|short|concise|detailed|bulleted)\b", re.IGNORECASE),
     re.compile(r"\b(?:target audience is|our customers are)\b", re.IGNORECASE),
+    re.compile(r"\b(?:prefer|preferring|always use|never use)\s+(?:natural lighting|studio lighting|white studio|studio backgrounds?|clean backgrounds?)\b", re.IGNORECASE),
+    re.compile(r"\b(?:background|lighting|pot style|photo|image)\s+(?:is\s+too|looks\s+too|should\s+be|must\s+be)\b", re.IGNORECASE),
+    re.compile(r"\b(?:background too dark|product looks artificial|wrong pot style|prefer natural lighting|prefer white studio backgrounds)\b", re.IGNORECASE),
 ]
 
 
@@ -191,11 +194,15 @@ def learn_from_proposal_approval(
         approved_parts.append("title formatting")
     if proposed_updates.get("seo_title") or proposed_updates.get("seo_description"):
         approved_parts.append("SEO metadata")
+    if proposed_updates.get("media"):
+        approved_parts.append("product image candidate")
 
     if not approved_parts:
         return None
 
     _, tags = extract_keywords_from_product(product)
+    if proposed_updates.get("media"):
+        tags.extend(["media", "image", "hero_image"])
 
     title = f"Approved decision for {product_title[:40]}"
     content = (

@@ -32,6 +32,7 @@ database = mongo_client[settings.MONGODB_DATABASE]
 # Collections used by the agent
 audit_collection = database["product_audits"]
 proposal_collection = database["description_proposals"]
+image_proposal_collection = database["image_proposals"]
 shopify_connection_collection = database["shopify_connections"]
 store_profile_collection = database["store_profiles"]
 merchant_rule_collection = database["merchant_rules"]
@@ -51,6 +52,7 @@ def init_db_indexes():
         from app.repositories.merchant_rules import ensure_merchant_rule_indexes
         from app.repositories.store_memory import ensure_store_memory_indexes
         from app.repositories.workflow_state import ensure_workflow_state_indexes
+        from app.repositories.image_proposals import ensure_image_proposal_indexes
 
         ensure_application_indexes()
         ensure_shopify_connection_indexes()
@@ -58,6 +60,7 @@ def init_db_indexes():
         ensure_merchant_rule_indexes()
         ensure_store_memory_indexes()
         ensure_workflow_state_indexes()
+        ensure_image_proposal_indexes()
         return True
     except Exception:
         return False

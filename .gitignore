@@ -45,3 +45,13 @@ backups/
 docs/SHOPIFY_CONNECTION_RECOVERY_REPORT.md
 scratch/fix_greenroot_token.py
 tests/test_20_store_memory_and_rules.py
+
+# Generated local images and AI models
+static/generated_images/*
+!static/generated_images/.gitkeep
+models/
+*.safetensors
+*.bin
+*.onnx
+*.pt
+

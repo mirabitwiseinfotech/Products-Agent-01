@@ -37,10 +37,14 @@ class ImageService:
 
     @classmethod
     async def generate_product_image(cls, *args, **kwargs) -> dict[str, Any]:
-        """Disabled: Automatic image generation replaced by AI prompt generation workflow."""
+        """Disabled: Actual image generation is not supported.
+
+        Local AI image generation (Stable Diffusion 1.5, LCM-LoRA) has been fully removed.
+        Use the AI prompt generation workflow to create text prompts for external image generation.
+        """
         raise ImageGenerationError(
-            "Automatic image generation is disabled. Use the AI prompt generation workflow "
-            "to create prompts for external image generation."
+            "Actual image generation is currently disabled. "
+            "I can generate a professional product-specific image prompt for you."
         )
 
     @classmethod

@@ -1,7 +1,5 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from pathlib import Path
 
 from app.core.config import settings
 
@@ -20,12 +18,6 @@ app = FastAPI(
     ),
     version="1.0.0",
 )
-
-# Ensure static directory exists and mount it for local generated images
-static_dir = Path("static/generated_images")
-static_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/static/generated_images", StaticFiles(directory=str(static_dir)), name="generated_images")
-
 
 # Cross-origin access: allow configured production origins and any local dev origin on localhost/127.0.0.1
 configured_origins = [

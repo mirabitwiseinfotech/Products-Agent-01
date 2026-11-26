@@ -82,19 +82,52 @@ def _compare_approved_fields(product: dict[str, Any], updates: dict[str, Any]) -
                     matched = True
                     break
 
+            media_status = "READY" if matched else None
+            is_processing = False
+            failed_error = None
+
             if not matched and isinstance(media_nodes, list):
                 for m in media_nodes:
                     if not isinstance(m, dict):
                         continue
-                    if m.get("status") in ("UPLOADED", "PROCESSING", "READY"):
-                        matched = True
-                        break
+                    m_status = str(m.get("status") or "").upper()
+                    m_img = m.get("image") or {}
+                    m_alt = str(m.get("alt") or m_img.get("altText") or "").strip().casefold()
+                    m_url = str(m_img.get("url") or "").strip()
+
+                    is_candidate = (
+                        (exp_alt and m_alt == exp_alt)
+                        or (exp_url and (exp_url in m_url or m_url in exp_url))
+                        or (len(media_nodes) == 1)
+                    )
+                    if is_candidate:
+                        if m_status == "READY":
+                            matched = True
+                            media_status = "READY"
+                            break
+                        elif m_status in ("UPLOADED", "PROCESSING"):
+                            is_processing = True
+                            media_status = m_status
+                        elif m_status == "FAILED":
+                            media_status = "FAILED"
+                            failed_error = m.get("error") or "Shopify media processing failed."
+                            break
+
+            if matched:
+                status_str = "successful"
+            elif is_processing:
+                status_str = "processing"
+            else:
+                status_str = "failed"
 
             comparisons["media"] = {
-                "status": "successful" if matched else "failed",
+                "status": status_str,
+                "media_status": media_status,
                 "expected": expected,
                 "actual": existing_imgs[0] if existing_imgs else (media_nodes[0] if media_nodes else None),
             }
+            if failed_error:
+                comparisons["media"]["error"] = failed_error
             continue
 
         actual_value = product.get(field)
@@ -121,10 +154,16 @@ def _compare_approved_fields(product: dict[str, Any], updates: dict[str, Any]) -
 
 
 def _comparison_failure_message(comparisons: dict[str, Any]) -> str | None:
-    failed = [
-        field for field, result in comparisons.items()
-        if result.get("status") == "failed"
-    ]
+    failed = []
+    for field, result in comparisons.items():
+        st = result.get("status")
+        if st == "failed":
+            if field == "media" and result.get("error"):
+                failed.append(f"media ({result['error']})")
+            else:
+                failed.append(field)
+        elif st == "processing":
+            failed.append("media (still processing in Shopify)")
     if not failed:
         return None
     return "Shopify read-back did not match approved field(s): " + ", ".join(failed)
@@ -441,7 +480,8 @@ async def verify_proposal_update(
             "field_results": field_results,
         }
 
-    comparisons = _compare_approved_fields(product, updates)
+    reconcile_updates = dict(updates)
+    comparisons = _compare_approved_fields(product, reconcile_updates)
     mismatch_reason = _comparison_failure_message(comparisons)
     matches = mismatch_reason is None
 

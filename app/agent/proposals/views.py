@@ -287,6 +287,9 @@ def get_proposal_record(
         "approved_at": proposal.get("approved_at"),
         "verified_at": proposal.get("verified_at"),
         "shopify_update_started_at": proposal.get("shopify_update_started_at"),
+        "preview_url": proposal.get("preview_url"),
+        "generated_image": proposal.get("generated_image"),
+        "thumbnail_url": proposal.get("thumbnail_url") or (proposal.get("proposed_updates") or {}).get("media", {}).get("thumbnail_url"),
     }
 
 

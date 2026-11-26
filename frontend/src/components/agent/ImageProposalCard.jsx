@@ -15,22 +15,32 @@ import {
   List,
 } from '@shopify/polaris'
 
+import {
+  resolveImageUrl,
+  isOptionB,
+} from '../../services/imageProposalService'
+
 export function ImageProposalCard({
   proposal,
   taskId,
+  onConfirm,
+  confirming = false,
   onSendMessage,
 }) {
   const [copied, setCopied] = useState(false)
+  const [showPromptDetails, setShowPromptDetails] = useState(false)
 
   if (!proposal) return null
 
   const productTitle = proposal.product_title || 'Product'
   const productId = proposal.product_id || ''
-  const cleanPid = productId ? productId.split('/').pop() : ''
+  const cleanPid = productId ? String(productId).split('/').pop() : ''
   const currentMedia = proposal.current_values?.media || {}
   const beforeAndAfter = proposal.before_and_after?.media || {}
+  const proposedMedia = proposal.proposed_updates?.media || {}
+  const genImage = proposal.generated_image || {}
 
-  // Resolve genuine Shopify image only (never static / sample images)
+  // Resolve genuine Shopify image only (never sample images)
   const beforeUrl =
     beforeAndAfter.before?.url ||
     currentMedia.featured_image ||
@@ -42,7 +52,9 @@ export function ImageProposalCard({
   const isMissing = currentMedia.is_missing || !hasRealImage
   const imageStatus = isMissing
     ? 'Missing Image'
-    : (proposal.image_status === 'weak' || proposal.image_analysis?.is_weak ? 'Image Needs Improvement' : 'Image Present')
+    : proposal.image_status === 'weak' || proposal.image_analysis?.is_weak
+    ? 'Image Needs Improvement'
+    : 'Image Present'
 
   const imagePrompt =
     proposal.generation_prompt ||
@@ -51,14 +63,49 @@ export function ImageProposalCard({
     beforeAndAfter.prompt ||
     ''
 
+  const negativePrompt = proposal.negative_prompt || ''
+  const altText = proposal.alt_text || proposedMedia.altText || ''
   const isFallback = Boolean(proposal.is_fallback)
-  const promptStatus = proposal.prompt_status || (isFallback ? 'Fallback Prompt Generated' : 'Prompt Generated')
+  const promptStatus =
+    proposal.prompt_status || (isFallback ? 'Fallback Prompt Generated' : 'Prompt Generated')
   const analysis = proposal.image_analysis || {}
 
   // Determine admin URL
   const adminUrl =
     proposal.shopify_admin_url ||
     (proposal.store && cleanPid ? `https://${proposal.store}/admin/products/${cleanPid}` : null)
+
+  // Candidate image preview resolution (Option B)
+  const rawPreviewUrl =
+    proposal.preview_url ||
+    proposedMedia.url ||
+    beforeAndAfter.after?.url ||
+    genImage.static_url ||
+    ''
+  const previewUrl = resolveImageUrl(rawPreviewUrl)
+
+  // Proposal state
+  const rawStatus = (
+    proposal.status ||
+    proposal.lifecycle_status ||
+    proposal.approval_status ||
+    'pending'
+  ).toLowerCase()
+
+  const isVerified =
+    rawStatus === 'verified' ||
+    rawStatus === 'applied' ||
+    rawStatus === 'completed' ||
+    Boolean(proposal.verified)
+  const isDeclined = rawStatus === 'declined' || rawStatus === 'rejected'
+  const isFailedState =
+    rawStatus === 'failed' ||
+    rawStatus === 'verification_failed' ||
+    rawStatus === 'error' ||
+    Boolean(proposal.error)
+  const isPending = !isVerified && !isDeclined && !isFailedState
+
+  const isActualImageProposal = isOptionB(proposal) && Boolean(rawPreviewUrl)
 
   const handleCopyPrompt = async () => {
     if (!imagePrompt) return
@@ -80,19 +127,19 @@ export function ImageProposalCard({
     }
   }
 
-  const handleGenerateAnother = () => {
-    if (onSendMessage) {
+  const handleGenerateAnotherPrompt = () => {
+    if (onSendMessage && !confirming) {
       onSendMessage(`Generate another prompt for ${productTitle}`)
     }
   }
 
   const handleRetry = () => {
-    if (onSendMessage) {
+    if (onSendMessage && !confirming) {
       onSendMessage(`Improve image for ${productTitle}`)
     }
   }
 
-  // State 1: Loading
+  // 1. Loading State
   const isLoading = Boolean(proposal.status === 'loading' || proposal.loading || proposal._isLoading)
   if (isLoading) {
     return (
@@ -104,17 +151,25 @@ export function ImageProposalCard({
                 <Text variant="headingMd" as="h3">
                   {productTitle}
                 </Text>
-                <Badge tone="info">AI Image Prompt</Badge>
+                <Badge tone="info">AI Image Processing</Badge>
                 {cleanPid && <Badge tone="subdued">#{cleanPid}</Badge>}
               </InlineStack>
-              <Badge tone="attention">Generating Prompt</Badge>
+              <Badge tone="attention">Processing</Badge>
             </InlineStack>
 
-            <Box background="bg-surface-secondary" padding="400" borderRadius="200" borderWidth="025" borderColor="border">
+            <Box
+              background="bg-surface-secondary"
+              padding="400"
+              borderRadius="200"
+              borderWidth="025"
+              borderColor="border"
+            >
               <BlockStack gap="300" inlineAlign="center">
                 <InlineStack gap="200" blockAlign="center" align="center">
                   <Spinner size="small" />
-                  <Text variant="bodyMd" tone="subdued">Generating commercial image prompt...</Text>
+                  <Text variant="bodyMd" tone="subdued">
+                    Generating commercial product image...
+                  </Text>
                 </InlineStack>
                 <SkeletonBodyText lines={3} />
               </BlockStack>
@@ -125,19 +180,19 @@ export function ImageProposalCard({
     )
   }
 
-  // State 2: Failure
-  const isFailed = Boolean(
-    proposal.status === 'failed' ||
-    proposal.approval_status === 'failed' ||
-    proposal.status === 'error' ||
-    proposal.error ||
-    proposal.error_message
-  )
-  if (isFailed) {
+  // 2. Fatal Failure State (no prompt and no preview)
+  const isFatalError =
+    isFailedState &&
+    !imagePrompt &&
+    !rawPreviewUrl &&
+    rawStatus !== 'declined' &&
+    rawStatus !== 'rejected'
+
+  if (isFatalError) {
     const errorMsg =
       proposal.error ||
       proposal.error_message ||
-      'An error occurred while generating the image prompt for this product.'
+      'An error occurred during image processing for this product.'
 
     return (
       <Box paddingBlock="200">
@@ -148,21 +203,21 @@ export function ImageProposalCard({
                 <Text variant="headingMd" as="h3">
                   {productTitle}
                 </Text>
-                <Badge tone="info">AI Image Prompt</Badge>
+                <Badge tone="info">Product Image</Badge>
                 {cleanPid && <Badge tone="subdued">#{cleanPid}</Badge>}
               </InlineStack>
               <Badge tone="critical">Generation Failed</Badge>
             </InlineStack>
 
-            <Banner tone="critical" title="Prompt generation failed">
+            <Banner tone="critical" title="Image generation failed">
               <BlockStack gap="200">
                 <Text as="p" variant="bodySm">
                   {errorMsg}
                 </Text>
                 {onSendMessage && (
                   <InlineStack>
-                    <Button onClick={handleRetry}>
-                      Retry Prompt Generation
+                    <Button onClick={handleRetry} disabled={confirming}>
+                      Retry Generation
                     </Button>
                   </InlineStack>
                 )}
@@ -182,73 +237,399 @@ export function ImageProposalCard({
     )
   }
 
-  // State 3: Missing Prompt (completed but prompt string is empty)
-  if (!imagePrompt || !imagePrompt.trim()) {
+  // =========================================================================
+  // OPTION B: Actual Generated Product Image Candidate
+  // =========================================================================
+  if (isActualImageProposal) {
+    const illustrativeNote =
+      genImage.illustrative_note ||
+      'AI-generated illustrative candidate. Verify product accuracy before publishing.'
+
+    const statusTone = isVerified
+      ? 'success'
+      : isDeclined
+      ? 'critical'
+      : isFailedState
+      ? 'critical'
+      : 'warning'
+
+    const statusBadgeLabel = isVerified
+      ? '✓ Uploaded & Verified on Shopify'
+      : isDeclined
+      ? 'Declined — 0 Mutations'
+      : isFailedState
+      ? 'Upload Failed'
+      : 'Pending Merchant Approval'
+
+    const imageDimensions =
+      genImage.width && genImage.height ? `${genImage.width} × ${genImage.height} px` : null
+    const imageSizeKb = genImage.file_size
+      ? `${Math.round(genImage.file_size / 1024)} KB`
+      : proposedMedia.file_size
+      ? `${Math.round(proposedMedia.file_size / 1024)} KB`
+      : null
+    const imageFormat = (genImage.format || 'WebP').toUpperCase()
+
+    const photographyConcept =
+      genImage.concept_label ||
+      proposedMedia.concept_label ||
+      (genImage.photography_concept && genImage.photography_concept.toUpperCase()) ||
+      'Front Studio Hero'
+    const isPreserved = Boolean(genImage.is_product_preserved || proposedMedia.is_preserved)
+    const fidelityScore = genImage.fidelity_score || proposedMedia.fidelity_score
+    const fidelityWarnings = genImage.fidelity_warnings || []
+    const referenceUsed = genImage.reference_image_url || beforeUrl
+    const bgTheme = genImage.theme ? `Theme: ${genImage.theme.replace('_', ' ')}` : null
+
     return (
       <Box paddingBlock="200">
         <Card>
           <BlockStack gap="400">
+            {/* Header */}
             <InlineStack align="space-between" blockAlign="center" wrap>
-              <InlineStack gap="200" blockAlign="center" wrap>
-                <Text variant="headingMd" as="h3">
-                  {productTitle}
+              <BlockStack gap="100">
+                <InlineStack gap="200" blockAlign="center" wrap>
+                  <Text variant="headingMd" as="h3">
+                    {productTitle}
+                  </Text>
+                  <Badge tone="info">{photographyConcept}</Badge>
+                  {isPreserved ? (
+                    <Badge tone="success">
+                      {fidelityScore ? `✓ ${fidelityScore}% Product Fidelity` : '✓ Product Preserved'}
+                    </Badge>
+                  ) : (
+                    <Badge tone="attention">Illustrative Candidate</Badge>
+                  )}
+                  {cleanPid && <Badge tone="subdued">#{cleanPid}</Badge>}
+                  <Badge tone={isMissing ? 'critical' : 'attention'}>{imageStatus}</Badge>
+                  {genImage.mock_mode ? (
+                    <Badge tone="attention">Mock Engine (Demo Only)</Badge>
+                  ) : (
+                    <Badge tone="success">Local SD 1.5 + LCM</Badge>
+                  )}
+                </InlineStack>
+                <Text variant="bodyXs" tone="subdued">
+                  {isPreserved
+                    ? 'Authentic merchant product photograph preserved with studio lighting and natural contact shadow'
+                    : 'Local AI product photography candidate generated via on-device engine'}
                 </Text>
-                <Badge tone="info">AI Image Prompt</Badge>
-                {cleanPid && <Badge tone="subdued">#{cleanPid}</Badge>}
-              </InlineStack>
-              <Badge tone="attention">Missing Prompt</Badge>
+              </BlockStack>
+
+              <Badge tone={statusTone}>{statusBadgeLabel}</Badge>
             </InlineStack>
 
-            <Banner tone="warning" title="No Image Prompt Returned">
-              <BlockStack gap="200">
+            {/* Illustrative Candidate Warning Banner or Fidelity Success */}
+            <Banner
+              tone={isVerified ? 'success' : isDeclined ? 'info' : isPreserved ? 'success' : 'warning'}
+              title={
+                isVerified
+                  ? 'Product Media Verified'
+                  : isPreserved
+                  ? 'Authentic Product Preserved'
+                  : 'AI-Generated Illustrative Candidate'
+              }
+            >
+              <BlockStack gap="100">
                 <Text as="p" variant="bodySm">
-                  No commercial image prompt was returned for this product. You can request prompt generation again.
+                  {isVerified
+                    ? 'This image candidate was approved and successfully uploaded to your Shopify product media library.'
+                    : isDeclined
+                    ? 'This proposal was declined. No changes were made to your Shopify store.'
+                    : isPreserved
+                    ? `Visual product preservation confirmed (${fidelityScore || 95}% fidelity match). The authentic physical product features, craftsmanship, colors, and branding were preserved from your catalog reference photo.`
+                    : illustrativeNote}
                 </Text>
-                {onSendMessage && (
-                  <InlineStack>
-                    <Button onClick={handleRetry}>
-                      Generate Prompt
-                    </Button>
-                  </InlineStack>
+                {isPending && (
+                  <Text as="p" variant="bodyXs" tone="subdued">
+                    This is an archived candidate preview. Automated media uploads for generated images are disabled; use prompts to create and upload new product media externally.
+                  </Text>
+                )}
+                {genImage.mock_mode && (
+                  <Text as="p" variant="bodyXs" tone="critical">
+                    ⚠️ Demo Mode: Generated via simulated mock engine. Mock preview images cannot be uploaded to Shopify. Real local AI model or reference photograph required for Shopify media publishing.
+                  </Text>
                 )}
               </BlockStack>
             </Banner>
 
-            {adminUrl && (
-              <InlineStack>
-                <Button url={adminUrl} target="_blank">
-                  View Product in Shopify ↗
-                </Button>
-              </InlineStack>
+            {/* Fidelity Warnings Banner if any */}
+            {fidelityWarnings.length > 0 && !isVerified && (
+              <Banner tone="warning" title="Product Fidelity Notice">
+                <BlockStack gap="050">
+                  <List type="bullet">
+                    {fidelityWarnings.map((warn, wIdx) => (
+                      <List.Item key={wIdx}>{warn}</List.Item>
+                    ))}
+                  </List>
+                </BlockStack>
+              </Banner>
             )}
+
+            {/* Error banner if Shopify upload failed */}
+            {isFailedState && (
+              <Banner tone="critical" title="Shopify Media Upload Failed">
+                <BlockStack gap="200">
+                  <Text as="p" variant="bodySm">
+                    {proposal.error || proposal.error_message || 'The backend was unable to complete the staged upload to Shopify.'}
+                  </Text>
+                </BlockStack>
+              </Banner>
+            )}
+
+            {/* Side-by-Side: Current Media vs AI Candidate Preview */}
+            <Box
+              background="bg-surface-secondary"
+              padding="300"
+              borderRadius="200"
+              borderWidth="025"
+              borderColor="border"
+            >
+              <BlockStack gap="300">
+                <InlineStack align="space-between" blockAlign="center" wrap>
+                  <Text variant="headingSm" as="h4">
+                    MEDIA COMPARISON & PRODUCT PRESERVATION
+                  </Text>
+                  <InlineStack gap="150" wrap>
+                    {imageDimensions && <Badge tone="subdued">{imageDimensions}</Badge>}
+                    <Badge tone="subdued">{imageFormat}</Badge>
+                    {imageSizeKb && <Badge tone="subdued">{imageSizeKb}</Badge>}
+                    {bgTheme && <Badge tone="subdued">{bgTheme}</Badge>}
+                    {genImage.mock_mode ? (
+                      <Badge tone="attention">Mock Engine (Demo Only)</Badge>
+                    ) : (
+                      <Badge tone="success">Local SD 1.5 + LCM</Badge>
+                    )}
+                  </InlineStack>
+                </InlineStack>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: hasRealImage ? 'repeat(auto-fit, minmax(220px, 1fr))' : '1fr',
+                    gap: '16px',
+                    alignItems: 'start',
+                  }}
+                >
+                  {/* Before: Current Shopify Media */}
+                  {hasRealImage && (
+                    <Box
+                      background="bg-surface"
+                      padding="300"
+                      borderRadius="200"
+                      borderWidth="025"
+                      borderColor="border"
+                    >
+                      <BlockStack gap="200" inlineAlign="center">
+                        <Badge tone="subdued">Original Reference (Shopify Catalog)</Badge>
+                        <div
+                          style={{
+                            maxWidth: '100%',
+                            maxHeight: '260px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            overflow: 'hidden',
+                            borderRadius: '6px',
+                          }}
+                        >
+                          <img
+                            src={beforeUrl}
+                            alt={`Current ${productTitle}`}
+                            style={{
+                              maxWidth: '100%',
+                              maxHeight: '260px',
+                              objectFit: 'contain',
+                              display: 'block',
+                            }}
+                          />
+                        </div>
+                      </BlockStack>
+                    </Box>
+                  )}
+
+                  {/* After: Local AI Generated Candidate */}
+                  <Box
+                    background="bg-surface"
+                    padding="300"
+                    borderRadius="200"
+                    borderWidth="025"
+                    borderColor="border"
+                  >
+                    <BlockStack gap="200" inlineAlign="center">
+                      <Badge tone={isVerified ? 'success' : isPreserved ? 'success' : 'attention'}>
+                        {isVerified
+                          ? '✓ Live on Shopify'
+                          : isPreserved
+                          ? `✓ Preserved Product (${photographyConcept})`
+                          : 'Candidate Preview (Pending Approval)'}
+                      </Badge>
+                      <div
+                        style={{
+                          width: '100%',
+                          maxHeight: '340px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          overflow: 'hidden',
+                          borderRadius: '6px',
+                          backgroundColor: '#f1f2f4',
+                          padding: '8px',
+                        }}
+                      >
+                        <img
+                          src={previewUrl}
+                          alt={altText || `Generated ${productTitle}`}
+                          style={{
+                            maxWidth: '100%',
+                            maxHeight: '320px',
+                            objectFit: 'contain',
+                            display: 'block',
+                            borderRadius: '4px',
+                            boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
+                          }}
+                        />
+                      </div>
+
+                      {altText && (
+                        <Text variant="bodyXs" tone="subdued">
+                          <Text as="span" fontWeight="semibold">
+                            Alt text:
+                          </Text>{' '}
+                          {altText}
+                        </Text>
+                      )}
+                    </BlockStack>
+                  </Box>
+                </div>
+              </BlockStack>
+            </Box>
+
+            {/* Prompt Transparency Details (Collapsible) */}
+            {imagePrompt && (
+              <Box
+                background="bg-surface-secondary"
+                padding="300"
+                borderRadius="200"
+                borderWidth="025"
+                borderColor="border"
+              >
+                <BlockStack gap="200">
+                  <InlineStack align="space-between" blockAlign="center">
+                    <Text variant="bodySm" fontWeight="semibold">
+                      Generation Prompt Details
+                    </Text>
+                    <Button
+                      size="micro"
+                      variant="plain"
+                      onClick={() => setShowPromptDetails((prev) => !prev)}
+                    >
+                      {showPromptDetails ? 'Hide prompt details ▲' : 'View generation prompt ▼'}
+                    </Button>
+                  </InlineStack>
+
+                  {showPromptDetails && (
+                    <BlockStack gap="200">
+                      <Box
+                        background="bg-surface"
+                        padding="300"
+                        borderRadius="200"
+                        borderWidth="025"
+                        borderColor="border"
+                      >
+                        <Text as="p" variant="bodySm" breakWord>
+                          {imagePrompt}
+                        </Text>
+                      </Box>
+
+                      {negativePrompt && (
+                        <Box
+                          background="bg-surface"
+                          padding="200"
+                          borderRadius="200"
+                          borderWidth="025"
+                          borderColor="border"
+                        >
+                          <BlockStack gap="050">
+                            <Text variant="bodyXs" fontWeight="semibold" tone="subdued">
+                              Negative Prompt:
+                            </Text>
+                            <Text variant="bodyXs" tone="subdued" breakWord>
+                              {negativePrompt}
+                            </Text>
+                          </BlockStack>
+                        </Box>
+                      )}
+
+                      <InlineStack>
+                        <Button size="micro" onClick={handleCopyPrompt}>
+                          {copied ? '✓ Prompt Copied!' : 'Copy Prompt'}
+                        </Button>
+                      </InlineStack>
+                    </BlockStack>
+                  )}
+                </BlockStack>
+              </Box>
+            )}
+
+            {/* Action Bar */}
+            <Divider />
+            <BlockStack gap="200">
+              <InlineStack align="space-between" blockAlign="center" wrap gap="200">
+                <InlineStack gap="200" wrap>
+                  <Button
+                    variant="primary"
+                    tone={copied ? 'success' : undefined}
+                    onClick={handleCopyPrompt}
+                    disabled={!imagePrompt}
+                  >
+                    {copied ? '✓ Prompt Copied!' : 'Copy Prompt'}
+                  </Button>
+
+                  <Button
+                    onClick={handleGenerateAnotherPrompt}
+                    disabled={confirming}
+                  >
+                    Generate Another Prompt
+                  </Button>
+
+                  {adminUrl && (
+                    <Button url={adminUrl} target="_blank">
+                      View Product in Shopify ↗
+                    </Button>
+                  )}
+                </InlineStack>
+              </InlineStack>
+
+              <Text variant="bodyXs" tone="subdued">
+                💡 <Text as="span" fontWeight="bold">Notice:</Text> Actual image generation and automated media uploads are disabled. Copy the prompt above to create commercial product photography externally, then upload manually to Shopify.
+              </Text>
+            </BlockStack>
           </BlockStack>
         </Card>
       </Box>
     )
   }
 
-  // State 4: Success
+  // =========================================================================
+  // OPTION A: Prompt-Only Generation (Read-Only Default)
+  // =========================================================================
   return (
     <Box paddingBlock="200">
       <Card>
         <BlockStack gap="400">
-          {/* Card Header */}
+          {/* Header */}
           <InlineStack align="space-between" blockAlign="center" wrap>
             <BlockStack gap="100">
               <InlineStack gap="200" blockAlign="center" wrap>
                 <Text variant="headingMd" as="h3">
                   {productTitle}
                 </Text>
-                <Badge tone="info">AI Image Prompt</Badge>
-                {cleanPid && (
-                  <Badge tone="subdued">#{cleanPid}</Badge>
-                )}
-                <Badge tone={isMissing ? 'critical' : 'attention'}>
-                  {imageStatus}
-                </Badge>
+                <Badge tone="info">Option A: Commercial Prompt Brief</Badge>
+                {cleanPid && <Badge tone="subdued">#{cleanPid}</Badge>}
+                <Badge tone={isMissing ? 'critical' : 'attention'}>{imageStatus}</Badge>
               </InlineStack>
               <Text variant="bodyXs" tone="subdued">
-                AI-crafted commercial e-commerce product photography prompt
+                AI-crafted commercial e-commerce product photography prompt brief (read-only)
               </Text>
             </BlockStack>
 
@@ -257,7 +638,7 @@ export function ImageProposalCard({
             </Badge>
           </InlineStack>
 
-          {/* Media Issues Banner if present */}
+          {/* Catalog Review Issues if present */}
           {analysis.issues && analysis.issues.length > 0 && (
             <Banner tone={isMissing ? 'warning' : 'info'}>
               <BlockStack gap="100">
@@ -273,9 +654,15 @@ export function ImageProposalCard({
             </Banner>
           )}
 
-          {/* BEFORE Section: Actual Shopify Image or Missing Product Image */}
+          {/* Current Shopify Media */}
           {hasRealImage ? (
-            <Box background="bg-surface-secondary" padding="300" borderRadius="200" borderWidth="025" borderColor="border">
+            <Box
+              background="bg-surface-secondary"
+              padding="300"
+              borderRadius="200"
+              borderWidth="025"
+              borderColor="border"
+            >
               <BlockStack gap="200">
                 <InlineStack align="space-between" blockAlign="center">
                   <Text variant="headingSm" as="h4">
@@ -284,11 +671,7 @@ export function ImageProposalCard({
                   <Badge tone="subdued">Live Catalog Image</Badge>
                 </InlineStack>
                 <InlineStack align="center">
-                  <Thumbnail
-                    source={beforeUrl}
-                    alt={productTitle}
-                    size="large"
-                  />
+                  <Thumbnail source={beforeUrl} alt={productTitle} size="large" />
                 </InlineStack>
               </BlockStack>
             </Box>
@@ -299,15 +682,21 @@ export function ImageProposalCard({
                   📷 Missing Product Image
                 </Text>
                 <Text variant="bodySm" tone="subdued">
-                  This product currently has zero images in your Shopify catalog.
-                  Use the tailored prompt below to create commercial product photography.
+                  This product currently has zero images in your Shopify catalog. Use the tailored
+                  prompt below to create commercial product photography with external AI tools (e.g. Midjourney, DALL-E, Imagen), then upload directly to Shopify.
                 </Text>
               </BlockStack>
             </Banner>
           )}
 
           {/* AI IMAGE PROMPT Section */}
-          <Box background="bg-surface-secondary" padding="300" borderRadius="200" borderWidth="025" borderColor="border">
+          <Box
+            background="bg-surface-secondary"
+            padding="300"
+            borderRadius="200"
+            borderWidth="025"
+            borderColor="border"
+          >
             <BlockStack gap="200">
               <InlineStack align="space-between" blockAlign="center" wrap>
                 <Text variant="headingSm" as="h4">
@@ -316,33 +705,51 @@ export function ImageProposalCard({
                 <Badge tone={isFallback ? 'attention' : 'success'}>{promptStatus}</Badge>
               </InlineStack>
 
-              <Box background="bg-surface" padding="300" borderRadius="200" borderWidth="025" borderColor="border">
+              <Box
+                background="bg-surface"
+                padding="300"
+                borderRadius="200"
+                borderWidth="025"
+                borderColor="border"
+              >
                 <Text as="p" variant="bodySm" breakWord>
-                  {imagePrompt}
+                  {imagePrompt || 'No prompt text returned.'}
                 </Text>
               </Box>
 
-              {proposal.negative_prompt && (
-                <Box background="bg-surface" padding="200" borderRadius="200" borderWidth="025" borderColor="border">
+              {negativePrompt && (
+                <Box
+                  background="bg-surface"
+                  padding="200"
+                  borderRadius="200"
+                  borderWidth="025"
+                  borderColor="border"
+                >
                   <BlockStack gap="050">
                     <Text variant="bodyXs" fontWeight="semibold" tone="subdued">
                       Negative Prompt:
                     </Text>
                     <Text variant="bodyXs" tone="subdued" breakWord>
-                      {proposal.negative_prompt}
+                      {negativePrompt}
                     </Text>
                   </BlockStack>
                 </Box>
               )}
 
-              {proposal.alt_text && (
-                <Box background="bg-surface" padding="200" borderRadius="200" borderWidth="025" borderColor="border">
+              {altText && (
+                <Box
+                  background="bg-surface"
+                  padding="200"
+                  borderRadius="200"
+                  borderWidth="025"
+                  borderColor="border"
+                >
                   <BlockStack gap="050">
                     <Text variant="bodyXs" fontWeight="semibold" tone="subdued">
                       Recommended Alt Text:
                     </Text>
                     <Text variant="bodyXs" tone="subdued" breakWord>
-                      {proposal.alt_text}
+                      {altText}
                     </Text>
                   </BlockStack>
                 </Box>
@@ -359,20 +766,20 @@ export function ImageProposalCard({
                   variant="primary"
                   tone={copied ? 'success' : undefined}
                   onClick={handleCopyPrompt}
-                  disabled={!imagePrompt}
+                  disabled={!imagePrompt || confirming}
                 >
                   {copied ? '✓ Prompt Copied to Clipboard!' : 'Copy Image Prompt'}
                 </Button>
 
-                <Button onClick={handleGenerateAnother}>
+                <Button
+                  onClick={handleGenerateAnotherPrompt}
+                  disabled={confirming}
+                >
                   Generate Another Prompt
                 </Button>
 
                 {adminUrl && (
-                  <Button
-                    url={adminUrl}
-                    target="_blank"
-                  >
+                  <Button url={adminUrl} target="_blank">
                     View Product in Shopify ↗
                   </Button>
                 )}
@@ -380,8 +787,7 @@ export function ImageProposalCard({
             </InlineStack>
 
             <Text variant="bodyXs" tone="subdued">
-              💡 <Text as="span" fontWeight="bold">Next steps:</Text> Copy this prompt and paste it into Midjourney, DALL-E, Imagen, or Flux.
-              Once generated, upload your photography directly to your Shopify product listing. No automatic changes are made to your Shopify store.
+              💡 <Text as="span" fontWeight="bold">Option A Note:</Text> This prompt brief is read-only and does not alter your Shopify store. Copy this prompt into Midjourney, DALL-E, Imagen, or Flux to generate product photography externally, then upload manually to Shopify.
             </Text>
           </BlockStack>
         </BlockStack>

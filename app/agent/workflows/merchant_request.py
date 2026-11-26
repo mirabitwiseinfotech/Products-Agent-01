@@ -143,6 +143,33 @@ async def run_merchant_request(
         save_message_fn(None, "agent", reply, conversation_id=conversation_id)
         return {"task_id": None, "conversation_id": conversation_id, "status": "completed", "result": {"task_type": "greeting", "message": reply, "shopify_updated": False}}
 
+    # Check if merchant is requesting actual AI image generation
+    val_msg = (message or "").lower()
+    is_actual_img = (
+        bool(re.search(
+            r"\b(actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?|renders?|shots?)|"
+            r"(?:generate|create|produce|render|take)\s+(?:an?\s+)?actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?)|"
+            r"generate\s+(?:an?\s+)?(?:product\s+)?image\s+using\s+(?:our\s+agent|local\s+ai|stable\s+diffusion|ai)|"
+            r"regenerate\s+(?:the\s+|this\s+)?(?:product\s+)?(?:images?|photos?|photographs?))\b",
+            val_msg,
+        ))
+        and not bool(re.search(r"\b(prompts?|image[\s-]*prompts?|photo[\s-]*prompts?)\b", val_msg))
+    )
+    if is_actual_img:
+        reply = "Actual image generation is currently disabled. I can generate a professional product-specific image prompt for you."
+        save_message_fn(None, "merchant", message, conversation_id=conversation_id)
+        save_message_fn(None, "agent", reply, conversation_id=conversation_id)
+        return {
+            "task_id": None,
+            "conversation_id": conversation_id,
+            "status": "completed",
+            "result": {
+                "task_type": "actual_image_generation_disabled",
+                "message": reply,
+                "shopify_updated": False,
+            },
+        }
+
     active_task = get_active_task_fn(conversation_id)
     selection_reply_is_valid = False
     if active_task and active_task.get("status") == "awaiting_product_selection":
