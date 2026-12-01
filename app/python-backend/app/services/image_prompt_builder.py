@@ -24,7 +24,9 @@ NEGATIVE_CONSTRAINTS = (
     "Negative instructions: No text, typography, watermarks, logos, brand badges, or decorative borders. "
     "No blurry details, distorted shapes, pixelation, or low resolution. "
     "No incorrect plant species, fictional cultivars, invented flowers on planters, or mismatched colors. "
-    "No clutter, unrelated objects, or invented accessories."
+    "No clutter, unrelated objects, or invented accessories. "
+    "No cartoon, illustration, painting, 3D-render or CGI look. "
+    "No duplicated products, floating or disembodied objects, exposed bare roots, or fake logos and labels."
 )
 
 
@@ -111,7 +113,9 @@ def build_ecommerce_image_prompt(
             )
         prompt_parts.append(
             "Professional botanical nursery e-commerce photography, balanced softbox diffuse studio lighting, "
-            "tack-sharp focus across leaves, clean seamless neutral white studio background, true-to-life colors, "
+            "tack-sharp focus across leaves, true-to-life colors, soft natural contact shadow. "
+            "The plant is shown growing in a plain, neutral nursery pot resting on a clean studio surface, "
+            "seen from a natural eye-level three-quarter angle, against a clean seamless light studio background, "
             "high-resolution commercial product listing composition."
         )
     elif is_jewellery:
@@ -143,7 +147,9 @@ def build_ecommerce_image_prompt(
         prompt_parts.append(f"Creative Composition Variation: {variation_seed.strip()}.")
 
     prompt_parts.append(
-        "Composition: The complete product is centered, completely visible, uncropped, and framed for a Shopify hero listing."
+        "Composition: The exact product is the main subject, centered and fully visible with a small margin, filling about two thirds of the frame, "
+        "framed for a Shopify hero listing. Style: realistic professional commercial product photography with natural lighting "
+        "and accurate materials, colors and proportions; show only the actual product, nothing added."
     )
 
     full_prompt = " ".join(prompt_parts) + "\n\n" + NEGATIVE_CONSTRAINTS

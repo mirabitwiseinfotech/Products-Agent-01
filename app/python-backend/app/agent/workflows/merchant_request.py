@@ -557,16 +557,41 @@ async def run_merchant_request(
                 product_data.get("descriptionHtml") or ""
             ).strip()
 
-        prompt = (
-            f"Create a professional commercial product photograph of {product_title}. "
-            "Show the product as the clear central subject. Use realistic materials, "
-            "natural proportions, accurate product details, professional studio "
-            "lighting, a clean premium background, sharp focus, and realistic shadows. "
-            "Create a high-quality ecommerce product image. Do not add text, logos, "
-            "watermarks, labels, or promotional graphics."
+        # Reuse the shared product-specific prompt builder (title, type, tags, description, media).
+        _full_product = dict(product_data) if isinstance(product_data, dict) else {}
+        try:
+            _insp = await inspect_product_tool_fn(f"gid://shopify/Product/{product_id}")
+            _insp_prod = _insp.get("product") if isinstance(_insp, dict) and _insp.get("product") else _insp
+            if isinstance(_insp_prod, dict) and _insp_prod.get("title"):
+                _full_product = _insp_prod
+        except Exception:
+            pass
+        _full_product.setdefault("title", product_title)
+
+        # Keep only merchant style wording (for example "white background"), not the command or product name.
+        _prefs = re.sub(re.escape(product_title), " ", message or "", flags=re.IGNORECASE)
+        _prefs = re.sub(
+            r"\b(please|generate|create|make|produce|render|regenerate|take|an?|the|actual|real|product|images?|photos?|photographs?|pictures?|for|of|using|our|agent|ai)\b",
+            " ",
+            _prefs,
+            flags=re.IGNORECASE,
         )
-        if product_description:
-            prompt += f" Product information from Shopify: {product_description[:500]}"
+        _prefs = re.sub(r"\s+", " ", _prefs).strip(" .,-")
+        _prefs = _prefs if len(_prefs.split()) >= 2 else None
+
+        from app.services.image_prompt_builder import (
+            build_ecommerce_image_prompt,
+            generate_ai_image_prompt,
+        )
+
+        try:
+            prompt = (await generate_ai_image_prompt(_full_product, merchant_preferences=_prefs))["prompt"]
+        except Exception:
+            prompt = build_ecommerce_image_prompt(_full_product, merchant_preferences=_prefs)["prompt"]
+        if len(prompt) > 2000:
+            prompt = build_ecommerce_image_prompt(_full_product, merchant_preferences=_prefs)["prompt"]
+        if len(prompt) > 2000:
+            prompt = prompt[:2000].rsplit(" ", 1)[0]
 
         try:
             from app.services.merchant_image_generator.service import (
