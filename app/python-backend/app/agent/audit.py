@@ -1,0 +1,354 @@
+"""Deterministic product issue detection for All-Issues reports.
+
+Audits the 7 required fields independently:
+- Product Title
+- Product Description
+- SEO Title
+- SEO Meta Description
+- Product Tags
+- Product Images
+- Image Alt Text
+
+Distinguishes missing fields from weak fields using project thresholds.
+Python determines issues; Gemini is never used for issue detection.
+"""
+
+from typing import Any
+
+from app.agent.auditor import audit_product, clean_text
+from app.agent_guides.rules import is_meaningless_or_gibberish
+from app.core.config import settings
+
+
+GENERIC_PHRASES = [
+    "best quality",
+    "premium quality",
+    "good product",
+    "high quality product",
+    "best product",
+]
+
+
+def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
+    """Deterministically audit a single product for the 7 report fields.
+
+    Handles null values, empty fields, and missing nested structures safely.
+    """
+    if not product or not isinstance(product, dict):
+        return {
+            "product_id": "",
+            "product_title": "Unknown Product",
+            "numeric_id": "",
+            "readiness_score": 0,
+            "is_complete": False,
+            "fields": {},
+            "confirmed_issues": [
+                {
+                    "field": "product",
+                    "display_name": "Product",
+                    "status": "Missing",
+                    "is_issue": True,
+                    "issue_description": "Product data not found or inaccessible.",
+                    "action": "Check product ID and store connection.",
+                }
+            ],
+            "table_columns": {
+                "title": "Missing",
+                "description": "Missing",
+                "seo": "Missing",
+                "tags": "Missing",
+                "images": "Missing",
+                "score": "0%",
+            },
+        }
+
+    raw_id = str(product.get("id") or "")
+    numeric_id = raw_id.rstrip("/").split("/")[-1] if raw_id else ""
+    title = (product.get("title") or "").strip()
+    description = clean_text(product.get("descriptionHtml"))
+    seo = product.get("seo") or {}
+    tags = product.get("tags") or []
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(",") if t.strip()]
+    images = (product.get("images") or {}).get("nodes", [])
+    if not isinstance(images, list):
+        images = []
+    has_featured = bool((product.get("featuredImage") or {}).get("url"))
+    has_images = (len(images) > 0) or has_featured
+
+    # Base audit for overall readiness score
+    base_audit = audit_product(product)
+    readiness_score = base_audit.get("readiness_score", 0)
+
+    fields: dict[str, dict[str, Any]] = {}
+    confirmed_issues: list[dict[str, Any]] = []
+
+    # 1. Product Title
+    is_title_empty = not title
+    is_title_weak = (
+        not is_title_empty
+        and (len(title) < 3 or title.lower() in {"product", "untitled", "new product"})
+    )
+    if is_title_empty:
+        t_status = "Missing"
+        t_desc = "Title is missing."
+        t_action = "Generate an improved title suggestion."
+    elif is_title_weak:
+        t_status = "Weak"
+        t_desc = "Title is unclear or generic."
+        t_action = "Generate an improved title suggestion."
+    else:
+        t_status = "Complete"
+        t_desc = "Complete"
+        t_action = None
+
+    fields["title"] = {
+        "field": "title",
+        "display_name": "Title",
+        "status": t_status,
+        "is_issue": t_status != "Complete",
+        "issue_description": t_desc,
+        "action": t_action,
+        "value": title,
+    }
+    if t_status != "Complete":
+        confirmed_issues.append(fields["title"])
+
+    # 2. Product Description
+    has_desc = bool(description and len(description.split()) > 0)
+    word_count = len(description.split()) if has_desc else 0
+    is_desc_gib, desc_gib_reason = is_meaningless_or_gibberish(description)
+    is_desc_weak = (
+        not has_desc
+        or is_desc_gib
+        or word_count < settings.MIN_DESCRIPTION_WORDS
+        or any(phrase in description.lower() for phrase in GENERIC_PHRASES)
+    )
+
+    if not has_desc:
+        d_status = "Missing"
+        d_desc = "Description is missing."
+        d_action = "Generate a detailed product-specific description."
+    elif is_desc_gib:
+        d_status = "Weak"
+        d_desc = f"Description contains meaningless or gibberish content ({desc_gib_reason})."
+        d_action = "Replace gibberish with a factual customer-facing description."
+    elif is_desc_weak:
+        d_status = "Weak"
+        d_desc = f"Description is weak or brief ({word_count} words; minimum {settings.MIN_DESCRIPTION_WORDS} recommended)."
+        d_action = "Expand and improve the description using verified product facts."
+    else:
+        d_status = "Complete"
+        d_desc = "Complete"
+        d_action = None
+
+    fields["description"] = {
+        "field": "description",
+        "display_name": "Description",
+        "status": d_status,
+        "is_issue": d_status != "Complete",
+        "issue_description": d_desc,
+        "action": d_action,
+        "value": description[:120] if description else "",
+    }
+    if d_status != "Complete":
+        confirmed_issues.append(fields["description"])
+
+    # 3. SEO Title
+    seo_title = (seo.get("title") or "").strip()
+    is_seo_title_gib, seo_title_gib_reason = is_meaningless_or_gibberish(seo_title)
+    if not seo_title:
+        st_status = "Missing"
+        st_desc = "SEO title is missing."
+        st_action = "Generate an SEO title and meta description."
+    elif is_seo_title_gib:
+        st_status = "Weak"
+        st_desc = f"SEO title is meaningless or gibberish ({seo_title_gib_reason})."
+        st_action = "Generate an SEO title using verified product facts."
+    elif len(seo_title) < 15:
+        st_status = "Weak"
+        st_desc = f"SEO title is very short ({len(seo_title)} chars; minimum 15 recommended)."
+        st_action = "Optimize SEO title length (30-60 characters recommended)."
+    elif len(seo_title) > 75:
+        st_status = "Weak"
+        st_desc = f"SEO title is too long ({len(seo_title)} chars; maximum 75 recommended)."
+        st_action = "Shorten SEO title to prevent search truncation."
+    else:
+        st_status = "Complete"
+        st_desc = "Complete"
+        st_action = None
+
+    fields["seo_title"] = {
+        "field": "seo_title",
+        "display_name": "SEO Title",
+        "status": st_status,
+        "is_issue": st_status != "Complete",
+        "issue_description": st_desc,
+        "action": st_action,
+        "value": seo_title,
+    }
+    if st_status != "Complete":
+        confirmed_issues.append(fields["seo_title"])
+
+    # 4. SEO Meta Description
+    seo_desc = (seo.get("description") or "").strip()
+    is_seo_desc_gib, seo_desc_gib_reason = is_meaningless_or_gibberish(seo_desc)
+    if not seo_desc:
+        sd_status = "Missing"
+        sd_desc = "Meta description is missing."
+        sd_action = "Generate an SEO meta description."
+    elif is_seo_desc_gib:
+        sd_status = "Weak"
+        sd_desc = f"SEO description is meaningless or gibberish ({seo_desc_gib_reason})."
+        sd_action = "Generate an SEO description using verified product facts."
+    elif len(seo_desc) < 50:
+        sd_status = "Weak"
+        sd_desc = f"Meta description is very short ({len(seo_desc)} chars; minimum 50 recommended)."
+        sd_action = "Expand meta description (120-155 characters recommended)."
+    elif len(seo_desc) > 165:
+        sd_status = "Weak"
+        sd_desc = f"Meta description is too long and may be truncated ({len(seo_desc)} chars)."
+        sd_action = "Shorten meta description to fit search snippets."
+    else:
+        sd_status = "Complete"
+        sd_desc = "Complete"
+        sd_action = None
+
+    fields["seo_description"] = {
+        "field": "seo_description",
+        "display_name": "Meta Description",
+        "status": sd_status,
+        "is_issue": sd_status != "Complete",
+        "issue_description": sd_desc,
+        "action": sd_action,
+        "value": seo_desc,
+    }
+    if sd_status != "Complete":
+        confirmed_issues.append(fields["seo_description"])
+
+    # 5. Product Tags
+    tag_count = len(tags)
+    if tag_count == 0:
+        tag_status = "Missing"
+        tag_desc = "No product tags found."
+        tag_action = "Recommend relevant product tags."
+    elif tag_count < 3:
+        tag_status = "Weak"
+        tag_desc = f"Insufficient product tags ({tag_count} found; minimum 3 recommended)."
+        tag_action = "Recommend relevant product tags."
+    else:
+        tag_status = "Complete"
+        tag_desc = "Complete"
+        tag_action = None
+
+    fields["tags"] = {
+        "field": "tags",
+        "display_name": "Tags",
+        "status": tag_status,
+        "is_issue": tag_status != "Complete",
+        "issue_description": tag_desc,
+        "action": tag_action,
+        "value": tags,
+    }
+    if tag_status != "Complete":
+        confirmed_issues.append(fields["tags"])
+
+    # 6. Product Images
+    if not has_images:
+        img_status = "Missing"
+        img_desc = "Product has no images."
+        img_action = "Upload product photography."
+    else:
+        img_status = "Complete"
+        img_desc = "Complete"
+        img_action = None
+
+    fields["images"] = {
+        "field": "images",
+        "display_name": "Images",
+        "status": img_status,
+        "is_issue": img_status != "Complete",
+        "issue_description": img_desc,
+        "action": img_action,
+        "value": len(images),
+    }
+    if img_status != "Complete":
+        confirmed_issues.append(fields["images"])
+
+    # 7. Image Alt Text
+    if not has_images:
+        alt_status = "Missing"
+        alt_desc = "No images to evaluate alt text."
+        alt_action = "Provide alt text when uploading images."
+    else:
+        missing_alt = sum(1 for img in images if not (img.get("altText") or "").strip())
+        if missing_alt > 0:
+            alt_status = "Weak"
+            alt_desc = f"{missing_alt} of {len(images)} image(s) have missing alt text."
+            alt_action = "Add descriptive image alt text for accessibility and SEO."
+        else:
+            alt_status = "Complete"
+            alt_desc = "Complete"
+            alt_action = None
+
+    fields["image_alt_text"] = {
+        "field": "image_alt_text",
+        "display_name": "Image Alt Text",
+        "status": alt_status,
+        "is_issue": alt_status != "Complete",
+        "issue_description": alt_desc,
+        "action": alt_action,
+        "value": f"{len(images) - missing_alt}/{len(images)}" if has_images else "0",
+    }
+    if alt_status != "Complete":
+        confirmed_issues.append(fields["image_alt_text"])
+
+    # Consolidated Columns for the Bulk Markdown Table
+    # Title column: OK / Missing / Weak
+    col_title = "OK" if t_status == "Complete" else t_status
+
+    # Description column: OK / Missing / Weak
+    col_desc = "OK" if d_status == "Complete" else d_status
+
+    # SEO column: OK / Missing / Incomplete / Weak
+    if st_status == "Complete" and sd_status == "Complete":
+        col_seo = "OK"
+    elif st_status == "Missing" and sd_status == "Missing":
+        col_seo = "Missing"
+    elif st_status == "Missing" or sd_status == "Missing":
+        col_seo = "Incomplete"
+    else:
+        col_seo = "Weak"
+
+    # Tags column: OK / Missing / Weak
+    col_tags = "OK" if tag_status == "Complete" else tag_status
+
+    # Images column: OK / Missing / Missing Alt
+    if img_status == "Missing":
+        col_images = "Missing"
+    elif alt_status != "Complete":
+        col_images = "Missing Alt"
+    else:
+        col_images = "OK"
+
+    return {
+        "product_id": raw_id,
+        "product_title": title or f"Product #{numeric_id or 'Unknown'}",
+        "numeric_id": numeric_id,
+        "readiness_score": readiness_score,
+        "is_complete": len(confirmed_issues) == 0,
+        "fields": fields,
+        "confirmed_issues": confirmed_issues,
+        "table_columns": {
+            "title": col_title,
+            "description": col_desc,
+            "seo": col_seo,
+            "seo_title": "OK" if st_status == "Complete" else st_status,
+            "seo_description": "OK" if sd_status == "Complete" else sd_status,
+            "tags": col_tags,
+            "images": col_images,
+            "images_status": "OK" if img_status == "Complete" else img_status,
+            "image_alt_text": "OK" if alt_status == "Complete" else alt_status,
+            "score": f"{readiness_score}%",
+        },
+    }

@@ -1,0 +1,12 @@
+// SINGLE place to change plans. Edit prices, credits and limits here only.
+export const PLANS = [
+    { id: "free", name: "Free", price: 0, credits: 200, ownKeyRequests: 100, features: ["200 credits / month", "About 25 normal answers"] },
+    { id: "starter", name: "Starter", price: 40, credits: 10000, ownKeyRequests: 2000, features: ["10,000 credits / month", "About 1,250 normal answers", "Email support"] },
+    { id: "growth", name: "Growth", price: 60, credits: 18000, ownKeyRequests: 5000, popular: true, features: ["18,000 credits / month", "About 2,250 normal answers", "Priority support"] },
+    { id: "pro", name: "Pro", price: 90, credits: 30000, ownKeyRequests: 15000, features: ["30,000 credits / month", "About 3,750 normal answers", "Priority support"] },
+];
+
+// Demo credit costs: 1 credit = $0.001 of AI cost
+export const CREDITS = { answer: 8, search: 14 };
+
+export const getPlan = (id) => PLANS.find((p) => p.id === id);

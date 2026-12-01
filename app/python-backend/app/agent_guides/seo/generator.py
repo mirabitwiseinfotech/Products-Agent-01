@@ -1,0 +1,624 @@
+"""
+SEO metadata generator.
+
+Generates seo.title and seo.description separately using Google Trends,
+Google Autocomplete, and verified Shopify product facts. Strictly avoids
+modifying descriptionHtml.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from app.agent.gemini_client import generate_gemini_text
+from app.agent.recommender import parse_ai_json
+from app.agent_guides.seo.analyzer import SeoAnalyzer
+
+_PLACEHOLDER_TOKENS = {"tbd", "n/a", "na", "none", "null", "placeholder", "test product", "sample product", "todo"}
+
+
+def _meaningfully_different(proposed: str, current: str) -> bool:
+    prop_norm = re.sub(r"\s+", " ", (proposed or "").strip().casefold())
+    curr_norm = re.sub(r"\s+", " ", (current or "").strip().casefold())
+    if not prop_norm:
+        return False
+    if not curr_norm:
+        return True
+    if prop_norm == curr_norm:
+        return False
+    prop_tokens = set(re.findall(r"[a-z0-9]+", prop_norm))
+    curr_tokens = set(re.findall(r"[a-z0-9]+", curr_norm))
+    if not prop_tokens:
+        return False
+    if prop_tokens == curr_tokens and abs(len(prop_norm) - len(curr_norm)) <= 3:
+        return False
+    return True
+
+
+def _contains_primary_keyword(text: str, primary_keyword: str) -> bool:
+    if not primary_keyword:
+        return True
+    text_l = re.sub(r"\s+", " ", (text or "").casefold())
+    kw_l = re.sub(r"\s+", " ", primary_keyword.casefold()).strip()
+    if kw_l in text_l:
+        return True
+    kw_tokens = [t for t in re.findall(r"[a-z0-9]+", kw_l) if len(t) >= 2]
+    if not kw_tokens:
+        return True
+    return all(tok in text_l for tok in kw_tokens)
+
+
+_DANGLING_PHRASE_RE = re.compile(
+    r"\b(?:for|with|and|or|to|of|in|on|by|from|the|a|an|its|their|your|our|known\s+for\s+its)\s*[.!?](?:\s|$)",
+    re.IGNORECASE,
+)
+
+
+def _is_incomplete_sentence(text: str) -> bool:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return True
+    if cleaned.endswith("...") or cleaned.endswith("…"):
+        return True
+    if cleaned[-1] in {",", ";", ":", "-", "—", "/"}:
+        return True
+    if _DANGLING_PHRASE_RE.search(cleaned):
+        return True
+    return False
+
+
+def _has_keyword_stuffing(text: str, primary_keyword: str) -> bool:
+    if not text or not primary_keyword:
+        return False
+    kw_l = re.sub(r"\s+", " ", primary_keyword.casefold()).strip()
+    if len(kw_l) < 3:
+        return False
+    occurrences = len(re.findall(re.escape(kw_l), re.sub(r"\s+", " ", text.casefold())))
+    return occurrences > 2
+
+
+_UNSUPPORTED_COMMERCIAL_CLAIMS = (
+    "free shipping", "fast delivery", "same day delivery", "next day delivery",
+    "money back guarantee", "money-back guarantee", "100% organic", "certified organic",
+    "non-gmo", "non gmo", "discount", "% off", "guaranteed germination",
+)
+
+
+def validate_seo_proposal(
+    *,
+    seo_title: str | None,
+    seo_description: str | None,
+    current_title: str,
+    current_description: str,
+    needs_title: bool,
+    needs_description: bool,
+    primary_keyword: str,
+    facts_corpus: str = "",
+) -> tuple[bool, list[str]]:
+    """
+    Phase 5 SEO validation:
+    - SEO title: 30-60 characters (never silently truncated)
+    - Meta description: 120-155 characters (never silently truncated)
+    - No empty placeholders, incomplete sentences, keyword stuffing, or unsupported claims
+    - Primary keyword included naturally
+    - Meaningful difference from existing SEO
+    """
+    errors: list[str] = []
+    corpus_l = (facts_corpus or "").casefold()
+
+    if needs_title:
+        t = (seo_title or "").strip()
+        if not t or t.casefold() in _PLACEHOLDER_TOKENS:
+            errors.append("SEO title is empty or a placeholder.")
+        else:
+            if not (30 <= len(t) <= 60):
+                errors.append(f"SEO title length ({len(t)}) must be between 30 and 60 characters; rewrite naturally.")
+            if not _meaningfully_different(t, current_title):
+                errors.append("SEO title does not differ meaningfully from existing SEO title.")
+            if _has_keyword_stuffing(t, primary_keyword):
+                errors.append("SEO title contains repetitive keyword stuffing.")
+
+    if needs_description:
+        d = (seo_description or "").strip()
+        if not d or d.casefold() in _PLACEHOLDER_TOKENS:
+            errors.append("Meta description is empty or a placeholder.")
+        else:
+            if not (120 <= len(d) <= 155):
+                errors.append(f"Meta description length ({len(d)}) must be between 120 and 155 characters; rewrite naturally.")
+            if _is_incomplete_sentence(d):
+                errors.append("Meta description appears incomplete or truncated.")
+            if not _meaningfully_different(d, current_description):
+                errors.append("Meta description does not differ meaningfully from existing SEO description.")
+            if _has_keyword_stuffing(d, primary_keyword):
+                errors.append("Meta description contains repetitive keyword stuffing.")
+
+    combined = f"{seo_title or ''} {seo_description or ''}"
+    combined_l = combined.casefold()
+    for claim in _UNSUPPORTED_COMMERCIAL_CLAIMS:
+        if claim in combined_l and claim not in corpus_l:
+            errors.append(f"Unsupported claim '{claim}' is not verified in Shopify product data.")
+
+    if not errors and primary_keyword:
+        if not _contains_primary_keyword(combined, primary_keyword):
+            errors.append(f"Primary keyword '{primary_keyword}' is missing from generated SEO.")
+
+    return (len(errors) == 0, errors)
+
+
+class SeoGenerator:
+    """Generates focused SEO titles and meta descriptions using verified facts and trend research."""
+
+    @classmethod
+    async def generate_proposal(
+        cls,
+        product: dict[str, Any],
+        *,
+        evidence: dict[str, Any] | None = None,
+        store_profile: dict[str, Any] | None = None,
+        active_rules: list[str] | None = None,
+        message: str | None = None,
+        shop_domain: str | None = None,
+        force_refresh_research: bool = False,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        analysis = SeoAnalyzer.analyze(product)
+        eval_res = analysis["evaluation"]
+        title_eval = eval_res["title_evaluation"]
+        desc_eval = eval_res["description_evaluation"]
+
+        if not eval_res["needs_improvement"]:
+            return {
+                "field": "seo",
+                "proposed_updates": {},
+                "field_reasons": {},
+                "is_updated": False,
+                "reason": "Existing SEO metadata already meets length and quality recommendations.",
+            }
+
+        title = product.get("title") or ""
+        vendor = product.get("vendor") or ""
+        product_type = product.get("productType") or ""
+        category = (product.get("category") or {}).get("fullName") or ""
+        tags = product.get("tags") or []
+        raw_desc = re.sub(r"<[^>]*>", " ", str(product.get("descriptionHtml") or ""))
+        existing_desc = re.sub(r"\s+", " ", raw_desc).strip()[:500]
+
+        from app.agent.recommender import (
+            _extract_verified_metafields,
+            build_verified_product_facts,
+            extract_verified_product_attributes,
+            is_meaningful_description_improvement,
+            suggest_store_aligned_tags,
+            validate_seo_and_title_fields,
+        )
+        from app.agent.system_instructions import build_seo_instructions
+        from app.services.keyword_research_service import (
+            STATUS_UNAVAILABLE,
+            research_product_keywords,
+        )
+        from app.services.keyword_selection_service import select_keywords_for_product
+
+        force_refresh = force_refresh_research or bool(
+            message and re.search(r"\b(refresh|fresh|re-?research|latest)\b", message, re.IGNORECASE)
+        )
+        try:
+            raw_research = await research_product_keywords(
+                product,
+                store_domain=shop_domain,
+                force_refresh=force_refresh,
+            )
+        except Exception as exc:
+            raw_research = {
+                "status": STATUS_UNAVAILABLE,
+                "research_status": STATUS_UNAVAILABLE,
+                "available": False,
+                "providers_used": ["Shopify Product Record"],
+                "source": "Shopify Product Record",
+                "country": "IN",
+                "language": "en",
+                "keyword_ideas": [],
+                "reason": f"Keyword research failed ({type(exc).__name__}).",
+            }
+
+        selection = select_keywords_for_product(product, raw_research)
+        supplied_candidates = selection.get("selected_keywords_with_evidence") or []
+        supplied_kw_map = {
+            str(item["keyword"]).casefold(): str(item["keyword"])
+            for item in supplied_candidates
+            if item.get("keyword")
+        }
+
+        verified_attributes = extract_verified_product_attributes(product)
+        facts_corpus = " ".join([
+            title,
+            vendor,
+            product_type,
+            category,
+            " ".join(str(t) for t in tags),
+            existing_desc,
+            " ".join(verified_attributes.get("pack_quantity_or_size") or []),
+            " ".join(verified_attributes.get("variant_options") or []),
+        ])
+
+        seo_context: dict[str, Any] = {
+            "product_title": title,
+            "vendor": vendor,
+            "product_type": product_type,
+            "category": category,
+            "collections": raw_research.get("collections") or [],
+            "existing_description": existing_desc,
+            "current_seo_title": title_eval["current_value"],
+            "current_seo_description": desc_eval["current_value"],
+            "tags": tags[:8],
+            "verified_product_facts": build_verified_product_facts(product),
+            "verified_attributes": verified_attributes,
+            "existing_images": [
+                {"altText": img.get("altText") or ""}
+                for img in ((product.get("images") or {}).get("nodes") or [])[:3]
+                if isinstance(img, dict)
+            ],
+            "keyword_research_available": selection["research_available"],
+            "keyword_research_status": selection["research_status"],
+            "research_freshness": selection.get("research_freshness") or "Fallback",
+            "is_cached": bool(selection.get("is_cached")),
+            "research_providers": selection.get("providers_used") or [],
+            "intent_summary": selection.get("intent_summary") or {},
+            "intent_distribution": selection.get("intent_distribution") or {},
+            "commercial_keywords_available": bool(selection.get("commercial_keywords_available")),
+            "commercial_relevance_status": selection.get("commercial_relevance_status") or "Limited Commercial Evidence (Informational Only)",
+            "informational_keywords": selection.get("informational_keywords") or [],
+            "country": selection.get("country") or "IN",
+            "language": selection.get("language") or "en",
+        }
+        if selection["research_available"] and supplied_candidates:
+            seo_context["researched_keywords"] = [
+                {
+                    "keyword": item.get("keyword"),
+                    "intent": item.get("intent"),
+                    "intents": item.get("intents") or [item.get("intent") or "informational"],
+                    "providers": item.get("providers"),
+                    "trend_type": item.get("trend_type"),
+                    "is_rising": item.get("is_rising"),
+                    "trend_interest": item.get("trend_interest"),
+                }
+                for item in supplied_candidates[:10]
+            ]
+            seo_context["recommended_primary_keyword"] = selection.get("primary_keyword")
+            seo_context["recommended_supporting_keywords"] = selection.get("supporting_keywords") or []
+            seo_context["recommended_long_tail_keywords"] = selection.get("long_tail_keywords") or []
+            seo_context["seasonal_local_evidence"] = [
+                item.get("keyword")
+                for item in supplied_candidates
+                if set(item.get("intents") or []) & {"seasonal", "local"}
+            ][:6]
+        else:
+            seo_context["researched_keywords"] = []
+
+        metafields = _extract_verified_metafields(product)
+        if metafields:
+            seo_context["metafields"] = metafields
+        if store_profile and isinstance(store_profile, dict):
+            profile_summary = {
+                k: store_profile.get(k)
+                for k in ("brand_voice", "tone", "writing_style", "target_audience", "business_type", "niche")
+                if store_profile.get(k)
+            }
+            if profile_summary:
+                seo_context["store_profile"] = profile_summary
+        if active_rules:
+            seo_context["merchant_guidelines"] = active_rules
+        if message and message.strip():
+            seo_context["merchant_request_context"] = message.strip()
+
+        # Generate + validate with 1 automatic retry if validation fails
+        validation_errors: list[str] = []
+        result: dict[str, Any] = {}
+        candidate_title: str | None = None
+        candidate_desc: str | None = None
+        primary_kw = selection.get("primary_keyword") or ""
+        related_kws: list[str] = []
+
+        for attempt in range(2):
+            attempt_ctx = dict(seo_context)
+            if attempt == 1 and validation_errors:
+                attempt_ctx["previous_validation_errors"] = validation_errors
+
+            prompt = build_seo_instructions(attempt_ctx)
+            raw = await generate_gemini_text(prompt)
+            try:
+                parsed = parse_ai_json(raw)
+            except Exception:
+                parsed = {}
+
+            if not isinstance(parsed, dict) or not parsed:
+                validation_errors = ["Gemini returned an empty or invalid JSON response."]
+                continue
+
+            result = parsed
+
+            # Enforce keyword selection strictly from supplied research when available
+            if supplied_kw_map:
+                gemini_primary = str(result.get("primary_keyword") or "").strip()
+                if gemini_primary.casefold() in supplied_kw_map:
+                    primary_kw = supplied_kw_map[gemini_primary.casefold()]
+                else:
+                    primary_kw = selection.get("primary_keyword") or ""
+
+                gemini_related = result.get("related_keywords") if isinstance(result.get("related_keywords"), list) else []
+                filtered_related = [
+                    supplied_kw_map[str(rk).strip().casefold()]
+                    for rk in gemini_related
+                    if str(rk).strip().casefold() in supplied_kw_map
+                    and supplied_kw_map[str(rk).strip().casefold()].casefold() != primary_kw.casefold()
+                ]
+                if len(filtered_related) < 2:
+                    for fallback_kw in (selection.get("supporting_keywords") or []) + (selection.get("long_tail_keywords") or []):
+                        if fallback_kw.casefold() != primary_kw.casefold() and fallback_kw not in filtered_related:
+                            filtered_related.append(fallback_kw)
+                        if len(filtered_related) >= 4:
+                            break
+                related_kws = list(dict.fromkeys(filtered_related))[:4]
+            else:
+                primary_kw = str(result.get("primary_keyword") or "").strip() or (title.lower() if title else "")
+                raw_rel = result.get("related_keywords") if isinstance(result.get("related_keywords"), list) else []
+                related_kws = [str(k).strip() for k in raw_rel if str(k).strip() and str(k).strip().casefold() != primary_kw.casefold()][:4]
+
+            raw_title = (result.get("seo_title_suggestion") or "").strip().strip('"\'')
+            if raw_title and len(raw_title) < 30 and vendor and vendor.lower() not in raw_title.lower():
+                cand = f"{raw_title} | {vendor}"
+                if len(cand) <= 60:
+                    raw_title = cand
+            if raw_title and len(raw_title) < 30 and product_type and product_type.lower() not in raw_title.lower():
+                cand = f"{raw_title} - {product_type}"
+                if len(cand) <= 60:
+                    raw_title = cand
+            raw_desc = (result.get("seo_description_suggestion") or "").strip().strip('"\'')
+
+            sanitized = validate_seo_and_title_fields(
+                product,
+                seo_title=raw_title if title_eval["needs_improvement"] else None,
+                seo_description=raw_desc if desc_eval["needs_improvement"] else None,
+                truncate_long_values=False,
+            )
+            candidate_title = sanitized.get("seo_title") if title_eval["needs_improvement"] else None
+            candidate_desc = sanitized.get("seo_description") if desc_eval["needs_improvement"] else None
+
+            is_valid, validation_errors = validate_seo_proposal(
+                seo_title=candidate_title,
+                seo_description=candidate_desc,
+                current_title=title_eval["current_value"],
+                current_description=desc_eval["current_value"],
+                needs_title=title_eval["needs_improvement"],
+                needs_description=desc_eval["needs_improvement"],
+                primary_keyword=primary_kw,
+                facts_corpus=facts_corpus,
+            )
+            if is_valid:
+                break
+
+        if validation_errors:
+            return {
+                "field": "seo",
+                "status": "validation_failed",
+                "proposed_updates": {},
+                "field_reasons": {},
+                "is_updated": False,
+                "validation_failed": True,
+                "validation_errors": validation_errors,
+                "reason": "Generated SEO failed validation: " + "; ".join(validation_errors),
+                "keyword_research": {
+                    "research_available": selection["research_available"],
+                    "research_status": selection["research_status"],
+                    "research_reason": selection.get("research_reason"),
+                    "providers_used": selection.get("providers_used") or [],
+                    "source": selection.get("source"),
+                    "country": selection.get("country") or "IN",
+                    "language": selection.get("language") or "en",
+                    "retrieved_at": selection.get("retrieved_at"),
+                },
+            }
+
+        proposed_seo: dict[str, str] = {}
+        field_reasons: dict[str, str] = {}
+        if title_eval["needs_improvement"] and candidate_title:
+            proposed_seo["title"] = candidate_title
+            field_reasons["seo_title"] = (
+                f"Optimized SEO title ({len(candidate_title)} characters) within 30–60 character target."
+            )
+        if desc_eval["needs_improvement"] and candidate_desc:
+            proposed_seo["description"] = candidate_desc
+            field_reasons["seo_description"] = (
+                f"Formatted search engine meta description ({len(candidate_desc)} characters) within 120–155 character target."
+            )
+
+        raw_slug = re.sub(r"[^a-z0-9]+", "-", (title or "product").lower()).strip("-")
+        suggested_handle = str(result.get("suggested_handle") or "").strip().lower()
+        suggested_handle = re.sub(r"[^a-z0-9]+", "-", suggested_handle).strip("-") or raw_slug
+
+        is_updated = len(proposed_seo) > 0
+        keyword_explanation = (
+            str(result.get("keyword_selection_explanation") or "").strip()
+            or selection.get("selection_rationale")
+            or f"Selected '{primary_kw}' based on verified product attributes."
+        )
+        evidence_summary = (
+            str(result.get("product_evidence_summary") or "").strip()
+            or f"Grounded in Shopify product title '{title}'"
+            + (f", type '{product_type}'" if product_type else "")
+            + (f", and vendor '{vendor}'" if vendor else "")
+            + "."
+        )
+        if is_updated:
+            field_reasons["seo_keywords"] = (
+                f"Primary target keyword: '{primary_kw}'. "
+                f"Supporting search terms: {', '.join(related_kws)}. "
+                f"Rationale: {keyword_explanation} "
+                f"Suggested URL handle: '{suggested_handle}' (URL handle is suggested for merchant reference and will not be changed automatically)."
+            )
+
+        primary_evidence = next(
+            (
+                item
+                for item in supplied_candidates
+                if item.get("keyword", "").casefold() == primary_kw.casefold()
+            ),
+            None,
+        )
+        trend_interest = primary_evidence.get("trend_interest") if primary_evidence else None
+        is_rising = bool(primary_evidence.get("is_rising")) if primary_evidence else False
+        rising_value = primary_evidence.get("rising_value") if primary_evidence else None
+
+        proposed_updates_out: dict[str, Any] = {}
+        if proposed_seo:
+            proposed_updates_out["seo"] = proposed_seo
+
+        # Optional enriched product description (only if valid, grounded, and meaningfully better)
+        raw_prod_desc = str(result.get("product_description_suggestion") or "").strip()
+        if raw_prod_desc and not _is_incomplete_sentence(re.sub(r"<[^>]*>", " ", raw_prod_desc).strip()):
+            plain_prop_desc = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", raw_prod_desc)).strip()
+            if (
+                len(plain_prop_desc.split()) >= 25
+                and plain_prop_desc.casefold() not in _PLACEHOLDER_TOKENS
+                and is_meaningful_description_improvement(existing_desc, plain_prop_desc)
+            ):
+                if "<" not in raw_prod_desc:
+                    raw_prod_desc = f"<p>{raw_prod_desc}</p>"
+                proposed_updates_out["descriptionHtml"] = raw_prod_desc
+                field_reasons["descriptionHtml"] = (
+                    f"Keyword-optimized product description integrating '{primary_kw}' using verified Shopify facts."
+                )
+
+        # Optional keyword-aligned tags
+        raw_suggested_tags = result.get("suggested_tags") if isinstance(result.get("suggested_tags"), list) else []
+        if raw_suggested_tags or related_kws:
+            tag_candidates = [str(t).strip() for t in raw_suggested_tags if str(t).strip()]
+            aligned_tags = suggest_store_aligned_tags(
+                product,
+                store_profile=store_profile,
+                raw_suggested_tags=tag_candidates,
+            )
+            if sorted(aligned_tags) != sorted(str(t) for t in tags):
+                proposed_updates_out["tags"] = aligned_tags
+                field_reasons["tags"] = "Suggested Shopify tags aligned with product attributes and researched keywords."
+
+        # Product highlights, Image SEO suggestions, FAQs, and Seasonal/Local opportunities
+        raw_highlights = result.get("product_highlights") if isinstance(result.get("product_highlights"), list) else []
+        product_highlights = [str(h).strip() for h in raw_highlights if str(h).strip() and str(h).strip().casefold() not in _PLACEHOLDER_TOKENS][:6]
+
+        raw_img_seo = result.get("image_seo") if isinstance(result.get("image_seo"), dict) else {}
+        default_filename = f"{suggested_handle or raw_slug}.jpg"
+        image_seo = {
+            "alt_text": str(raw_img_seo.get("alt_text") or "").strip() or (f"{title} by {vendor}" if vendor else title),
+            "filename": re.sub(r"[^a-z0-9._-]+", "-", str(raw_img_seo.get("filename") or default_filename).strip().lower()).strip("-") or default_filename,
+            "keywords": [
+                str(k).strip()
+                for k in (raw_img_seo.get("keywords") if isinstance(raw_img_seo.get("keywords"), list) else [])
+                if str(k).strip()
+            ][:5] or ([primary_kw] + related_kws[:2] if primary_kw else []),
+            "notice": "Image SEO suggestions only; product images are not uploaded or replaced automatically.",
+        }
+
+        raw_faqs = result.get("faqs") if isinstance(result.get("faqs"), list) else []
+        faqs = [
+            {
+                "question": str(f.get("question") or "").strip(),
+                "answer": str(f.get("answer") or "").strip(),
+            }
+            for f in raw_faqs
+            if isinstance(f, dict) and str(f.get("question") or "").strip() and str(f.get("answer") or "").strip()
+        ][:5]
+
+        raw_opp = result.get("seasonal_local_opportunities") if isinstance(result.get("seasonal_local_opportunities"), list) else []
+        seasonal_local_opportunities = [
+            {
+                "opportunity": str(o.get("opportunity") or "").strip(),
+                "keywords": [str(k).strip() for k in (o.get("keywords") or []) if str(k).strip()][:5],
+                "note": str(o.get("note") or "").strip(),
+            }
+            for o in raw_opp
+            if isinstance(o, dict) and str(o.get("opportunity") or "").strip()
+        ][:4]
+
+        keyword_research_payload = {
+            "research_available": selection["research_available"],
+            "research_status": selection["research_status"],
+            "research_freshness": selection.get("research_freshness") or "Fallback",
+            "is_cached": bool(selection.get("is_cached")),
+            "research_reason": selection.get("research_reason"),
+            "providers_used": selection.get("providers_used") or [],
+            "source": selection.get("source"),
+            "country": selection.get("country") or "IN",
+            "language": selection.get("language") or "en",
+            "retrieved_at": selection.get("retrieved_at"),
+            "primary_keyword": primary_kw,
+            "supporting_keywords": related_kws,
+            "commercial_supporting_keywords": selection.get("commercial_supporting_keywords") or [],
+            "informational_keywords": selection.get("informational_keywords") or [],
+            "long_tail_keywords": selection.get("long_tail_keywords") or [],
+            "commercial_keywords_available": bool(selection.get("commercial_keywords_available")),
+            "commercial_relevance_status": selection.get("commercial_relevance_status") or "Limited Commercial Evidence (Informational Only)",
+            "intent_summary": selection.get("intent_summary") or {},
+            "intent_distribution": selection.get("intent_distribution") or {},
+            "trend_interest": trend_interest,
+            "is_rising": is_rising,
+            "rising_value": rising_value,
+            "interest_summary": selection.get("interest_summary"),
+            "selected_keywords_with_evidence": supplied_candidates,
+            "selection_rationale": keyword_explanation,
+            "evidence_summary": evidence_summary,
+            "verified_attributes": verified_attributes,
+            "missing_recommended_attributes": verified_attributes.get("missing_recommended_attributes") or [],
+        }
+
+        seo_meta = {
+            "primary_keyword": primary_kw,
+            "related_keywords": related_kws,
+            "supporting_keywords": related_kws,
+            "commercial_supporting_keywords": selection.get("commercial_supporting_keywords") or [],
+            "informational_keywords": selection.get("informational_keywords") or [],
+            "long_tail_keywords": selection.get("long_tail_keywords") or [],
+            "commercial_keywords_available": bool(selection.get("commercial_keywords_available")),
+            "commercial_relevance_status": selection.get("commercial_relevance_status") or "Limited Commercial Evidence (Informational Only)",
+            "intent_summary": selection.get("intent_summary") or {},
+            "intent_distribution": selection.get("intent_distribution") or {},
+            "suggested_handle": suggested_handle,
+            "handle_notice": "Suggested URL handle only; live Shopify product URL handle is not modified automatically.",
+            "product_highlights": product_highlights,
+            "image_seo": image_seo,
+            "faqs": faqs,
+            "faq_schema_installed": False,
+            "faq_schema_note": "FAQ structured data (JSON-LD) is recommended for your theme; schema is not auto-installed.",
+            "seasonal_local_opportunities": seasonal_local_opportunities,
+            "research_available": selection["research_available"],
+            "research_status": selection["research_status"],
+            "research_freshness": selection.get("research_freshness") or "Fallback",
+            "is_cached": bool(selection.get("is_cached")),
+            "research_reason": selection.get("research_reason"),
+            "providers_used": selection.get("providers_used") or [],
+            "research_source": selection.get("source"),
+            "country": selection.get("country") or "IN",
+            "language": selection.get("language") or "en",
+            "retrieved_at": selection.get("retrieved_at"),
+            "trend_interest": trend_interest,
+            "is_rising": is_rising,
+            "rising_value": rising_value,
+            "selection_rationale": keyword_explanation,
+            "evidence_summary": evidence_summary,
+            "verified_attributes": verified_attributes,
+            "missing_recommended_attributes": verified_attributes.get("missing_recommended_attributes") or [],
+        }
+
+        return {
+            "field": "seo",
+            "status": "improved" if is_updated else "unchanged",
+            "proposed_updates": proposed_updates_out if is_updated else {},
+            "field_reasons": field_reasons,
+            "seo_metadata": seo_meta,
+            "keyword_research": keyword_research_payload,
+            "is_updated": is_updated,
+            "current_values": {
+                "seo_title": title_eval["current_value"],
+                "seo_description": desc_eval["current_value"],
+            },
+        }

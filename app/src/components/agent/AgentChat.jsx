@@ -1,0 +1,279 @@
+import { useRef, useEffect, useState } from 'react'
+import {
+  Banner,
+  BlockStack,
+  Box,
+  Button,
+  Card,
+  InlineGrid,
+  InlineStack,
+  Spinner,
+  Text,
+} from '@shopify/polaris'
+import { Bot, Search, FileText, Image, ClipboardList } from 'lucide-react'
+import ChatMessage from './ChatMessage'
+import ChatInput from './ChatInput'
+
+const PROGRESSIVE_LOADING_STAGES = [
+  'Finding your product...',
+  'Inspecting product information...',
+  'Generating AI recommendations...',
+  'Preparing your approval proposal...',
+]
+
+const WELCOME_PROMPT_CARDS = [
+  {
+    Icon: Search,
+    title: 'Audit Catalog Readiness',
+    desc: 'Scan live products for missing descriptions, images, and SEO.',
+    prompt: 'Audit my catalog.',
+  },
+  {
+    Icon: FileText,
+    title: 'Find Missing Descriptions',
+    desc: 'Identify incomplete products and prepare content improvements.',
+    prompt: 'Find products with missing descriptions.',
+  },
+  {
+    Icon: Image,
+    title: 'Check Product Media',
+    desc: 'Detect products lacking images or essential catalog fields.',
+    prompt: 'Find products with missing images.',
+  },
+  {
+    Icon: ClipboardList,
+    title: 'Review Proposals',
+    desc: 'Inspect AI content proposals and approve Shopify mutations.',
+    prompt: 'Show my pending proposals.',
+  },
+]
+
+export function AgentChat({
+  messages = [],
+  onSendMessage,
+  onConfirmTask,
+  onNextBatch,
+  onViewReport,
+  onBulkReport,
+  loading = false,
+  confirming = false,
+  nextBatchLoading = false,
+  error = null,
+  isHealthy = true,
+  onRetryHealth,
+  shopifyStatus = 'connected',
+  shopifyError = null,
+  activeShop = null,
+  onReconnectShopify,
+  onCheckShopify,
+  onDeleteMessage,
+}) {
+  const bottomRef = useRef(null)
+  const [loadingStageIndex, setLoadingStageIndex] = useState(0)
+
+  useEffect(() => {
+    if (!loading) {
+      setLoadingStageIndex(0)
+      return
+    }
+
+    const timers = [
+      setTimeout(() => setLoadingStageIndex(1), 1500),
+      setTimeout(() => setLoadingStageIndex(2), 3500),
+      setTimeout(() => setLoadingStageIndex(3), 6000),
+    ]
+
+    return () => {
+      timers.forEach(clearTimeout)
+    }
+  }, [loading])
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages, loading, loadingStageIndex])
+
+  return (
+    <Box
+      style={{
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+      }}
+    >
+      {/* 1. Header / Alert Banners (Fixed at top) */}
+      <Box style={{ flexShrink: 0 }}>
+        {/* Backend Server Offline Alert Banner */}
+        {!isHealthy && (
+          <Box paddingBlockEnd="200">
+            <Banner
+              title="Backend Agent Offline"
+              tone="critical"
+              action={onRetryHealth ? { content: 'Retry Connection', onAction: onRetryHealth } : undefined}
+            >
+              <p>
+                Could not reach the Python backend service. Ensure the FastAPI backend is running and reachable from the Shopify app server.
+              </p>
+            </Banner>
+          </Box>
+        )}
+
+        {/* Shopify Connection Attention Banner */}
+        {isHealthy && shopifyStatus === 'attention_needed' && (
+          <Box paddingBlockEnd="200">
+            <Banner
+              title="The connected Shopify account needs attention"
+              tone="warning"
+              action={onReconnectShopify ? { content: 'Reconnect Store', onAction: onReconnectShopify } : undefined}
+              secondaryAction={onCheckShopify ? { content: 'Verify Connection', onAction: onCheckShopify } : undefined}
+            >
+              <p>
+                The connected Shopify store <strong>{activeShop || 'store'}</strong> requires authorization. {shopifyError || 'Please re-authenticate via OAuth or verify store permissions to allow mutations.'}
+              </p>
+            </Banner>
+          </Box>
+        )}
+
+        {isHealthy && shopifyStatus === 'disconnected' && (
+          <Box paddingBlockEnd="200">
+            <Banner
+              title="No Shopify store connected"
+              tone="warning"
+            >
+              <p>
+                Connect a store from Settings before requesting catalog audits or product recommendations.
+              </p>
+            </Banner>
+          </Box>
+        )}
+
+        {/* General Error Alert */}
+        {error && (
+          <Box paddingBlockEnd="200">
+            <Banner tone="critical">
+              <p>{error}</p>
+            </Banner>
+          </Box>
+        )}
+      </Box>
+
+      {/* 2. Main Conversation Stream (Independently Scrollable) */}
+      <Box
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+        }}
+      >
+        {messages.length === 0 ? (
+          <Card padding="600">
+            <BlockStack gap="500">
+              <BlockStack gap="300" inlineAlign="center">
+                <Box
+                  background="bg-fill-success"
+                  color="text-success-on-bg-fill"
+                  padding="400"
+                  borderRadius="full"
+                  shadow="200"
+                >
+                  <Bot size={32} />
+                </Box>
+
+                <Text variant="headingXl" as="h2" alignment="center">
+                  Product Growth Agent
+                </Text>
+
+                <Box maxWidth="560px">
+                  <Text variant="bodyMd" as="p" tone="subdued" alignment="center">
+                    Audit your live catalog, optimize descriptions and SEO, detect missing media, and approve intelligent improvements with instant push to Shopify.
+                  </Text>
+                </Box>
+              </BlockStack>
+
+              {/* 2x2 Suggestion Grid */}
+              <InlineGrid columns={{ xs: 1, sm: 2 }} gap="400">
+                {WELCOME_PROMPT_CARDS.map((card) => {
+                  const IconComponent = card.Icon
+                  return (
+                    <Card key={card.title} background="bg-surface-secondary" padding="400">
+                      <BlockStack gap="200">
+                        <InlineStack align="start">
+                          <Button
+                            variant="plain"
+                            textAlign="start"
+                            icon={<IconComponent size={18} />}
+                            disabled={loading}
+                            onClick={() => !loading && onSendMessage(card.prompt)}
+                          >
+                            {card.title}
+                          </Button>
+                        </InlineStack>
+                        <Text variant="bodySm" as="p" tone="subdued">
+                          {card.desc}
+                        </Text>
+                      </BlockStack>
+                    </Card>
+                  )
+                })}
+              </InlineGrid>
+            </BlockStack>
+          </Card>
+        ) : (
+          <BlockStack gap="400">
+            {messages.map((msg, idx) => (
+              <ChatMessage
+                key={msg.id || idx}
+                message={msg}
+                onConfirmTask={onConfirmTask}
+                onNextBatch={onNextBatch}
+                confirming={confirming}
+                nextBatchLoading={nextBatchLoading}
+                loading={loading}
+                onSendMessage={onSendMessage}
+                onViewReport={onViewReport}
+                onBulkReport={onBulkReport}
+                onDeleteMessage={onDeleteMessage}
+              />
+            ))}
+
+            {loading && (
+              <Card padding="300">
+                <InlineStack gap="300" blockAlign="center">
+                  <Box
+                    background="bg-fill-success"
+                    color="text-success-on-bg-fill"
+                    padding="200"
+                    borderRadius="full"
+                  >
+                    <Bot size={16} />
+                  </Box>
+                  <Spinner
+                    size="small"
+                    accessibilityLabel={PROGRESSIVE_LOADING_STAGES[loadingStageIndex]}
+                  />
+                  <Text variant="bodyMd" as="span" fontWeight="medium">
+                    {PROGRESSIVE_LOADING_STAGES[loadingStageIndex]}
+                  </Text>
+                </InlineStack>
+              </Card>
+            )}
+            <div ref={bottomRef} />
+          </BlockStack>
+        )}
+      </Box>
+
+      {/* 3. Pinned Bottom Input Bar (Fixed at bottom) */}
+      <Box
+        style={{
+          flexShrink: 0,
+          background: 'var(--p-color-bg-surface)',
+          paddingTop: '8px',
+        }}
+      >
+        <ChatInput onSendMessage={onSendMessage} loading={loading} disabled={!isHealthy} />
+      </Box>
+    </Box>
+  )
+}
+
+export default AgentChat

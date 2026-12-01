@@ -1,0 +1,753 @@
+import {
+  Badge,
+  Banner,
+  BlockStack,
+  Box,
+  Button,
+  Card,
+  Divider,
+  InlineGrid,
+  InlineStack,
+  Text,
+  Thumbnail,
+} from '@shopify/polaris'
+import { Check, X } from 'lucide-react'
+
+export function ProposalCard({
+  proposal,
+  taskId,
+  onConfirm,
+  confirming = false,
+}) {
+  if (!proposal) return null
+
+  const updates = proposal.proposed_updates || {}
+  const targetFields = Object.keys(updates)
+  const lifecycle = (proposal.lifecycle_status || '').toLowerCase()
+  const approval = (proposal.approval_status || '').toLowerCase()
+  const genStatus = (proposal.status || '').toLowerCase()
+
+  // Never render an approval card when there are no safe proposed field updates
+  if (targetFields.length === 0 || approval === 'needs_information' || lifecycle === 'needs_information') {
+    return null
+  }
+
+  const isVerified =
+    lifecycle === 'verified' ||
+    genStatus === 'verified' ||
+    Boolean(proposal.verified) ||
+    Boolean(proposal.verified_at)
+
+  const isFailed =
+    lifecycle === 'verification_failed' ||
+    lifecycle === 'failed' ||
+    genStatus === 'verification_failed' ||
+    genStatus === 'failed'
+
+  const isDeclined =
+    ['declined', 'rejected'].includes(approval) ||
+    ['declined', 'rejected'].includes(lifecycle) ||
+    ['declined', 'rejected'].includes(genStatus)
+
+  const isApplied =
+    !isVerified &&
+    (lifecycle === 'applied' || genStatus === 'applied' || lifecycle === 'mutation_completed')
+
+  const isApprovedOnly =
+    !isVerified &&
+    !isApplied &&
+    !isFailed &&
+    !isDeclined &&
+    (approval === 'approved' || lifecycle === 'approved' || lifecycle === 'applying')
+
+  const isPending = !isVerified && !isApplied && !isFailed && !isDeclined && !isApprovedOnly
+
+  let statusLabel = 'Proposal ready — awaiting approval'
+  let statusTone = 'warning'
+  if (isVerified) {
+    statusLabel = 'Verified — updated Shopify data confirmed'
+    statusTone = 'success'
+  } else if (isApplied) {
+    statusLabel = 'Applied — Shopify update successful'
+    statusTone = 'info'
+  } else if (isApprovedOnly) {
+    statusLabel = 'Approved — awaiting application'
+    statusTone = 'info'
+  } else if (isDeclined) {
+    statusLabel = 'Rejected — no changes applied'
+    statusTone = 'critical'
+  } else if (isFailed) {
+    statusLabel = 'Failed — verification error'
+    statusTone = 'critical'
+  }
+
+  // Evidence Status formatting
+  const evidenceStatus = (
+    proposal.evidence_status ||
+    (proposal.evidence && proposal.evidence.validation_status) ||
+    ''
+  ).toLowerCase()
+
+  let evidenceBadgeLabel = 'Shopify Data Only'
+  let evidenceBadgeTone = 'info'
+  if (evidenceStatus === 'review_required' || evidenceStatus === 'verified' || proposal.research_status === 'completed') {
+    evidenceBadgeLabel = 'Research Verified'
+    evidenceBadgeTone = 'success'
+  } else if (evidenceStatus === 'insufficient_evidence' || evidenceStatus === 'unavailable') {
+    evidenceBadgeLabel = 'Shopify Data (Unverified Research)'
+    evidenceBadgeTone = 'warning'
+  }
+
+  const currentValues = proposal.current_values || {}
+  const missingInfo = proposal.missing_information || []
+  const fieldReasons = proposal.field_reasons || {}
+
+  // Determine media content
+  const hasMediaUpdate = Boolean(updates.media)
+  const proposedMedia = updates.media || {}
+  const currentMedia = currentValues.media || {}
+
+  // Determine SEO content
+  const hasSeoUpdate = Boolean(updates.seo)
+  const proposedSeo = updates.seo || {}
+  const hasSeoTitle = Boolean(proposedSeo.title)
+  const hasSeoDesc = Boolean(proposedSeo.description)
+  const seoMeta = proposal.seo_metadata || {}
+  const kwResearch = proposal.keyword_research || {}
+  const hasSeoResearch = Boolean(
+    hasSeoUpdate &&
+    (seoMeta.primary_keyword || kwResearch.primary_keyword || kwResearch.research_status)
+  )
+  const researchAvailable = Boolean(
+    kwResearch.research_available ?? seoMeta.research_available
+  )
+  const researchStatus = kwResearch.research_status || seoMeta.research_status || (researchAvailable ? 'Trends Research Completed' : 'Shopify Facts Only')
+  const primaryKeyword = kwResearch.primary_keyword || seoMeta.primary_keyword || ''
+  const supportingKeywords = (
+    Array.isArray(kwResearch.supporting_keywords) && kwResearch.supporting_keywords.length > 0
+      ? kwResearch.supporting_keywords
+      : Array.isArray(seoMeta.supporting_keywords)
+        ? seoMeta.supporting_keywords
+        : Array.isArray(seoMeta.related_keywords)
+          ? seoMeta.related_keywords
+          : []
+  )
+  const trendInterest = kwResearch.trend_interest ?? seoMeta.trend_interest ?? null
+  const isRising = Boolean(kwResearch.is_rising ?? seoMeta.is_rising)
+  const risingValue = kwResearch.rising_value || seoMeta.rising_value || ''
+  const providersUsed = (
+    Array.isArray(kwResearch.providers_used) && kwResearch.providers_used.length > 0
+      ? kwResearch.providers_used
+      : Array.isArray(seoMeta.providers_used) && seoMeta.providers_used.length > 0
+        ? seoMeta.providers_used
+        : []
+  )
+  const rawSource = kwResearch.source || seoMeta.research_source || ''
+  const researchSource = providersUsed.length > 0
+    ? providersUsed.join(', ')
+    : (rawSource || 'Shopify Product Record')
+  const researchCountry = kwResearch.country || seoMeta.country || ''
+  const retrievedAt = kwResearch.retrieved_at || seoMeta.retrieved_at || ''
+  const selectionRationale = kwResearch.selection_rationale || seoMeta.selection_rationale || ''
+  const researchReason = kwResearch.research_reason || seoMeta.research_reason || ''
+  const researchFreshness = kwResearch.research_freshness || seoMeta.research_freshness || ''
+  const longTailKeywords = Array.isArray(kwResearch.long_tail_keywords)
+    ? kwResearch.long_tail_keywords
+    : Array.isArray(seoMeta.long_tail_keywords)
+      ? seoMeta.long_tail_keywords
+      : []
+  const commercialSupporting = Array.isArray(kwResearch.commercial_supporting_keywords)
+    ? kwResearch.commercial_supporting_keywords
+    : Array.isArray(seoMeta.commercial_supporting_keywords)
+      ? seoMeta.commercial_supporting_keywords
+      : []
+  const informationalKeywords = Array.isArray(kwResearch.informational_keywords)
+    ? kwResearch.informational_keywords
+    : Array.isArray(seoMeta.informational_keywords)
+      ? seoMeta.informational_keywords
+      : []
+  const commercialAvailable = Boolean(
+    kwResearch.commercial_keywords_available ?? seoMeta.commercial_keywords_available ?? (commercialSupporting.length > 0)
+  )
+  const commercialRelevanceStatus = (
+    kwResearch.commercial_relevance_status ||
+    seoMeta.commercial_relevance_status ||
+    (commercialAvailable ? 'Commercial Keywords Available' : 'Limited Commercial Evidence (Informational Only)')
+  )
+  const intentSummary = kwResearch.intent_summary || seoMeta.intent_summary || {}
+  const intentDistribution = kwResearch.intent_distribution || seoMeta.intent_distribution || {}
+  const intentKeys = Object.keys(intentSummary || {}).filter((k) => Array.isArray(intentSummary[k]) && intentSummary[k].length > 0)
+  const productHighlights = Array.isArray(seoMeta.product_highlights) ? seoMeta.product_highlights : []
+  const suggestedHandle = seoMeta.suggested_handle || ''
+  const imageSeo = seoMeta.image_seo || null
+  const faqs = Array.isArray(seoMeta.faqs) ? seoMeta.faqs : []
+  const faqSchemaNote = seoMeta.faq_schema_note || ''
+  const seasonalOpportunities = Array.isArray(seoMeta.seasonal_local_opportunities) ? seoMeta.seasonal_local_opportunities : []
+  const missingAttributes = Array.isArray(seoMeta.missing_recommended_attributes) ? seoMeta.missing_recommended_attributes : []
+  const hasExtendedSeo = (
+    productHighlights.length > 0 ||
+    Boolean(imageSeo && (imageSeo.alt_text || imageSeo.filename)) ||
+    faqs.length > 0 ||
+    seasonalOpportunities.length > 0 ||
+    missingAttributes.length > 0
+  )
+  const statusBadgeTone = (
+    researchStatus === 'Trends Research Completed'
+      ? 'success'
+      : researchStatus === 'Autocomplete Research Completed' || researchStatus === 'Partial Research'
+        ? 'info'
+        : 'attention'
+  )
+
+  // Clean HTML for preview safely
+  const stripHtml = (html) => {
+    if (!html) return ''
+    if (typeof html !== 'string') return String(html || '')
+    return html.replace(/<[^>]*>?/gm, ' ').replace(/\s+/g, ' ').trim()
+  }
+
+  return (
+    <Box paddingBlock="200">
+      <Card>
+        <BlockStack gap="300">
+          <InlineStack align="space-between" blockAlign="center">
+            <BlockStack gap="100">
+              <InlineStack gap="200" blockAlign="center" wrap>
+                <Text variant="headingSm" as="h4">
+                  {proposal.product_title || `Product ID: ${proposal.product_id}`}
+                </Text>
+                <Badge tone={statusTone}>
+                  {statusLabel}
+                </Badge>
+                <Badge tone={evidenceBadgeTone}>
+                  {evidenceBadgeLabel}
+                </Badge>
+              </InlineStack>
+              <Text variant="bodyXs" tone="subdued">
+                Proposal ID: {proposal.proposal_id || taskId || 'Active Task'}
+              </Text>
+            </BlockStack>
+            {targetFields.length > 0 && (
+              <InlineStack gap="100">
+                {targetFields.map((field) => (
+                  <Badge key={field} tone="info">
+                    {field}
+                  </Badge>
+                ))}
+              </InlineStack>
+            )}
+          </InlineStack>
+
+          <Divider />
+
+          {/* Missing info notice if any */}
+          {missingInfo.length > 0 && (
+            <Banner tone="info">
+              <Text variant="bodySm">
+                <strong>Missing Information:</strong> {missingInfo.join(' ')}
+              </Text>
+            </Banner>
+          )}
+
+          {/* 1. Image Media Section if applicable */}
+          {hasMediaUpdate && Boolean(proposedMedia.url || proposedMedia.originalSource) && (
+            <InlineGrid columns={{ xs: 1, sm: 2 }} gap="300">
+              <Box background="bg-surface-secondary" padding="300" borderRadius="200">
+                <BlockStack gap="200">
+                  <Text variant="headingXs" as="h5" tone="subdued">
+                    Current Shopify Image
+                  </Text>
+                  {currentMedia.url ? (
+                    <BlockStack gap="150">
+                      <Box
+                        background="bg-surface"
+                        padding="200"
+                        borderRadius="200"
+                        borderWidth="025"
+                        borderColor="border"
+                      >
+                        <InlineStack align="center">
+                          <Thumbnail
+                            source={currentMedia.url}
+                            alt={currentMedia.altText || 'Current product image'}
+                            size="large"
+                          />
+                        </InlineStack>
+                      </Box>
+                      <Text variant="bodyXs" as="p" tone="subdued">
+                        Alt: "{currentMedia.altText || 'None'}"
+                      </Text>
+                    </BlockStack>
+                  ) : (
+                    <Text variant="bodySm" as="p" tone="subdued">
+                      No product image in Shopify yet.
+                    </Text>
+                  )}
+                </BlockStack>
+              </Box>
+
+              <Box background="bg-surface-success" padding="300" borderRadius="200">
+                <BlockStack gap="200">
+                  <Text variant="headingXs" as="h5" tone="success">
+                    Proposed Image & Alt Text
+                  </Text>
+                  <BlockStack gap="150">
+                    <Box
+                      background="bg-surface"
+                      padding="200"
+                      borderRadius="200"
+                      borderWidth="025"
+                      borderColor="border"
+                    >
+                      <InlineStack align="center">
+                        <Thumbnail
+                          source={proposedMedia.url || proposedMedia.originalSource}
+                          alt={proposedMedia.altText || 'Proposed product image'}
+                          size="large"
+                        />
+                      </InlineStack>
+                    </Box>
+                    <Text variant="bodyXs" as="p">
+                      <strong>Proposed Alt:</strong> "{proposedMedia.altText}"
+                    </Text>
+                    {fieldReasons.media && (
+                      <Text variant="bodyXs" as="p" tone="subdued">
+                        <strong>Reason:</strong> {fieldReasons.media}
+                      </Text>
+                    )}
+                  </BlockStack>
+                </BlockStack>
+              </Box>
+            </InlineGrid>
+          )}
+
+          {/* 2a. Separate SEO Title Section if applicable */}
+          {hasSeoUpdate && (hasSeoTitle || currentValues.seo_title) && (
+            <BlockStack gap="150">
+              <Text variant="headingXs" as="h5" tone="subdued">
+                SEO Search Title
+              </Text>
+              <InlineGrid columns={{ xs: 1, sm: 2 }} gap="300">
+                <Box background="bg-surface-secondary" padding="300" borderRadius="200">
+                  <BlockStack gap="100">
+                    <Text variant="bodyXs" as="span" tone="subdued">
+                      Current SEO Title ({currentValues.seo_title?.length || 0} chars)
+                    </Text>
+                    <Text variant="bodySm" as="p" fontWeight="semibold">
+                      {currentValues.seo_title || '(Empty — not set in Shopify)'}
+                    </Text>
+                  </BlockStack>
+                </Box>
+
+                <Box background={hasSeoTitle ? 'bg-surface-success' : 'bg-surface-secondary'} padding="300" borderRadius="200">
+                  <BlockStack gap="100">
+                    <Text variant="bodyXs" as="span" tone={hasSeoTitle ? 'success' : 'subdued'}>
+                      {hasSeoTitle
+                        ? `Proposed SEO Title (${proposedSeo.title.length} chars)`
+                        : 'Proposed SEO Title (Unchanged)'}
+                    </Text>
+                    <Text variant="bodySm" as="p" fontWeight="semibold" tone={hasSeoTitle ? 'base' : 'subdued'}>
+                      {hasSeoTitle ? proposedSeo.title : 'No change proposed (existing title retained)'}
+                    </Text>
+                    {fieldReasons.seo_title && (
+                      <Text variant="bodyXs" as="p" tone="subdued">
+                        <strong>Reason:</strong> {fieldReasons.seo_title}
+                      </Text>
+                    )}
+                  </BlockStack>
+                </Box>
+              </InlineGrid>
+            </BlockStack>
+          )}
+
+          {/* 2b. Separate SEO Meta Description Section if applicable */}
+          {hasSeoUpdate && (hasSeoDesc || currentValues.seo_description) && (
+            <BlockStack gap="150">
+              <Text variant="headingXs" as="h5" tone="subdued">
+                SEO Meta Description
+              </Text>
+              <InlineGrid columns={{ xs: 1, sm: 2 }} gap="300">
+                <Box background="bg-surface-secondary" padding="300" borderRadius="200">
+                  <BlockStack gap="100">
+                    <Text variant="bodyXs" as="span" tone="subdued">
+                      Current Meta Description ({currentValues.seo_description?.length || 0} chars)
+                    </Text>
+                    <Text variant="bodySm" as="p">
+                      {currentValues.seo_description || '(Empty — not set in Shopify)'}
+                    </Text>
+                  </BlockStack>
+                </Box>
+
+                <Box background={hasSeoDesc ? 'bg-surface-success' : 'bg-surface-secondary'} padding="300" borderRadius="200">
+                  <BlockStack gap="100">
+                    <Text variant="bodyXs" as="span" tone={hasSeoDesc ? 'success' : 'subdued'}>
+                      {hasSeoDesc
+                        ? `Proposed Meta Description (${proposedSeo.description.length} chars)`
+                        : 'Proposed Meta Description (Unchanged)'}
+                    </Text>
+                    <Text variant="bodySm" as="p" tone={hasSeoDesc ? 'base' : 'subdued'}>
+                      {hasSeoDesc ? proposedSeo.description : 'No change proposed (existing description retained)'}
+                    </Text>
+                    {fieldReasons.seo_description && (
+                      <Text variant="bodyXs" as="p" tone="subdued">
+                        <strong>Reason:</strong> {fieldReasons.seo_description}
+                      </Text>
+                    )}
+                  </BlockStack>
+                </Box>
+              </InlineGrid>
+            </BlockStack>
+          )}
+
+          {/* 2c. Keyword Research Evidence Section if applicable */}
+          {hasSeoResearch && (
+            <Box background="bg-surface-secondary" padding="300" borderRadius="200">
+              <BlockStack gap="200">
+                <InlineStack align="space-between" blockAlign="center" wrap>
+                  <Text variant="headingXs" as="h5">
+                    SEO Keyword Research
+                  </Text>
+                  <InlineStack gap="150" blockAlign="center" wrap>
+                    {researchFreshness && (
+                      <Badge tone={researchFreshness === 'Live' ? 'success' : 'attention'}>
+                        {researchFreshness === 'Live'
+                          ? 'Live Research'
+                          : researchFreshness === 'Cached'
+                            ? 'Cached Research'
+                            : 'Fallback Only'}
+                      </Badge>
+                    )}
+                    <Badge tone={commercialAvailable ? 'success' : 'attention'}>
+                      {commercialRelevanceStatus}
+                    </Badge>
+                    <Badge tone={statusBadgeTone}>
+                      {researchStatus}
+                    </Badge>
+                  </InlineStack>
+                </InlineStack>
+
+                {primaryKeyword && (
+                  <InlineStack gap="200" blockAlign="center" wrap>
+                    <Text variant="bodyXs" as="span" tone="subdued">
+                      Primary Keyword:
+                    </Text>
+                    <Badge tone="info">{primaryKeyword}</Badge>
+                    {researchAvailable && typeof trendInterest === 'number' && (
+                      <Badge tone="read-only">
+                        {`Trend interest: ${trendInterest}/100`}
+                      </Badge>
+                    )}
+                    {researchAvailable && isRising && (
+                      <Badge tone="success">
+                        {risingValue ? `Rising (${risingValue})` : 'Rising Trend'}
+                      </Badge>
+                    )}
+                  </InlineStack>
+                )}
+
+                {supportingKeywords.length > 0 && (
+                  <InlineStack gap="150" blockAlign="center" wrap>
+                    <Text variant="bodyXs" as="span" tone="subdued">
+                      {commercialSupporting.length > 0 ? 'Commercial / Supporting Keywords:' : 'Supporting Keywords:'}
+                    </Text>
+                    {supportingKeywords.slice(0, 4).map((kw) => (
+                      <Badge key={kw}>{kw}</Badge>
+                    ))}
+                  </InlineStack>
+                )}
+
+                {informationalKeywords.length > 0 && (
+                  <InlineStack gap="150" blockAlign="center" wrap>
+                    <Text variant="bodyXs" as="span" tone="subdued">
+                      Informational / FAQ Keywords:
+                    </Text>
+                    {informationalKeywords.slice(0, 4).map((kw) => (
+                      <Badge key={kw} tone="read-only">{kw}</Badge>
+                    ))}
+                  </InlineStack>
+                )}
+
+                {longTailKeywords.length > 0 && (
+                  <InlineStack gap="150" blockAlign="center" wrap>
+                    <Text variant="bodyXs" as="span" tone="subdued">
+                      Long-Tail Keywords:
+                    </Text>
+                    {longTailKeywords.slice(0, 4).map((kw) => (
+                      <Badge key={kw} tone="read-only">{kw}</Badge>
+                    ))}
+                  </InlineStack>
+                )}
+
+                {intentKeys.length > 0 && (
+                  <InlineStack gap="150" blockAlign="center" wrap>
+                    <Text variant="bodyXs" as="span" tone="subdued">
+                      Search Intent:
+                    </Text>
+                    {intentKeys.map((intentName) => (
+                      <Badge key={intentName} tone={intentName === 'transactional' || intentName === 'commercial' ? 'success' : 'info'}>
+                        {`${intentName}${typeof intentDistribution[intentName] === 'number' ? ` (${intentDistribution[intentName]})` : ''}`}
+                      </Badge>
+                    ))}
+                  </InlineStack>
+                )}
+
+                {selectionRationale && (
+                  <Text variant="bodyXs" as="p" tone="subdued">
+                    <strong>Selection Reason:</strong> {selectionRationale}
+                  </Text>
+                )}
+
+                {!researchAvailable && researchReason && (
+                  <Text variant="bodyXs" as="p" tone="subdued">
+                    <strong>Details:</strong> {researchReason}
+                  </Text>
+                )}
+
+                {(researchSource || researchCountry || retrievedAt) && (
+                  <Text variant="bodyXs" as="p" tone="subdued">
+                    {[
+                      `Providers: ${researchSource}`,
+                      researchCountry ? `Country: ${researchCountry}` : null,
+                      retrievedAt ? `Researched: ${new Date(retrievedAt).toLocaleDateString()}` : null,
+                    ].filter(Boolean).join(' | ')}
+                  </Text>
+                )}
+
+                {hasExtendedSeo && (
+                  <details style={{ marginTop: '4px' }}>
+                    <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}>
+                      View Highlights, URL Slug, Image SEO, FAQs &amp; Opportunities
+                    </summary>
+                    <BlockStack gap="200">
+                      {suggestedHandle && (
+                        <Box paddingBlockStart="150">
+                          <Text variant="bodyXs" as="p" tone="subdued">
+                            <strong>Suggested URL Slug:</strong> {`/${suggestedHandle} (recommendation only — Shopify handle is not changed automatically)`}
+                          </Text>
+                        </Box>
+                      )}
+                      {productHighlights.length > 0 && (
+                        <Box paddingBlockStart="200">
+                          <BlockStack gap="100">
+                            <Text variant="bodyXs" as="p" fontWeight="semibold">
+                              Product Highlights
+                            </Text>
+                            {productHighlights.map((hl, i) => (
+                              <Text key={i} variant="bodyXs" as="p" tone="subdued">
+                                {`• ${hl}`}
+                              </Text>
+                            ))}
+                          </BlockStack>
+                        </Box>
+                      )}
+
+                      {imageSeo && (imageSeo.alt_text || imageSeo.filename) && (
+                        <BlockStack gap="100">
+                          <Text variant="bodyXs" as="p" fontWeight="semibold">
+                            Image SEO Suggestions
+                          </Text>
+                          {imageSeo.alt_text && (
+                            <Text variant="bodyXs" as="p" tone="subdued">
+                              <strong>Alt Text:</strong> {imageSeo.alt_text}
+                            </Text>
+                          )}
+                          {imageSeo.filename && (
+                            <Text variant="bodyXs" as="p" tone="subdued">
+                              <strong>Suggested Filename:</strong> {imageSeo.filename}
+                            </Text>
+                          )}
+                          {Array.isArray(imageSeo.keywords) && imageSeo.keywords.length > 0 && (
+                            <Text variant="bodyXs" as="p" tone="subdued">
+                              <strong>Image Keywords:</strong> {imageSeo.keywords.join(', ')}
+                            </Text>
+                          )}
+                        </BlockStack>
+                      )}
+
+                      {faqs.length > 0 && (
+                        <BlockStack gap="100">
+                          <Text variant="bodyXs" as="p" fontWeight="semibold">
+                            Customer FAQs
+                          </Text>
+                          {faqs.map((faq, i) => (
+                            <BlockStack key={i} gap="050">
+                              <Text variant="bodyXs" as="p">
+                                <strong>Q:</strong> {faq.question}
+                              </Text>
+                              <Text variant="bodyXs" as="p" tone="subdued">
+                                <strong>A:</strong> {faq.answer}
+                              </Text>
+                            </BlockStack>
+                          ))}
+                          {faqSchemaNote && (
+                            <Text variant="bodyXs" as="p" tone="subdued">
+                              <em>{faqSchemaNote}</em>
+                            </Text>
+                          )}
+                        </BlockStack>
+                      )}
+
+                      {seasonalOpportunities.length > 0 && (
+                        <BlockStack gap="100">
+                          <Text variant="bodyXs" as="p" fontWeight="semibold">
+                            Seasonal &amp; Local Opportunities
+                          </Text>
+                          {seasonalOpportunities.map((opp, i) => (
+                            <Text key={i} variant="bodyXs" as="p" tone="subdued">
+                              {`• ${opp.opportunity}${Array.isArray(opp.keywords) && opp.keywords.length > 0 ? ` (${opp.keywords.join(', ')})` : ''}${opp.note ? ` — ${opp.note}` : ''}`}
+                            </Text>
+                          ))}
+                        </BlockStack>
+                      )}
+
+                      {missingAttributes.length > 0 && (
+                        <Text variant="bodyXs" as="p" tone="subdued">
+                          <strong>Optional Missing Attributes:</strong> {`Not present in Shopify record: ${missingAttributes.join(', ')}.`}
+                        </Text>
+                      )}
+                    </BlockStack>
+                  </details>
+                )}
+              </BlockStack>
+            </Box>
+          )}
+
+          {/* 3. Description Section if applicable */}
+          {updates.descriptionHtml && (
+            <BlockStack gap="150">
+              <Text variant="headingXs" as="h5" tone="subdued">
+                Customer-Facing Product Description
+              </Text>
+              <InlineGrid columns={{ xs: 1, sm: 2 }} gap="300">
+                <Box background="bg-surface-secondary" padding="300" borderRadius="200">
+                  <BlockStack gap="200">
+                    <Text variant="bodyXs" as="span" tone="subdued">
+                      Current Description
+                    </Text>
+                    <Text variant="bodySm" as="p" tone="subdued" breakWord>
+                      {stripHtml(currentValues.descriptionHtml) || 'Empty (no description in Shopify yet).'}
+                    </Text>
+                  </BlockStack>
+                </Box>
+
+                <Box background="bg-surface-success" padding="300" borderRadius="200">
+                  <BlockStack gap="200">
+                    <Text variant="bodyXs" as="span" tone="success">
+                      Proposed Description
+                    </Text>
+                    <Text variant="bodySm" as="p" breakWord>
+                      {stripHtml(updates.descriptionHtml)}
+                    </Text>
+                    {fieldReasons.descriptionHtml && (
+                      <Text variant="bodyXs" as="p" tone="subdued">
+                        <strong>Reason:</strong> {fieldReasons.descriptionHtml}
+                      </Text>
+                    )}
+                  </BlockStack>
+                </Box>
+              </InlineGrid>
+            </BlockStack>
+          )}
+
+          {/* 4. Tags / Product Type Section if applicable */}
+          {(updates.tags || updates.productType) && (
+            <Box background="bg-surface-secondary" padding="200" borderRadius="100">
+              <InlineStack gap="300" align="space-between">
+                {updates.productType && (
+                  <Text variant="bodySm">
+                    <strong>Product Type:</strong> {updates.productType}
+                  </Text>
+                )}
+                {updates.tags && (
+                  <InlineStack gap="100" blockAlign="center">
+                    <Text variant="bodySm">
+                      <strong>Tags:</strong>
+                    </Text>
+                    {updates.tags.map((tag) => (
+                      <Badge key={tag} tone="info">
+                        {tag}
+                      </Badge>
+                    ))}
+                  </InlineStack>
+                )}
+              </InlineStack>
+            </Box>
+          )}
+
+          {/* Action Gate */}
+          {isPending && onConfirm && (
+            <>
+              <Divider />
+              <InlineStack align="space-between" blockAlign="center" wrap>
+                <Text variant="bodyXs" tone="subdued">
+                  Safety Gate: Changes are only committed to Shopify if you approve.
+                </Text>
+                <InlineStack gap="200">
+                  <Button
+                    variant="primary"
+                    tone="success"
+                    onClick={() => onConfirm(taskId || proposal.task_id, true, proposal.proposal_id)}
+                    loading={confirming}
+                    disabled={confirming}
+                  >
+                    Approve & Apply to Shopify
+                  </Button>
+                  <Button
+                    tone="critical"
+                    onClick={() => onConfirm(taskId || proposal.task_id, false, proposal.proposal_id)}
+                    disabled={confirming}
+                  >
+                    Reject Proposal
+                  </Button>
+                </InlineStack>
+              </InlineStack>
+            </>
+          )}
+
+          {isVerified && (
+            <Box background="bg-surface-success" padding="200" borderRadius="100">
+              <InlineStack gap="150" blockAlign="center" wrap={false}>
+                <Check size={14} />
+                <Text variant="bodySm" as="span" tone="success">
+                  Proposal approved and verified on live Shopify catalog.
+                </Text>
+              </InlineStack>
+            </Box>
+          )}
+
+          {isApprovedOnly && (
+            <Box background="bg-surface-info" padding="200" borderRadius="100">
+              <InlineStack gap="150" blockAlign="center" wrap={false}>
+                <Check size={14} />
+                <Text variant="bodySm" as="span" tone="base">
+                  Proposal approved. Applying and verifying changes with Shopify...
+                </Text>
+              </InlineStack>
+            </Box>
+          )}
+
+          {isFailed && (
+            <Box background="bg-surface-critical" padding="200" borderRadius="100">
+              <InlineStack gap="150" blockAlign="center" wrap={false}>
+                <X size={14} />
+                <Text variant="bodySm" as="span" tone="critical">
+                  Verification failed. Proposed changes could not be confirmed on live Shopify.
+                </Text>
+              </InlineStack>
+            </Box>
+          )}
+
+          {isDeclined && (
+            <Box background="bg-surface-secondary" padding="200" borderRadius="100">
+              <Text variant="bodySm" tone="subdued">
+                Proposal declined by merchant. Zero changes applied to Shopify.
+              </Text>
+            </Box>
+          )}
+        </BlockStack>
+      </Card>
+    </Box>
+  )
+}
+
+export default ProposalCard

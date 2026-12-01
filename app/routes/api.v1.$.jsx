@@ -1,0 +1,82 @@
+import { authenticate } from "../shopify.server";
+
+function getBackendBaseUrl() {
+  return (process.env.PYTHON_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+}
+
+async function proxyToBackend(request, params) {
+  const { session } = await authenticate.admin(request);
+  const splat = params["*"] || "";
+  const incomingUrl = new URL(request.url);
+  const targetUrl = `${getBackendBaseUrl()}/api/v1/${splat}${incomingUrl.search}`;
+
+  const headers = new Headers();
+  headers.set("Accept", request.headers.get("Accept") || "application/json");
+
+  const contentType = request.headers.get("Content-Type");
+  if (contentType) {
+    headers.set("Content-Type", contentType);
+  }
+
+  const authHeader = request.headers.get("Authorization");
+  if (authHeader) {
+    headers.set("Authorization", authHeader);
+  }
+
+  if (session?.shop) {
+    headers.set("X-Shop-Domain", session.shop);
+  }
+
+  const init = {
+    method: request.method,
+    headers,
+  };
+
+  if (!["GET", "HEAD"].includes(request.method.toUpperCase())) {
+    const bodyText = await request.text();
+    if (bodyText) {
+      init.body = bodyText;
+    }
+  }
+
+  try {
+    const backendRes = await fetch(targetUrl, init);
+    const resContentType = backendRes.headers.get("content-type") || "application/json";
+    const responseHeaders = new Headers({
+      "Content-Type": resContentType,
+    });
+    const cacheControl = backendRes.headers.get("cache-control");
+    if (cacheControl) {
+      responseHeaders.set("Cache-Control", cacheControl);
+    }
+    const contentTypeOptions = backendRes.headers.get("x-content-type-options");
+    if (contentTypeOptions) {
+      responseHeaders.set("X-Content-Type-Options", contentTypeOptions);
+    }
+
+    const body =
+      backendRes.status === 204 || backendRes.status === 304
+        ? null
+        : await backendRes.arrayBuffer();
+
+    return new Response(body, {
+      status: backendRes.status,
+      headers: responseHeaders,
+    });
+  } catch {
+    return Response.json(
+      {
+        detail: "Python backend service is unreachable from the Shopify app server.",
+      },
+      { status: 502 },
+    );
+  }
+}
+
+export const loader = async ({ request, params }) => {
+  return proxyToBackend(request, params);
+};
+
+export const action = async ({ request, params }) => {
+  return proxyToBackend(request, params);
+};
