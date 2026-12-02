@@ -43,3 +43,6 @@ hibiscus-test.jpg
 build/
 
 app/python-backend/check*.txt
+
+_backup/
+*.bak

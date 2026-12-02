@@ -57,6 +57,19 @@ def extract_product_limit(message: str, default: int = 5, maximum: int = 20) -> 
     return max(1, min(requested, maximum))
 
 
+CAPABILITIES_REPLY = (
+    "I am your Shopify Product Growth Agent. I can:\n"
+    "- Audit your catalog and report missing or weak product information\n"
+    "- Inspect one product and list everything that needs improvement\n"
+    "- Improve SEO (search title and meta description) and tags from your verified product facts plus keyword research\n"
+    "- Improve product titles and descriptions\n"
+    "- Create product image prompts, or generate an actual product image for your approval\n"
+    "- Prepare proposals that you can approve or reject\n\n"
+    "I never change anything in Shopify without your approval, and I do not change prices, SKUs, barcodes or inventory. "
+    "Try: Improve SEO for [product name], or Audit my catalog."
+)
+
+
 def classify_message(message: str) -> str | None:
 
     value = normalize_message(message)
@@ -72,6 +85,23 @@ def classify_message(message: str) -> str | None:
         value,
     ):
         return "greeting"
+
+    # Questions about what the agent can do (no product involved)
+    if re.fullmatch(
+        r"(?:(?:please|ok|okay|so|hey|hi|hello)[, ]+)*"
+        r"(?:"
+        r"what (?:work|job|tasks?|things?|stuff) (?:(?:do|can) )?(?:you|u) (?:can )?(?:do|perform|handle)"
+        r"|what (?:can|do|will|would) (?:you|u) (?:do|help(?: me)? with|offer|handle)"
+        r"|how (?:can|could|do) (?:you|u) help(?: me| us)?(?: with)?"
+        r"|who are you|what are you"
+        r"|what are (?:your|ur) (?:capabilities|features|abilities|skills|functions)"
+        r"|(?:your|ur) (?:capabilities|features|abilities|skills)"
+        r"|help(?: me)?"
+        r")"
+        r"(?: for (?:me|us|my store|the store))?(?: here| today)?[?!. ]*",
+        value,
+    ):
+        return "capabilities"
 
     # Deterministic read-only issue reports
     # 1. Bulk all-issues report request (read-only reporting)

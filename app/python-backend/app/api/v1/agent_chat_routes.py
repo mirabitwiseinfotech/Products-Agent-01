@@ -117,6 +117,37 @@ async def send_agent_message(
                 },
             }
 
+        if intent == "capabilities":
+            from app.agent.intent_router import CAPABILITIES_REPLY
+
+            save_simple_chat_message_fn(
+                conversation_id,
+                "merchant",
+                request.message,
+                application_id,
+                shop_domain=shop_domain,
+            )
+
+            reply = CAPABILITIES_REPLY
+
+            save_simple_chat_message_fn(
+                conversation_id,
+                "agent",
+                reply,
+                application_id,
+                shop_domain=shop_domain,
+            )
+
+            return {
+                "task_id": None,
+                "conversation_id": conversation_id,
+                "status": "conversation",
+                "result": {
+                    "task_type": "capabilities",
+                    "message": reply,
+                },
+            }
+
         if intent in {
             "catalog_product_count",
             "catalog_issue_count",

@@ -1,153 +1,124 @@
-// Page: /app/billing  (Polaris web components, no CSS, no backend: demo data only)
-import { useState } from "react";
+import { useEffect, useRef } from "react";
+import { useLoaderData, useFetcher, useRevalidator, useRouteError } from "react-router";
+import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
-import { PLANS, CREDITS, getPlan } from "../src/services/billingPlans";
+import {
+  PLANS,
+  isTestBilling,
+  getBillingState,
+  subscribeToPlan,
+  cancelToFree,
+  consumeCredits,
+  renewCredits,
+} from "../src/services/billing.server";
+import PlanCard from "../src/components/billing/PlanCard";
+import UsageCard from "../src/components/billing/UsageCard";
 
 export const loader = async ({ request }) => {
-  await authenticate.admin(request);
-  return null;
+  const { admin } = await authenticate.admin(request);
+  const state = await getBillingState(admin);
+  const upgraded = new URL(request.url).searchParams.get("upgraded");
+  return { state, plans: Object.values(PLANS), upgraded, test: isTestBilling() };
 };
 
-const fmt = (n) => n.toLocaleString("en-US");
+export const action = async ({ request }) => {
+  const { admin, session, redirect } = await authenticate.admin(request);
+  const form = await request.formData();
+  const intent = form.get("intent");
 
-export default function BillingPage() {
-  const [planId, setPlanId] = useState("free");
-  const [keyMode, setKeyMode] = useState("our");
-  const [usedCredits, setUsedCredits] = useState(0);
-  const [usedRequests, setUsedRequests] = useState(0);
-  const [pending, setPending] = useState(null);
-  const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
-  const [log, setLog] = useState([]);
+  if (intent === "subscribe") {
+    const result = await subscribeToPlan(admin, session.shop, form.get("plan"));
+    if (result.error) return { error: result.error };
+    return redirect(result.confirmationUrl, { target: "_top" });
+  }
+  if (intent === "free") return cancelToFree(admin);
+  if (intent === "run") return consumeCredits(admin, form.get("kind"));
+  if (intent === "renew") return renewCredits(admin);
+  return { error: "Unknown action" };
+};
 
-  const plan = getPlan(planId);
-  const own = keyMode === "own";
-  const total = own ? plan.ownKeyRequests : plan.credits;
-  const used = own ? usedRequests : usedCredits;
-  const left = Math.max(0, total - used);
-  const leftPct = Math.round((left / total) * 100);
-  const meterTone = leftPct < 15 ? "critical" : leftPct < 40 ? "warning" : "success";
+export default function Billing() {
+  const { state, plans, upgraded, test } = useLoaderData();
+  const fetcher = useFetcher();
+  const revalidator = useRevalidator();
+  const tries = useRef(0);
 
-  const resetUsage = () => { setUsedCredits(0); setUsedRequests(0); setLog([]); };
+  const busy = fetcher.state !== "idle";
+  const intent = busy ? fetcher.formData?.get("intent") : null;
+  const pendingPlan =
+    intent === "subscribe" ? fetcher.formData.get("plan") : intent === "free" ? "free" : null;
+  const pendingKind =
+    intent === "run" ? fetcher.formData.get("kind") : intent === "renew" ? "renew" : null;
 
-  const choose = (p) => {
-    setNotice(""); setError("");
-    if (p.price === 0) {
-      setPlanId(p.id); resetUsage(); setNotice("Switched to the Free plan.");
-    } else {
-      setPending(p);
-    }
-  };
+  const send = (data) => fetcher.submit(data, { method: "post" });
+  const onChoose = (plan) =>
+    plan.price === 0 ? send({ intent: "free" }) : send({ intent: "subscribe", plan: plan.key });
+  const onRun = (kind) =>
+    kind === "renew" ? send({ intent: "renew" }) : send({ intent: "run", kind });
 
-  const approve = () => {
-    setPlanId(pending.id); resetUsage();
-    setNotice(`${pending.name} plan approved (test charge, no real payment).`);
-    setPending(null);
-  };
-
-  const run = (searches) => {
-    setNotice(""); setError("");
-    const label = searches ? "Answer with 1 search" : "Normal answer";
-    if (own) {
-      if (usedRequests + 1 > plan.ownKeyRequests) return setError("Request limit reached. Upgrade your plan.");
-      setUsedRequests(usedRequests + 1);
-      setLog([`${label}: billed by Google, no credits used`, ...log]);
-    } else {
-      const cost = CREDITS.answer + searches * CREDITS.search;
-      if (usedCredits + cost > plan.credits) return setError("Not enough credits. Upgrade your plan.");
-      setUsedCredits(usedCredits + cost);
-      setUsedRequests(usedRequests + 1);
-      setLog([`${label}: -${cost} credits`, ...log]);
-    }
-  };
-
-  const renew = () => { resetUsage(); setNotice("Monthly renewal: balance reset."); setError(""); };
+  // After returning from payment, Shopify can take a few seconds. Retry up to 5 times.
+  const waiting = Boolean(upgraded) && state.plan.key !== upgraded;
+  useEffect(() => {
+    if (!waiting || tries.current >= 5) return;
+    const t = setTimeout(() => {
+      tries.current += 1;
+      revalidator.revalidate();
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [waiting, state, revalidator]);
 
   return (
     <s-page heading="Billing & plans">
-      <s-banner tone="warning" heading="Demo mode">
-        Shopify test billing. No real payment is made.
-      </s-banner>
-      {notice && <s-banner tone="success">{notice}</s-banner>}
-      {error && <s-banner tone="critical">{error}</s-banner>}
-
-      <s-section heading="Whose Gemini key?">
-        <s-stack direction="inline" gap="base">
-          <s-button variant={own ? "secondary" : "primary"} onClick={() => setKeyMode("our")}>Our key</s-button>
-          <s-button variant={own ? "primary" : "secondary"} onClick={() => setKeyMode("own")}>My own key</s-button>
-        </s-stack>
-        <s-paragraph>
-          {own ? "You pay Google directly. Your plan limits the number of requests." : "We pay Google. Your plan gives you monthly credits."}
-        </s-paragraph>
-      </s-section>
+      {test && (
+        <s-banner tone="warning" heading="Demo mode">
+          Shopify test billing. No real payment is made.
+        </s-banner>
+      )}
+      {upgraded && !waiting && (
+        <s-banner tone="success" heading="Payment approved">
+          You are now on the {state.plan.name} plan.
+        </s-banner>
+      )}
+      {waiting && tries.current < 5 && (
+        <s-banner tone="info" heading="Confirming your payment">
+          Checking with Shopify...
+        </s-banner>
+      )}
+      {waiting && tries.current >= 5 && (
+        <s-banner tone="critical" heading="Payment not confirmed">
+          Shopify did not report an active subscription. Choose the plan again and press Approve.
+        </s-banner>
+      )}
+      {fetcher.data?.error && <s-banner tone="critical">{fetcher.data.error}</s-banner>}
 
       <s-section heading="Plans">
-        <s-grid gridTemplateColumns="repeat(auto-fit, minmax(220px, 1fr))" gap="base">
-          {PLANS.map((p) => {
-            const current = p.id === planId;
-            return (
-              <s-box key={p.id} padding="base" border="base" borderRadius="base" background="base">
-                <s-stack gap="small">
-                  <s-stack direction="inline" gap="small">
-                    <s-heading>{p.name}</s-heading>
-                    {p.popular && <s-badge tone="info">Most popular</s-badge>}
-                    {current && <s-badge tone="success">Current</s-badge>}
-                  </s-stack>
-                  <s-heading>${p.price} / month</s-heading>
-                  <s-text color="subdued">
-                    {own ? `Limit: ${fmt(p.ownKeyRequests)} requests` : `${fmt(p.credits)} credits included`}
-                  </s-text>
-                  <s-unordered-list>
-                    {p.features.map((f) => <s-list-item key={f}>{f}</s-list-item>)}
-                  </s-unordered-list>
-                  <s-button variant={current ? "secondary" : "primary"} disabled={current ? true : undefined} onClick={() => choose(p)}>
-                    {current ? "Current plan" : p.price ? `Choose ${p.name}` : "Switch to Free"}
-                  </s-button>
-                </s-stack>
-              </s-box>
-            );
-          })}
+        <s-grid gridTemplateColumns="repeat(auto-fit, minmax(210px, 1fr))" gap="base">
+          {plans.map((plan) => (
+            <PlanCard
+              key={plan.key}
+              plan={plan}
+              current={plan.key === state.plan.key}
+              popular={plan.key === "growth"}
+              loading={pendingPlan === plan.key}
+              disabled={busy}
+              onChoose={() => onChoose(plan)}
+            />
+          ))}
         </s-grid>
       </s-section>
 
-      {pending && (
-        <s-section heading="Approve subscription">
-          <s-stack gap="base">
-            <s-banner tone="info" heading="Simulated Shopify approval (test charge)" />
-            <s-text>Plan: {pending.name}</s-text>
-            <s-text>Price: ${pending.price}.00 / month</s-text>
-            <s-text>Billing: every 30 days</s-text>
-            <s-stack direction="inline" gap="base">
-              <s-button onClick={() => setPending(null)}>Decline</s-button>
-              <s-button variant="primary" onClick={approve}>Approve</s-button>
-            </s-stack>
-          </s-stack>
-        </s-section>
-      )}
-
-      <s-section heading="Usage this month">
-        <s-stack gap="base">
-          <s-stack direction="inline" gap="base">
-            <s-heading>
-              {own ? `${fmt(used)} of ${fmt(total)} requests used` : `${fmt(left)} of ${fmt(total)} credits left`}
-            </s-heading>
-            <s-badge tone={meterTone}>{leftPct}% left</s-badge>
-          </s-stack>
-          <s-text color="subdued">
-            {own ? "No credits used with your own key." : `Normal answer = ${CREDITS.answer} credits. Each search adds ${CREDITS.search}.`}
-          </s-text>
-          <s-stack direction="inline" gap="base">
-            <s-button variant="primary" onClick={() => run(0)}>Run normal answer</s-button>
-            <s-button onClick={() => run(1)}>Run answer with 1 search</s-button>
-            <s-button onClick={renew}>Renew month</s-button>
-          </s-stack>
-          {log.length > 0 && (
-            <s-unordered-list>
-              {log.slice(0, 8).map((l, i) => <s-list-item key={i}>{l}</s-list-item>)}
-            </s-unordered-list>
-          )}
-        </s-stack>
-      </s-section>
+      <UsageCard
+        credits={state.credits}
+        disabled={busy}
+        pendingKind={pendingKind}
+        onRun={onRun}
+      />
     </s-page>
   );
 }
+
+export function ErrorBoundary() {
+  return boundary.error(useRouteError());
+}
+
+export const headers = (headersArgs) => boundary.headers(headersArgs);
