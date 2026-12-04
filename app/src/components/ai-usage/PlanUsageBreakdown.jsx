@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
 import { useFetcher } from "react-router";
+import {
+  Badge, BlockStack, Banner, DataTable, InlineGrid, InlineStack, Select, Spinner, Text,
+} from "@shopify/polaris";
+import { ChartPie, Inbox, Info } from "lucide-react";
+import AnimatedCard from "../common/AnimatedCard";
+import SectionTitle from "../common/SectionTitle";
 
 const nf = new Intl.NumberFormat("en-US");
 
@@ -11,6 +17,22 @@ const PLAN_LABELS = {
   unassigned: "Before plan tracking",
 };
 const planLabel = (key) => PLAN_LABELS[key] || key;
+
+const PLAN_OPTIONS = [
+  { label: "All plans", value: "all" },
+  { label: "Free", value: "free" },
+  { label: "Starter", value: "starter" },
+  { label: "Growth", value: "growth" },
+  { label: "Pro", value: "pro" },
+  { label: "Before plan tracking", value: "unassigned" },
+];
+
+const PERIODS = [
+  { label: "Today", value: "1" },
+  { label: "Last 7 days", value: "7" },
+  { label: "Last 30 days", value: "30" },
+  { label: "Last 90 days", value: "90" },
+];
 
 function timeAgo(iso) {
   if (!iso) return "Never";
@@ -59,108 +81,93 @@ export default function PlanUsageBreakdown({ currentPlanKey }) {
   const rows = data?.rows || [];
   const totals = data?.totals || {};
 
+  const planRows = byPlan.map((p) => [
+    <InlineStack gap="200" blockAlign="center" wrap={false}>
+      <Text as="span" fontWeight="semibold">{planLabel(p.plan_key)}</Text>
+      {p.plan_key === currentPlanKey && <Badge tone="info">Current</Badge>}
+    </InlineStack>,
+    nf.format(p.requests),
+    nf.format(p.answers),
+    nf.format(p.total_tokens),
+    nf.format(p.avg_tokens_per_answer),
+    nf.format(p.credits_used),
+    timeAgo(p.last_used),
+  ]);
+
+  const detailRows = rows.map((r) => [
+    planLabel(r.plan_key),
+    r.provider,
+    <Badge>{r.model}</Badge>,
+    r.credential_source === "merchant" ? "Your key" : "App key",
+    nf.format(r.requests),
+    nf.format(r.prompt_tokens),
+    nf.format(r.completion_tokens),
+    nf.format(r.total_tokens),
+    nf.format(r.credits_used),
+  ]);
+
   return (
-    <s-section heading="AI usage by plan">
-      <s-stack gap="base">
-        <s-grid gridTemplateColumns="repeat(auto-fit, minmax(220px, 1fr))" gap="base">
-          <s-select label="Plan" value={plan} onChange={(e) => setPlan(e.currentTarget.value)}>
-            <s-option value="all">All plans</s-option>
-            <s-option value="free">Free</s-option>
-            <s-option value="starter">Starter</s-option>
-            <s-option value="growth">Growth</s-option>
-            <s-option value="pro">Pro</s-option>
-            <s-option value="unassigned">Before plan tracking</s-option>
-          </s-select>
-          <s-select label="Period" value={days} onChange={(e) => setDays(e.currentTarget.value)}>
-            <s-option value="1">Today</s-option>
-            <s-option value="7">Last 7 days</s-option>
-            <s-option value="30">Last 30 days</s-option>
-            <s-option value="90">Last 90 days</s-option>
-          </s-select>
-        </s-grid>
+    <BlockStack gap="400">
+      <InlineStack align="space-between" blockAlign="center" wrap>
+        <SectionTitle icon={ChartPie} title="AI usage by plan" />
+        <InlineStack gap="200" blockAlign="center" wrap>
+          {loading && <Spinner size="small" accessibilityLabel="Loading usage" />}
+          <Select label="Plan" labelInline options={PLAN_OPTIONS} value={plan} onChange={setPlan} />
+          <Select label="Period" labelInline options={PERIODS} value={days} onChange={setDays} />
+        </InlineStack>
+      </InlineStack>
 
-        {loading && <s-text color="subdued">Loading usage...</s-text>}
-        {data?.error && <s-banner tone="warning">{data.error}</s-banner>}
+      {data?.error && <Banner tone="warning">{data.error}</Banner>}
 
-        {data && !data.error && (
-          <>
-            {byPlan.length === 0 ? (
-              <s-text color="subdued">No AI requests recorded for this selection yet.</s-text>
-            ) : (
-              <>
-                <s-table>
-                  <s-table-header-row>
-                    <s-table-header>Plan</s-table-header>
-                    <s-table-header>Requests</s-table-header>
-                    <s-table-header>Answers</s-table-header>
-                    <s-table-header>Total tokens</s-table-header>
-                    <s-table-header>Avg tokens per answer</s-table-header>
-                    <s-table-header>Credits used</s-table-header>
-                    <s-table-header>Last used</s-table-header>
-                  </s-table-header-row>
-                  <s-table-body>
-                    {byPlan.map((p) => (
-                      <s-table-row key={p.plan_key}>
-                        <s-table-cell>
-                          {planLabel(p.plan_key)} {p.plan_key === currentPlanKey && <s-badge>Current</s-badge>}
-                        </s-table-cell>
-                        <s-table-cell>{nf.format(p.requests)}</s-table-cell>
-                        <s-table-cell>{nf.format(p.answers)}</s-table-cell>
-                        <s-table-cell>{nf.format(p.total_tokens)}</s-table-cell>
-                        <s-table-cell>{nf.format(p.avg_tokens_per_answer)}</s-table-cell>
-                        <s-table-cell>{nf.format(p.credits_used)}</s-table-cell>
-                        <s-table-cell>{timeAgo(p.last_used)}</s-table-cell>
-                      </s-table-row>
-                    ))}
-                    <s-table-row>
-                      <s-table-cell><s-text type="strong">Total</s-text></s-table-cell>
-                      <s-table-cell>{nf.format(totals.requests || 0)}</s-table-cell>
-                      <s-table-cell>{nf.format(totals.answers || 0)}</s-table-cell>
-                      <s-table-cell>{nf.format(totals.total_tokens || 0)}</s-table-cell>
-                      <s-table-cell>-</s-table-cell>
-                      <s-table-cell>{nf.format(totals.credits_used || 0)}</s-table-cell>
-                      <s-table-cell>-</s-table-cell>
-                    </s-table-row>
-                  </s-table-body>
-                </s-table>
+      {data && !data.error && (
+        <>
+          {byPlan.length === 0 ? (
+            <AnimatedCard padding="400" hover={false}>
+              <InlineStack gap="200" blockAlign="center" wrap={false}>
+                <Inbox size={18} aria-hidden="true" />
+                <Text as="p" tone="subdued">No AI requests recorded for this selection yet.</Text>
+              </InlineStack>
+            </AnimatedCard>
+          ) : (
+            <>
+              <AnimatedCard padding="0" hover={false}>
+                <DataTable
+                  columnContentTypes={["text", "numeric", "numeric", "numeric", "numeric", "numeric", "text"]}
+                  headings={["Plan", "Requests", "Answers", "Total tokens", "Avg tokens per answer", "Credits used", "Last used"]}
+                  rows={planRows}
+                  totals={[
+                    "",
+                    nf.format(totals.requests || 0),
+                    nf.format(totals.answers || 0),
+                    nf.format(totals.total_tokens || 0),
+                    "",
+                    nf.format(totals.credits_used || 0),
+                    "",
+                  ]}
+                  totalsName={{ singular: "Total", plural: "Total" }}
+                  showTotalsInFooter
+                />
+              </AnimatedCard>
 
-                <s-table>
-                  <s-table-header-row>
-                    <s-table-header>Plan</s-table-header>
-                    <s-table-header>Provider</s-table-header>
-                    <s-table-header>Model</s-table-header>
-                    <s-table-header>Key</s-table-header>
-                    <s-table-header>Requests</s-table-header>
-                    <s-table-header>Prompt tokens</s-table-header>
-                    <s-table-header>Completion tokens</s-table-header>
-                    <s-table-header>Total tokens</s-table-header>
-                    <s-table-header>Credits</s-table-header>
-                  </s-table-header-row>
-                  <s-table-body>
-                    {rows.map((r) => (
-                      <s-table-row key={`${r.plan_key}-${r.provider}-${r.model}-${r.credential_source}`}>
-                        <s-table-cell>{planLabel(r.plan_key)}</s-table-cell>
-                        <s-table-cell>{r.provider}</s-table-cell>
-                        <s-table-cell><s-badge>{r.model}</s-badge></s-table-cell>
-                        <s-table-cell>{r.credential_source === "merchant" ? "Your key" : "App key"}</s-table-cell>
-                        <s-table-cell>{nf.format(r.requests)}</s-table-cell>
-                        <s-table-cell>{nf.format(r.prompt_tokens)}</s-table-cell>
-                        <s-table-cell>{nf.format(r.completion_tokens)}</s-table-cell>
-                        <s-table-cell>{nf.format(r.total_tokens)}</s-table-cell>
-                        <s-table-cell>{nf.format(r.credits_used)}</s-table-cell>
-                      </s-table-row>
-                    ))}
-                  </s-table-body>
-                </s-table>
-              </>
-            )}
-            <s-text color="subdued">
+              <AnimatedCard padding="0" hover={false}>
+                <DataTable
+                  columnContentTypes={["text", "text", "text", "text", "numeric", "numeric", "numeric", "numeric", "numeric"]}
+                  headings={["Plan", "Provider", "Model", "Key", "Requests", "Prompt tokens", "Completion tokens", "Total tokens", "Credits"]}
+                  rows={detailRows}
+                />
+              </AnimatedCard>
+            </>
+          )}
+
+          <InlineStack gap="200" blockAlign="start" wrap={false}>
+            <Info size={16} aria-hidden="true" />
+            <Text as="p" tone="subdued" variant="bodySm">
               Each AI request is saved with the plan that was active when it was made. Requests from before plan
               tracking started appear as "Before plan tracking". Requests that use your own Gemini key use no credits.
-            </s-text>
-          </>
-        )}
-      </s-stack>
-    </s-section>
+            </Text>
+          </InlineStack>
+        </>
+      )}
+    </BlockStack>
   );
 }

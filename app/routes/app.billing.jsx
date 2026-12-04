@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useLoaderData, useFetcher, useRevalidator, useRouteError } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
+import { Banner, BlockStack, InlineGrid, Page } from "@shopify/polaris";
+import { Layers } from "lucide-react";
 import { authenticate } from "../shopify.server";
 import {
   PLANS,
@@ -12,7 +14,9 @@ import {
   renewCredits,
 } from "../src/services/billing.server";
 import PlanCard from "../src/components/billing/PlanCard";
+import PlanHero from "../src/components/billing/PlanHero";
 import UsageCard from "../src/components/billing/UsageCard";
+import SectionTitle from "../src/components/common/SectionTitle";
 import AiUsageTable from "../src/components/ai-usage/AiUsageTable";
 import PlanUsageBreakdown from "../src/components/ai-usage/PlanUsageBreakdown";
 
@@ -69,33 +73,38 @@ export default function Billing() {
     return () => clearTimeout(t);
   }, [waiting, state, revalidator]);
 
-  return (
-    <s-page heading="Billing & plans">
-      {test && (
-        <s-banner tone="warning" heading="Demo mode">
-          Shopify test billing. No real payment is made.
-        </s-banner>
-      )}
-      {upgraded && !waiting && (
-        <s-banner tone="success" heading="Payment approved">
-          You are now on the {state.plan.name} plan.
-        </s-banner>
-      )}
-      {waiting && tries.current < 5 && (
-        <s-banner tone="info" heading="Confirming your payment">
-          Checking with Shopify...
-        </s-banner>
-      )}
-      {waiting && tries.current >= 5 && (
-        <s-banner tone="critical" heading="Payment not confirmed">
-          Shopify did not report an active subscription. Choose the plan again and press Approve.
-        </s-banner>
-      )}
-      {fetcher.data?.error && <s-banner tone="critical">{fetcher.data.error}</s-banner>}
+  const activePlan = { ...state.plan, ...(plans.find((p) => p.key === state.plan.key) || {}) };
 
-      <s-section heading="Plans">
-        <s-grid gridTemplateColumns="repeat(auto-fit, minmax(210px, 1fr))" gap="base">
-          {plans.map((plan) => (
+  return (
+    <Page title="Billing & plans">
+      <BlockStack gap="400">
+        {test && (
+          <Banner tone="warning" title="Demo mode">
+            Shopify test billing. No real payment is made.
+          </Banner>
+        )}
+        {upgraded && !waiting && (
+          <Banner tone="success" title="Payment approved">
+            You are now on the {state.plan.name} plan.
+          </Banner>
+        )}
+        {waiting && tries.current < 5 && (
+          <Banner tone="info" title="Confirming your payment">
+            Checking with Shopify...
+          </Banner>
+        )}
+        {waiting && tries.current >= 5 && (
+          <Banner tone="critical" title="Payment not confirmed">
+            Shopify did not report an active subscription. Choose the plan again and press Approve.
+          </Banner>
+        )}
+        {fetcher.data?.error && <Banner tone="critical">{fetcher.data.error}</Banner>}
+
+        <PlanHero plan={activePlan} credits={state.credits} />
+
+        <SectionTitle icon={Layers} title="Choose your plan" />
+        <InlineGrid columns={{ xs: 1, sm: 2, lg: 4 }} gap="400">
+          {plans.map((plan, i) => (
             <PlanCard
               key={plan.key}
               plan={plan}
@@ -103,22 +112,23 @@ export default function Billing() {
               popular={plan.key === "growth"}
               loading={pendingPlan === plan.key}
               disabled={busy}
+              delay={i * 70}
               onChoose={() => onChoose(plan)}
             />
           ))}
-        </s-grid>
-      </s-section>
+        </InlineGrid>
 
-      <UsageCard
-        credits={state.credits}
-        disabled={busy}
-        pendingKind={pendingKind}
-        onRun={onRun}
-      />
+        <UsageCard
+          credits={state.credits}
+          disabled={busy}
+          pendingKind={pendingKind}
+          onRun={onRun}
+        />
 
-      <AiUsageTable plans={plans} currentPlanKey={state.plan.key} />
-      <PlanUsageBreakdown currentPlanKey={state.plan.key} />
-    </s-page>
+        <AiUsageTable plans={plans} currentPlanKey={state.plan.key} />
+        <PlanUsageBreakdown currentPlanKey={state.plan.key} />
+      </BlockStack>
+    </Page>
   );
 }
 

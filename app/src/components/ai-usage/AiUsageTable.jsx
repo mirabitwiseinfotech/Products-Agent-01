@@ -1,8 +1,24 @@
 import { useEffect, useState } from "react";
 import { useFetcher } from "react-router";
+import {
+  Badge, BlockStack, Banner, DataTable, InlineGrid, InlineStack, Select, Spinner, Text,
+} from "@shopify/polaris";
+import {
+  Activity, CalendarClock, CircleCheck, Hash, Inbox, Info, MessageCircle, TriangleAlert, Zap,
+} from "lucide-react";
 import { CREDITS } from "../../services/billingplans";
+import AnimatedCard from "../common/AnimatedCard";
+import SectionTitle from "../common/SectionTitle";
+import StatTile from "../common/StatTile";
 
 const nf = new Intl.NumberFormat("en-US");
+
+const PERIODS = [
+  { label: "Today", value: "1" },
+  { label: "Last 7 days", value: "7" },
+  { label: "Last 30 days", value: "30" },
+  { label: "Last 90 days", value: "90" },
+];
 
 function timeAgo(iso) {
   if (!iso) return "Never";
@@ -11,15 +27,6 @@ function timeAgo(iso) {
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
-}
-
-function Stat({ label, value }) {
-  return (
-    <s-box padding="base" border="base" borderRadius="base">
-      <s-text color="subdued">{label}</s-text>
-      <s-heading>{value}</s-heading>
-    </s-box>
-  );
 }
 
 export default function AiUsageTable({ plans = [], currentPlanKey }) {
@@ -58,99 +65,98 @@ export default function AiUsageTable({ plans = [], currentPlanKey }) {
   const projectedCredits = projectedAnswers * CREDITS.answer;
   const comparePlans = plans.filter((p) => p.key !== "pro");
 
+  const fitRows = comparePlans.map((p) => {
+    const included = p.credits ?? p.includedCredits ?? 0;
+    const fits = projectedCredits <= included;
+    return [
+      <InlineStack gap="200" blockAlign="center" wrap={false}>
+        <Text as="span" fontWeight="semibold">{p.name}</Text>
+        {p.key === currentPlanKey && <Badge tone="info">Current</Badge>}
+      </InlineStack>,
+      p.price ? `$${p.price} / month` : "$0 / month",
+      nf.format(included),
+      nf.format(Math.floor(included / CREDITS.answer)),
+      `${nf.format(projectedCredits)} credits (${nf.format(projectedAnswers)} answers)`,
+      <InlineStack gap="100" blockAlign="center" wrap={false}>
+        {fits ? <CircleCheck size={14} aria-hidden="true" /> : <TriangleAlert size={14} aria-hidden="true" />}
+        <Badge tone={fits ? "success" : "critical"}>{fits ? "Fits" : "Over limit"}</Badge>
+      </InlineStack>,
+    ];
+  });
+
+  const usageRows = (data?.rows || []).map((r) => [
+    r.provider,
+    <Badge>{r.model}</Badge>,
+    r.key_source === "merchant" ? "Your key" : "App key",
+    nf.format(r.requests),
+    nf.format(r.prompt_tokens),
+    nf.format(r.completion_tokens),
+    nf.format(r.total_tokens),
+    timeAgo(r.last_used),
+  ]);
+
   return (
-    <s-section heading="AI usage and plan fit">
-      <s-stack gap="base">
-        <s-select label="Period" value={days} onChange={(e) => setDays(e.currentTarget.value)}>
-          <s-option value="1">Today</s-option>
-          <s-option value="7">Last 7 days</s-option>
-          <s-option value="30">Last 30 days</s-option>
-          <s-option value="90">Last 90 days</s-option>
-        </s-select>
+    <BlockStack gap="400">
+      <InlineStack align="space-between" blockAlign="center" wrap>
+        <SectionTitle icon={Activity} title="AI usage and plan fit" />
+        <InlineStack gap="200" blockAlign="center">
+          {loading && <Spinner size="small" accessibilityLabel="Loading usage" />}
+          <Select
+            label="Period"
+            labelInline
+            options={PERIODS}
+            value={days}
+            onChange={setDays}
+          />
+        </InlineStack>
+      </InlineStack>
 
-        {loading && <s-text color="subdued">Loading usage...</s-text>}
-        {data?.error && <s-banner tone="warning">{data.error}</s-banner>}
+      {data?.error && <Banner tone="warning">{data.error}</Banner>}
 
-        {data && !data.error && (
-          <>
-            <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
-              <Stat label="Answers" value={nf.format(answers)} />
-              <Stat label="Total tokens" value={nf.format(data.total_tokens || 0)} />
-              <Stat label="Avg tokens per answer" value={nf.format(data.avg_tokens_per_answer || 0)} />
-              <Stat label="Projected credits / 30 days" value={nf.format(projectedCredits)} />
-            </s-grid>
+      {data && !data.error && (
+        <>
+          <InlineGrid columns={{ xs: 1, sm: 2, lg: 4 }} gap="400">
+            <StatTile icon={MessageCircle} tone="info" label="AI answers" value={nf.format(answers)} delay={0} />
+            <StatTile icon={Zap} tone="success" label="Total tokens" value={nf.format(data.total_tokens || 0)} delay={60} />
+            <StatTile icon={Hash} tone="magic" label="Avg tokens per answer" value={nf.format(data.avg_tokens_per_answer || 0)} delay={120} />
+            <StatTile icon={CalendarClock} tone="warning" label="Projected credits / 30 days" value={nf.format(projectedCredits)} delay={180} />
+          </InlineGrid>
 
-            <s-table>
-              <s-table-header-row>
-                <s-table-header>Plan</s-table-header>
-                <s-table-header>Price</s-table-header>
-                <s-table-header>Included credits</s-table-header>
-                <s-table-header>About answers</s-table-header>
-                <s-table-header>Your projected use</s-table-header>
-                <s-table-header>Fit</s-table-header>
-              </s-table-header-row>
-              <s-table-body>
-                {comparePlans.map((p) => {
-                  const included = p.credits ?? p.includedCredits ?? 0;
-                  const fits = projectedCredits <= included;
-                  return (
-                    <s-table-row key={p.key}>
-                      <s-table-cell>
-                        {p.name} {p.key === currentPlanKey && <s-badge>Current</s-badge>}
-                      </s-table-cell>
-                      <s-table-cell>{p.price ? `$${p.price} / month` : "$0 / month"}</s-table-cell>
-                      <s-table-cell>{nf.format(included)}</s-table-cell>
-                      <s-table-cell>{nf.format(Math.floor(included / CREDITS.answer))}</s-table-cell>
-                      <s-table-cell>
-                        {nf.format(projectedCredits)} credits ({nf.format(projectedAnswers)} answers)
-                      </s-table-cell>
-                      <s-table-cell>
-                        <s-badge tone={fits ? "success" : "critical"}>{fits ? "Fits" : "Over limit"}</s-badge>
-                      </s-table-cell>
-                    </s-table-row>
-                  );
-                })}
-              </s-table-body>
-            </s-table>
+          <AnimatedCard padding="0" hover={false}>
+            <DataTable
+              columnContentTypes={["text", "text", "numeric", "numeric", "text", "text"]}
+              headings={["Plan", "Price", "Included credits", "About answers", "Your projected use", "Fit"]}
+              rows={fitRows}
+            />
+          </AnimatedCard>
 
-            {data.rows.length === 0 ? (
-              <s-text color="subdued">No AI requests recorded in this period yet.</s-text>
-            ) : (
-              <s-table>
-                <s-table-header-row>
-                  <s-table-header>Provider</s-table-header>
-                  <s-table-header>Model</s-table-header>
-                  <s-table-header>Key</s-table-header>
-                  <s-table-header>Requests</s-table-header>
-                  <s-table-header>Prompt tokens</s-table-header>
-                  <s-table-header>Completion tokens</s-table-header>
-                  <s-table-header>Total tokens</s-table-header>
-                  <s-table-header>Last used</s-table-header>
-                </s-table-header-row>
-                <s-table-body>
-                  {data.rows.map((r) => (
-                    <s-table-row key={`${r.provider}-${r.model}-${r.key_source}`}>
-                      <s-table-cell>{r.provider}</s-table-cell>
-                      <s-table-cell><s-badge>{r.model}</s-badge></s-table-cell>
-                      <s-table-cell>{r.key_source === "merchant" ? "Your key" : "App key"}</s-table-cell>
-                      <s-table-cell>{nf.format(r.requests)}</s-table-cell>
-                      <s-table-cell>{nf.format(r.prompt_tokens)}</s-table-cell>
-                      <s-table-cell>{nf.format(r.completion_tokens)}</s-table-cell>
-                      <s-table-cell>{nf.format(r.total_tokens)}</s-table-cell>
-                      <s-table-cell>{timeAgo(r.last_used)}</s-table-cell>
-                    </s-table-row>
-                  ))}
-                </s-table-body>
-              </s-table>
-            )}
+          {usageRows.length === 0 ? (
+            <AnimatedCard padding="400" hover={false}>
+              <InlineStack gap="200" blockAlign="center" wrap={false}>
+                <Inbox size={18} aria-hidden="true" />
+                <Text as="p" tone="subdued">No AI requests recorded in this period yet.</Text>
+              </InlineStack>
+            </AnimatedCard>
+          ) : (
+            <AnimatedCard padding="0" hover={false}>
+              <DataTable
+                columnContentTypes={["text", "text", "text", "numeric", "numeric", "numeric", "numeric", "text"]}
+                headings={["Provider", "Model", "Key", "Requests", "Prompt tokens", "Completion tokens", "Total tokens", "Last used"]}
+                rows={usageRows}
+              />
+            </AnimatedCard>
+          )}
 
-            <s-text color="subdued">
-              Projected credits assume each answer uses {CREDITS.answer} credits. Answers are counted from when tracking
-              started. Tokens come from the AI provider, or are estimated when the provider does not report them.
-            </s-text>
-          </>
-        )}
-      </s-stack>
-    </s-section>
+          <InlineStack gap="200" blockAlign="start" wrap={false}>
+            <Info size={16} aria-hidden="true" />
+            <Text as="p" tone="subdued" variant="bodySm">
+              Projected credits assume each answer uses {CREDITS.answer} credits. Answers are counted from when
+              tracking started. Tokens come from the AI provider, or are estimated when the provider does not
+              report them.
+            </Text>
+          </InlineStack>
+        </>
+      )}
+    </BlockStack>
   );
 }
