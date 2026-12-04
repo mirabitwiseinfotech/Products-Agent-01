@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { useFetcher } from "react-router";
 import {
-  Badge, BlockStack, Banner, DataTable, InlineGrid, InlineStack, Select, Spinner, Text,
+  Badge, BlockStack, Banner, InlineGrid, InlineStack, Select, Spinner, Text,
 } from "@shopify/polaris";
 import {
-  Activity, CalendarClock, CircleCheck, Hash, Inbox, Info, MessageCircle, TriangleAlert, Zap,
+  Activity, CalendarClock, CircleCheck, Cpu, Hash, Inbox, Info, Layers, MessageCircle, TriangleAlert, Zap,
 } from "lucide-react";
 import { CREDITS } from "../../services/billingplans";
-import AnimatedCard from "../common/AnimatedCard";
+import DataCardTable from "../common/DataCardTable";
 import SectionTitle from "../common/SectionTitle";
 import StatTile from "../common/StatTile";
 
@@ -27,6 +27,15 @@ function timeAgo(iso) {
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
+}
+
+function Empty({ children }) {
+  return (
+    <InlineStack gap="200" blockAlign="center" wrap={false}>
+      <Inbox size={18} aria-hidden="true" />
+      <Text as="p" tone="subdued">{children}</Text>
+    </InlineStack>
+  );
 }
 
 export default function AiUsageTable({ plans = [], currentPlanKey }) {
@@ -101,13 +110,7 @@ export default function AiUsageTable({ plans = [], currentPlanKey }) {
         <SectionTitle icon={Activity} title="AI usage and plan fit" />
         <InlineStack gap="200" blockAlign="center">
           {loading && <Spinner size="small" accessibilityLabel="Loading usage" />}
-          <Select
-            label="Period"
-            labelInline
-            options={PERIODS}
-            value={days}
-            onChange={setDays}
-          />
+          <Select label="Period" labelInline options={PERIODS} value={days} onChange={setDays} />
         </InlineStack>
       </InlineStack>
 
@@ -122,30 +125,40 @@ export default function AiUsageTable({ plans = [], currentPlanKey }) {
             <StatTile icon={CalendarClock} tone="warning" label="Projected credits / 30 days" value={nf.format(projectedCredits)} delay={180} />
           </InlineGrid>
 
-          <AnimatedCard padding="0" hover={false}>
-            <DataTable
-              columnContentTypes={["text", "text", "numeric", "numeric", "text", "text"]}
-              headings={["Plan", "Price", "Included credits", "About answers", "Your projected use", "Fit"]}
-              rows={fitRows}
-            />
-          </AnimatedCard>
+          <DataCardTable
+            icon={Layers}
+            title="Plan comparison"
+            resourceName={{ singular: "plan", plural: "plans" }}
+            columns={[
+              { title: "Plan" },
+              { title: "Price" },
+              { title: "Included credits", numeric: true },
+              { title: "About answers", numeric: true },
+              { title: "Your projected use" },
+              { title: "Fit" },
+            ]}
+            rows={fitRows}
+            emptyContent={<Empty>No other plans to compare.</Empty>}
+          />
 
-          {usageRows.length === 0 ? (
-            <AnimatedCard padding="400" hover={false}>
-              <InlineStack gap="200" blockAlign="center" wrap={false}>
-                <Inbox size={18} aria-hidden="true" />
-                <Text as="p" tone="subdued">No AI requests recorded in this period yet.</Text>
-              </InlineStack>
-            </AnimatedCard>
-          ) : (
-            <AnimatedCard padding="0" hover={false}>
-              <DataTable
-                columnContentTypes={["text", "text", "text", "numeric", "numeric", "numeric", "numeric", "text"]}
-                headings={["Provider", "Model", "Key", "Requests", "Prompt tokens", "Completion tokens", "Total tokens", "Last used"]}
-                rows={usageRows}
-              />
-            </AnimatedCard>
-          )}
+          <DataCardTable
+            icon={Cpu}
+            title="Requests by model"
+            resourceName={{ singular: "model", plural: "models" }}
+            columns={[
+              { title: "Provider" },
+              { title: "Model" },
+              { title: "Key" },
+              { title: "Requests", numeric: true },
+              { title: "Prompt tokens", numeric: true },
+              { title: "Completion tokens", numeric: true },
+              { title: "Total tokens", numeric: true },
+              { title: "Last used" },
+            ]}
+            rows={usageRows}
+            emptyContent={<Empty>No AI requests recorded in this period yet.</Empty>}
+            delay={80}
+          />
 
           <InlineStack gap="200" blockAlign="start" wrap={false}>
             <Info size={16} aria-hidden="true" />

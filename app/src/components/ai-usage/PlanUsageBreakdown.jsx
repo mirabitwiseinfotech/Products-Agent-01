@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { useFetcher } from "react-router";
 import {
-  Badge, BlockStack, Banner, DataTable, InlineGrid, InlineStack, Select, Spinner, Text,
+  Badge, BlockStack, Banner, InlineStack, Select, Spinner, Text,
 } from "@shopify/polaris";
-import { ChartPie, Inbox, Info } from "lucide-react";
-import AnimatedCard from "../common/AnimatedCard";
+import { ChartPie, Coins, Cpu, Inbox, Info } from "lucide-react";
+import DataCardTable from "../common/DataCardTable";
 import SectionTitle from "../common/SectionTitle";
 
 const nf = new Intl.NumberFormat("en-US");
@@ -94,6 +94,16 @@ export default function PlanUsageBreakdown({ currentPlanKey }) {
     timeAgo(p.last_used),
   ]);
 
+  const totalsRow = [
+    "Total",
+    nf.format(totals.requests || 0),
+    nf.format(totals.answers || 0),
+    nf.format(totals.total_tokens || 0),
+    "-",
+    nf.format(totals.credits_used || 0),
+    "-",
+  ];
+
   const detailRows = rows.map((r) => [
     planLabel(r.plan_key),
     r.provider,
@@ -121,42 +131,49 @@ export default function PlanUsageBreakdown({ currentPlanKey }) {
 
       {data && !data.error && (
         <>
-          {byPlan.length === 0 ? (
-            <AnimatedCard padding="400" hover={false}>
+          <DataCardTable
+            icon={Coins}
+            title="Usage by plan"
+            resourceName={{ singular: "plan", plural: "plans" }}
+            columns={[
+              { title: "Plan" },
+              { title: "Requests", numeric: true },
+              { title: "Answers", numeric: true },
+              { title: "Total tokens", numeric: true },
+              { title: "Avg tokens per answer", numeric: true },
+              { title: "Credits used", numeric: true },
+              { title: "Last used" },
+            ]}
+            rows={planRows}
+            totals={totalsRow}
+            emptyContent={
               <InlineStack gap="200" blockAlign="center" wrap={false}>
                 <Inbox size={18} aria-hidden="true" />
                 <Text as="p" tone="subdued">No AI requests recorded for this selection yet.</Text>
               </InlineStack>
-            </AnimatedCard>
-          ) : (
-            <>
-              <AnimatedCard padding="0" hover={false}>
-                <DataTable
-                  columnContentTypes={["text", "numeric", "numeric", "numeric", "numeric", "numeric", "text"]}
-                  headings={["Plan", "Requests", "Answers", "Total tokens", "Avg tokens per answer", "Credits used", "Last used"]}
-                  rows={planRows}
-                  totals={[
-                    "",
-                    nf.format(totals.requests || 0),
-                    nf.format(totals.answers || 0),
-                    nf.format(totals.total_tokens || 0),
-                    "",
-                    nf.format(totals.credits_used || 0),
-                    "",
-                  ]}
-                  totalsName={{ singular: "Total", plural: "Total" }}
-                  showTotalsInFooter
-                />
-              </AnimatedCard>
+            }
+          />
 
-              <AnimatedCard padding="0" hover={false}>
-                <DataTable
-                  columnContentTypes={["text", "text", "text", "text", "numeric", "numeric", "numeric", "numeric", "numeric"]}
-                  headings={["Plan", "Provider", "Model", "Key", "Requests", "Prompt tokens", "Completion tokens", "Total tokens", "Credits"]}
-                  rows={detailRows}
-                />
-              </AnimatedCard>
-            </>
+          {byPlan.length > 0 && (
+            <DataCardTable
+              icon={Cpu}
+              title="Usage by plan and model"
+              resourceName={{ singular: "row", plural: "rows" }}
+              columns={[
+                { title: "Plan" },
+                { title: "Provider" },
+                { title: "Model" },
+                { title: "Key" },
+                { title: "Requests", numeric: true },
+                { title: "Prompt tokens", numeric: true },
+                { title: "Completion tokens", numeric: true },
+                { title: "Total tokens", numeric: true },
+                { title: "Credits", numeric: true },
+              ]}
+              rows={detailRows}
+              emptyContent={null}
+              delay={80}
+            />
           )}
 
           <InlineStack gap="200" blockAlign="start" wrap={false}>
