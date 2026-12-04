@@ -102,3 +102,17 @@ def check_mongodb():
 def close_mongodb():
     """Close the MongoDB connection."""
     mongo_client.close()
+
+
+# --- usage-indexes (added) ---
+_init_db_indexes_without_usage = init_db_indexes
+
+
+def init_db_indexes():
+    ok = _init_db_indexes_without_usage()
+    if ok:
+        try:
+            ai_usage_collection.create_index([("shop_domain", 1), ("created_at", -1)])
+        except Exception:
+            pass
+    return ok

@@ -83,3 +83,42 @@ def ai_usage_table_by_plan(
         credits_fn=credits_fn,
         tz_offset_minutes=tz_offset_minutes,
     )
+
+
+# --- request-tables (added) ---
+def _request_shop(request: Request) -> str:
+    raw = request.headers.get("x-shop-domain")
+    if not raw:
+        raise HTTPException(status_code=400, detail="Missing X-Shop-Domain header.")
+    try:
+        return normalize_shop_domain(raw)
+    except Exception:
+        return raw.strip().lower()
+
+
+@router.get("/requests")
+def ai_usage_requests(
+    request: Request,
+    days: int = Query(30, ge=1, le=365),
+    own_key: bool = Query(False),
+    tz_offset_minutes: int = Query(0, ge=-840, le=840),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+):
+    from app.key_usage.request_tables import requests_table
+
+    return requests_table(_request_shop(request), days, own_key, tz_offset_minutes, page, page_size)
+
+
+@router.get("/calls")
+def ai_usage_calls(
+    request: Request,
+    days: int = Query(30, ge=1, le=365),
+    own_key: bool = Query(False),
+    tz_offset_minutes: int = Query(0, ge=-840, le=840),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+):
+    from app.key_usage.request_tables import calls_table
+
+    return calls_table(_request_shop(request), days, own_key, tz_offset_minutes, page, page_size)
