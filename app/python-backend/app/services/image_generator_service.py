@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from app.core.config import settings
+from app.key_usage.direct_calls import tracked_gemini_call
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ class ImageService:
                 }
 
                 model_name = settings.IMAGE_VISION_MODEL or "gemini-3.5-flash-lite"
-                response = client.models.generate_content(
+                response = tracked_gemini_call("image_vision", model_name, prompt, client.models.generate_content,
                     model=model_name,
                     contents=[prompt, image_part],
                 )
