@@ -95,3 +95,58 @@ async def generate_product_image(prompt: str) -> bytes:
         raise RuntimeError("Generated image is not a valid JPEG.")
 
     return image_bytes
+
+
+# --- image-tracking (added) ---
+import asyncio
+import time
+
+_generate_without_tracking = generate_product_image
+
+
+def _jpeg_size(data):
+    i = 2
+    while i + 9 < len(data) and data[i] == 0xFF:
+        if data[i + 1] in (0xC0, 0xC1, 0xC2):
+            return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+        i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    return None
+
+
+async def _record_image(started, image_bytes, error):
+    try:
+        from app.key_usage import context
+        from app.services.ai_usage_service import record_ai_usage
+
+        size_token = context.current_image_size.set(_jpeg_size(image_bytes) if image_bytes else None)
+        name_token = context.current_agent_name.set("image_generator")
+        try:
+            await asyncio.to_thread(
+                record_ai_usage,
+                provider="cloudflare",
+                model=settings.CLOUDFLARE_IMAGE_MODEL,
+                prompt_tokens=0,
+                completion_tokens=0,
+                shop_domain=context.current_shop_domain.get(),
+                feature=context.current_feature.get(),
+                request_id=context.current_request_id.get(),
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                success=error is None,
+                error_category=error,
+            )
+        finally:
+            context.current_image_size.reset(size_token)
+            context.current_agent_name.reset(name_token)
+    except Exception as exc:
+        logger.warning("Could not record image usage: %s", exc)
+
+
+async def generate_product_image(prompt: str) -> bytes:
+    started = time.perf_counter()
+    try:
+        image_bytes = await _generate_without_tracking(prompt)
+    except Exception as exc:
+        await _record_image(started, None, type(exc).__name__)
+        raise
+    await _record_image(started, image_bytes, None)
+    return image_bytes

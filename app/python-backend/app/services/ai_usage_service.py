@@ -554,3 +554,33 @@ def _link_fields(record):
     except Exception as exc:
         logger.warning(f"Could not link AI usage: {exc}")
         return {}
+
+
+# --- image-tracking (added) ---
+FLUX_USD_PER_TILE = 0.0000528  # per 512x512 tile, Cloudflare list price
+FLUX_USD_PER_STEP = 0.0001056
+FLUX_STEPS = 4
+
+_credit_fields_text_only = _credit_fields
+
+
+def _credit_fields(record):
+    if record["provider"] != "cloudflare":
+        return _credit_fields_text_only(record)
+    try:
+        from app.key_usage.context import current_image_size
+
+        width, height = current_image_size.get() or (1024, 1024)
+        ok = record["success"]
+        tiles = -(-width // 512) * -(-height // 512)
+        cost = tiles * FLUX_USD_PER_TILE + FLUX_STEPS * FLUX_USD_PER_STEP if ok else 0.0
+        return {
+            "usage_type": "image",
+            "image_count": 1 if ok else 0,
+            "estimated_cost_usd": round(cost, 8),
+            "billed_cost_usd": round(cost, 8),
+            "credits_charged": round(cost / CREDIT_USD, 4),
+        }
+    except Exception as exc:
+        logger.warning(f"Could not calculate image credits: {exc}")
+        return {}

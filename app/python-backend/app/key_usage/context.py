@@ -99,3 +99,7 @@ async def _call_with_parent_reset(self, scope, receive, send):
 
 
 ShopContextMiddleware.__call__ = _call_with_parent_reset
+
+
+# --- image-tracking (added) ---
+current_image_size: ContextVar[Optional[tuple]] = ContextVar("current_image_size", default=None)
