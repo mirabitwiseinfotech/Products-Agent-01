@@ -116,8 +116,42 @@ function toView({ sub, plan, record }) {
   };
 }
 
+// Display only: credits the Python backend recorded for platform-key AI usage this period.
+const usageCache = new Map();
+
+async function recordedPlatformCredits(admin, installationId, periodEnd) {
+  const hit = usageCache.get(installationId);
+  if (hit && Date.now() - hit.at < 15000) return hit.used;
+  try {
+    const shopRes = await admin.graphql("{ shop { myshopifyDomain } }");
+    const shop = (await shopRes.json()).data?.shop?.myshopifyDomain;
+    if (!shop) return null;
+    const base = (process.env.PYTHON_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const start = new Date(periodEnd).getTime() - 30 * 24 * 60 * 60 * 1000;
+    const days = Math.min(31, Math.max(1, Math.ceil((Date.now() - start) / 86400000)));
+    const res = await fetch(`${base}/api/v1/ai-usage/period-credits?days=${days}`, {
+      headers: { Accept: "application/json", "X-Shop-Domain": shop },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return null;
+    const used = Number((await res.json()).credits_used);
+    if (!Number.isFinite(used)) return null;
+    usageCache.set(installationId, { at: Date.now(), used });
+    return used;
+  } catch (e) {
+    console.error("[billing] recorded usage unavailable:", e.message);
+    return null;
+  }
+}
+
 export async function getBillingState(admin) {
-  return toView(await loadState(admin));
+  const state = await loadState(admin);
+  const view = toView(state);
+  const used = await recordedPlatformCredits(admin, state.installationId, state.record.periodEnd);
+  if (used !== null) {
+    view.credits.remaining = Math.max(0, Math.round((state.plan.credits - used) * 100) / 100);
+  }
+  return view;
 }
 
 export async function subscribeToPlan(admin, shop, planKey) {

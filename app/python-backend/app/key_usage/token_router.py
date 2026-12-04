@@ -126,3 +126,19 @@ def ai_usage_calls(
     from app.key_usage.request_tables import calls_table
 
     return calls_table(_request_shop(request), days, own_key, tz_offset_minutes, page, page_size)
+
+
+from fastapi import Request as _PeriodRequest
+
+
+@router.get("/period-credits")
+def ai_usage_period_credits(request: _PeriodRequest, days: int = 30):
+    """Credits recorded for platform-key requests over the last N days (display only)."""
+    from app.key_usage.request_tables import credits_by_group
+
+    shop = request.headers.get("x-shop-domain") or request.headers.get("X-Shop-Domain")
+    if not shop:
+        return {"credits_used": 0, "days": 0}
+    days = max(1, min(int(days), 31))
+    totals = credits_by_group(shop, days, None, False, 0)
+    return {"credits_used": round(sum(totals.values()), 2), "days": days}
