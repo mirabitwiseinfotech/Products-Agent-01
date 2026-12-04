@@ -36,6 +36,9 @@ def ai_usage_table(
         tz_offset_minutes=tz_offset_minutes,
     )
 
+    from app.key_usage.request_tables import credits_by_group
+
+    saved = credits_by_group(shop, days, feature, own_key, tz_offset_minutes)
     total_credits = 0
     for row in data["rows"]:
         if row["provider"] == "gemini":
@@ -43,14 +46,15 @@ def ai_usage_table(
         else:
             cost = row.get("estimated_cost_usd", 0.0)
         # Merchant-owned keys never use internal credits; provider cost is not sent to the browser.
-        credits = 0 if row["key_source"] == "merchant" else round(cost / CREDIT_USD)
+        source = "merchant" if row["key_source"] == "merchant" else "platform"
+        credits = round(saved.get((row["provider"], row["model"], source), 0.0), 2)
         row["credits_used"] = credits
         row.pop("estimated_cost_usd", None)
         total_credits += credits
 
     answers = data["answers"]
     data["shop"] = shop
-    data["credits_used"] = total_credits
+    data["credits_used"] = round(total_credits, 2)
     data["avg_credits_per_answer"] = round(total_credits / answers, 1) if answers else 0
     return data
 

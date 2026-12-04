@@ -17,20 +17,20 @@ const PERIODS = [
 ];
 const TONES = { success: "success", partial: "warning", failed: "critical" };
 
-const when = (iso) => (iso ? new Date(iso).toLocaleString() : "-");
+const when = (iso) => (iso ? new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "-");
 const status = (value) => <Badge tone={TONES[value]}>{value}</Badge>;
-const short = (text) => (text.length > 60 ? `${text.slice(0, 60)}...` : text);
+const short = (text) => (text.length > 35 ? `${text.slice(0, 35)}...` : text);
 
 const CALL_COLUMNS = [
-  { title: "Time" }, { title: "Agent" }, { title: "Provider" }, { title: "Model" }, { title: "Key" },
-  { title: "Input tokens", numeric: true }, { title: "Output tokens", numeric: true },
+  { title: "Time" }, { title: "Agent" }, { title: "Model" }, { title: "Tokens in / out", numeric: true },
   { title: "Images", numeric: true }, { title: "Credits", numeric: true }, { title: "Status" },
 ];
 
 const callRow = (c) => [
-  when(c.created_at), c.agent, c.provider, c.model, c.key_source === "merchant" ? "Your key" : "App key",
-  nf.format(c.input_tokens), nf.format(c.output_tokens), nf.format(c.images), nf.format(c.credits),
-  status(c.success ? "success" : "failed"),
+  when(c.created_at), c.agent.split(".").pop(),
+  `${String(c.model).split("/").pop()}${c.key_source === "merchant" ? " (your key)" : ""}`,
+  `${nf.format(c.input_tokens)} / ${nf.format(c.output_tokens)}`,
+  nf.format(c.images), nf.format(c.credits), status(c.success ? "success" : "failed"),
 ];
 
 function Pager({ page, total, onChange }) {
@@ -82,7 +82,7 @@ export default function RequestUsageTables() {
   const requestRows = (data?.requests?.rows || []).map((r) => [
     when(r.created_at),
     <Button variant="plain" textAlign="start" onClick={() => setOpen(r)}>{short(r.request)}</Button>,
-    r.agents.join(", ") || "-",
+    r.agents.map((a) => a.split(".").pop()).join(", ") || "-",
     nf.format(r.ai_calls),
     nf.format(r.total_tokens),
     nf.format(r.images),

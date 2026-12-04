@@ -14,6 +14,7 @@ import pandas as pd
 
 from app.schemas.shopify_connection import normalize_shop_domain
 from app.services.ai_usage_service import ai_usage_collection
+from app.key_usage.request_tables import _call
 
 UNASSIGNED = "unassigned"
 PLAN_ORDER = ["free", "starter", "growth", "pro", UNASSIGNED]
@@ -22,7 +23,7 @@ MAX_ROWS = 200_000
 _PROJECTION = {
     "_id": 0, "plan_key": 1, "provider": 1, "model": 1, "credential_source": 1,
     "success": 1, "request_id": 1, "prompt_tokens": 1, "completion_tokens": 1,
-    "total_tokens": 1, "estimated_cost_usd": 1, "created_at": 1,
+    "total_tokens": 1, "estimated_cost_usd": 1, "created_at": 1, "credits_charged": 1,
 }
 _NUMERIC = ["prompt_tokens", "completion_tokens", "total_tokens", "estimated_cost_usd"]
 
@@ -71,6 +72,7 @@ def build_plan_usage(shop_domain, days=30, feature="agent-chat", plan=None, cred
         return _empty(days, plan)
 
     df = pd.DataFrame(docs)
+    df["row_credits"] = [_call(d)["credits"] for d in docs]
     for col in _NUMERIC:
         if col not in df:
             df[col] = 0
@@ -103,17 +105,11 @@ def build_plan_usage(shop_domain, days=30, feature="agent-chat", plan=None, cred
             total_tokens=("total_tokens", "sum"),
             estimated_cost_usd=("estimated_cost_usd", "sum"),
             last_used=("created_at", "max"),
+            credits_used=("row_credits", "sum"),
         )
         .reset_index()
     )
-    if credits_fn is None:
-        grouped["credits_used"] = 0
-    else:
-        grouped["credits_used"] = [
-            0 if r.credential_source == "merchant"
-            else int(credits_fn(r.provider, r.model, int(r.prompt_tokens), int(r.completion_tokens), float(r.estimated_cost_usd)))
-            for r in grouped.itertuples(index=False)
-        ]
+    grouped["credits_used"] = grouped["credits_used"].round(2)
 
     has_id = df["request_id"].notna() & (df["request_id"].astype(str) != "")
     answer_rows = df[df["success"] & has_id]
@@ -130,6 +126,7 @@ def build_plan_usage(shop_domain, days=30, feature="agent-chat", plan=None, cred
         credits_used=("credits_used", "sum"),
         last_used=("last_used", "max"),
     )
+    by_plan["credits_used"] = by_plan["credits_used"].round(2)
     by_plan["answers"] = answers.reindex(by_plan.index).fillna(0).astype(int)
     by_plan["app_key_answers"] = app_answers.reindex(by_plan.index).fillna(0).astype(int)
     tok = id_tokens.reindex(by_plan.index).fillna(0)
@@ -144,7 +141,7 @@ def build_plan_usage(shop_domain, days=30, feature="agent-chat", plan=None, cred
         "requests": int(np.sum(by_plan["requests"])),
         "answers": int(np.sum(by_plan["answers"])),
         "total_tokens": int(np.sum(by_plan["total_tokens"])),
-        "credits_used": int(np.sum(by_plan["credits_used"])),
+        "credits_used": round(float(np.sum(by_plan["credits_used"])), 2),
     }
     return {
         "days": days,

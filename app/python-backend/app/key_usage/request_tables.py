@@ -116,3 +116,17 @@ def requests_table(shop, days=30, own_key=False, tz_offset_minutes=0, page=1, pa
         totals[field] = sum(r[field] for r in ordered)
     totals["credits"] = round(sum(r["credits"] for r in ordered), 4)
     return {"total": len(ordered), "page": page, "totals": totals, "rows": _page(ordered, page, page_size)}
+
+
+def credits_by_group(shop, days, feature, own_key, tz_offset_minutes):
+    """Saved credits per (provider, model, key source), for the older tables."""
+    query = {"shop_domain": shop, "created_at": {"$gte": _period_start(days, tz_offset_minutes)}}
+    if feature:
+        query["feature"] = feature
+    totals = {}
+    for r in ai_usage_collection.find(query):
+        c = _call(r)
+        if own_key or c["key_source"] != "merchant":
+            key = (r.get("provider"), r.get("model"), c["key_source"])
+            totals[key] = totals.get(key, 0.0) + c["credits"]
+    return totals

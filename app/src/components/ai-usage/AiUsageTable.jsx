@@ -71,7 +71,7 @@ export default function AiUsageTable({ plans = [], currentPlanKey }) {
   const answers = data?.answers || 0;
   const creditAnswers = data?.app_key_answers ?? answers;
   const projectedAnswers = Math.round((creditAnswers * 30) / periodDays);
-  const projectedCredits = projectedAnswers * CREDITS.answer;
+  const projectedCredits = Math.round(((data?.credits_used || 0) * 30) / periodDays);
   const comparePlans = plans.filter((p) => p.key !== "pro");
 
   const fitRows = comparePlans.map((p) => {
@@ -163,7 +163,7 @@ export default function AiUsageTable({ plans = [], currentPlanKey }) {
           <InlineStack gap="200" blockAlign="start" wrap={false}>
             <Info size={16} aria-hidden="true" />
             <Text as="p" tone="subdued" variant="bodySm">
-              Projected credits assume each answer uses {CREDITS.answer} credits. Answers are counted from when
+              Projected credits scale the credits recorded in this period to 30 days. Answers are counted from when
               tracking started. Tokens come from the AI provider, or are estimated when the provider does not
               report them.
             </Text>
