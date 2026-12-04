@@ -105,6 +105,8 @@ def record_ai_usage(
         "created_at": datetime.now(timezone.utc),
     }
 
+    record.update(_credit_fields(record))  # credits-at-write
+
     try:
         ai_usage_collection.insert_one(record)
     except Exception as exc:
@@ -513,3 +515,27 @@ def _current_plan_key():
         return get_current_plan_key()
     except Exception:
         return None
+
+
+# --- credits-at-write (added) ---
+CREDIT_USD = 0.001
+# (input, output) USD per 1M tokens, used only for credits saved on new records.
+NEW_RECORD_PRICES = {"gemini-3.5-flash-lite": (0.30, 2.50)}
+
+
+def _credit_fields(record):
+    """Credits for one call, fixed when it is recorded. Never raises."""
+    try:
+        cost = record["estimated_cost_usd"]
+        if record["provider"] == "gemini":
+            from app.key_usage.pricing import price_for
+            price_in, price_out = NEW_RECORD_PRICES.get(record["model"]) or price_for(record["model"])
+            cost = (record["prompt_tokens"] * price_in + record["completion_tokens"] * price_out) / 1_000_000.0
+        free = not record["success"] or record["credential_source"] == "merchant"
+        return {
+            "billed_cost_usd": round(cost, 8),
+            "credits_charged": 0.0 if free else round(cost / CREDIT_USD, 4),
+        }
+    except Exception as exc:
+        logger.warning(f"Could not calculate credits: {exc}")
+        return {}
