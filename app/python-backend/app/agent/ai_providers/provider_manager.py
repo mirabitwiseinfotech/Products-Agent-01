@@ -444,3 +444,39 @@ def get_provider_manager():
 def reset_provider_manager():
     global _default_manager
     _default_manager = None
+
+
+# --- merchant-key-isolation (added) ---
+from app.core.byo_gemini_key import current_gemini_key
+
+
+class _MerchantKeyManager(ProviderManager):
+    """One merchant-key call: Gemini only, with its own cooldowns."""
+
+    def _configured_combinations(self, provider):
+        if provider != "gemini":
+            return ()
+        by_model = {}
+        for item in super()._configured_combinations(provider):
+            by_model.setdefault(item["model"], item)
+        return tuple(by_model.values())
+
+
+def _isolate_merchant_calls(name):
+    shared = getattr(ProviderManager, name)
+
+    def method(self, *args, **kwargs):
+        if current_gemini_key.get() and not isinstance(self, _MerchantKeyManager):
+            self = _MerchantKeyManager(
+                self.config,
+                sleep=self.sleep,
+                generators=self.generators,
+                discover_models=False,
+            )
+        return shared(self, *args, **kwargs)
+
+    setattr(ProviderManager, name, method)
+
+
+_isolate_merchant_calls("generate_text")
+_isolate_merchant_calls("generate_gemini_research")
