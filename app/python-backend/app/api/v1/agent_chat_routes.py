@@ -237,6 +237,8 @@ async def confirm_agent_task(
     context: StoreContext = Depends(require_store_context("tasks:confirm", allow_legacy_fallback=True)),
 ):
     confirm_merchant_task_fn = get_chat_symbol("confirm_merchant_task", confirm_merchant_task, globals())
+    from app.key_usage.linking import bind_origin  # request-link
+    bind_origin(request.task_id, context.shop_domain)
     save_message_fn = get_chat_symbol("save_message", None, globals())
     try:
         response = await _call_async(
@@ -319,6 +321,8 @@ async def next_bulk_batch(
 
     job_id = str(job_doc["_id"])
     resolved_task_id = request.task_id or job_doc.get("task_id")
+    from app.key_usage.linking import bind_origin  # request-link
+    bind_origin(resolved_task_id, resolved_store)
     task_doc = get_task(resolved_task_id, application_id=context.application_id, shop_domain=resolved_store) if resolved_task_id else None
     task_result = (task_doc or {}).get("result") or {}
     conv_id = request.conversation_id or (task_doc or {}).get("conversation_id") or job_doc.get("conversation_id")

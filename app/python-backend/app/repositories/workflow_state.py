@@ -792,6 +792,7 @@ def save_message(
     if data is not None:
         document["data"] = data
 
+    document.update(_request_link())  # request-link
     message_collection.insert_one(document)
 
 
@@ -992,3 +993,30 @@ def delete_conversation(
         "conversation_id": clean_cid,
     }
 
+
+
+# --- request-link (added) ---
+def _request_link():
+    try:
+        from app.key_usage.context import current_parent_request_id, current_request_id
+        own = current_request_id.get()
+        if not own:
+            return {}
+        return {"request_id": own, "parent_request_id": current_parent_request_id.get() or own}
+    except Exception:
+        return {}
+
+
+_create_task_without_origin = create_task
+
+
+def create_task(*args, **kwargs):
+    task_id = _create_task_without_origin(*args, **kwargs)
+    try:
+        origin = _request_link().get("parent_request_id")
+        if origin:
+            task_collection.update_one({"_id": ObjectId(task_id)}, {"$set": {"origin_request_id": origin}})
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Could not save origin request id: %s", exc)
+    return task_id

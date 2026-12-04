@@ -84,3 +84,18 @@ def usage_extra(provider: str, res: Any = None) -> dict:
 # --- agent-link (added) ---
 current_agent_name: ContextVar[Optional[str]] = ContextVar("current_agent_name", default=None)
 current_parent_request_id: ContextVar[Optional[str]] = ContextVar("current_parent_request_id", default=None)
+
+
+# --- request-link (added) ---
+_call_without_parent_reset = ShopContextMiddleware.__call__
+
+
+async def _call_with_parent_reset(self, scope, receive, send):
+    token = current_parent_request_id.set(None)
+    try:
+        await _call_without_parent_reset(self, scope, receive, send)
+    finally:
+        current_parent_request_id.reset(token)
+
+
+ShopContextMiddleware.__call__ = _call_with_parent_reset
