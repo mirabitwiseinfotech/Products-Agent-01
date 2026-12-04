@@ -4,15 +4,18 @@ import {
   BlockStack,
   Box,
   Button,
-  ButtonGroup,
   Card,
+  Collapsible,
   Combobox,
   InlineStack,
   Listbox,
+  Popover,
+  Select,
   Spinner,
   Tag,
   Text,
   TextField,
+  useBreakpoints,
 } from '@shopify/polaris'
 import {
   Send,
@@ -25,6 +28,7 @@ import {
   Image as ImageIcon,
   Tag as TagIcon,
   CheckCircle,
+  SlidersHorizontal,
 } from 'lucide-react'
 import { searchShopifyProducts } from '../../services/api'
 
@@ -226,28 +230,57 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
     (scope === 'one' && selectedProducts.length > 0)
   )
 
-  return (
-    <Card padding="300">
-      <BlockStack gap="300">
-        {/* Quick Action Chips */}
-        <InlineStack gap="100" wrap>
-          {QUICK_QUESTIONS.map((q) => (
-            <Button
-              key={q}
-              size="micro"
-              onClick={() => !loading && onSendMessage(q)}
-              disabled={loading || disabled}
-            >
-              {q}
-            </Button>
-          ))}
-        </InlineStack>
+  // --- compact composer (added) ---
+  const { mdDown } = useBreakpoints()
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false)
 
-        {/* Selected Products Autocomplete for Live Catalog when Scope is Selected */}
+  const scopeLabel =
+    scope === 'all' ? 'All products'
+      : scope === 'one' ? 'One product'
+        : scope === 'incomplete' ? 'Incomplete products'
+          : 'Selected products'
+  const fieldsLabel =
+    { all: 'All fields', description: 'Description', seo: 'SEO', images: 'Images', title: 'Title', tags: 'Tags' }[fields] ||
+    'All fields'
+
+  const handleScopeChange = (value) => {
+    setScope(value)
+    setSearchQuery('')
+    if (value === 'all') {
+      setSelectedProducts([])
+      if (fields === 'images') setFields('all')
+    } else if (value === 'one') {
+      setSelectedProducts([])
+    }
+  }
+
+  return (
+    <Card padding="200">
+      <BlockStack gap="200">
+        <Collapsible
+          open={!mdDown || suggestionsOpen}
+          id="chat-suggestions"
+          transition={{ duration: '150ms', timingFunction: 'ease-in-out' }}
+        >
+          <InlineStack gap="100" wrap>
+            {QUICK_QUESTIONS.map((q) => (
+              <Button
+                key={q}
+                size="micro"
+                onClick={() => !loading && onSendMessage(q)}
+                disabled={loading || disabled}
+              >
+                {q}
+              </Button>
+            ))}
+          </InlineStack>
+        </Collapsible>
+
         {(scope === 'selected' || scope === 'one') && (
           <Box
             background="bg-surface-secondary"
-            padding="300"
+            padding="200"
             borderRadius="200"
             borderWidth="025"
             borderColor="border"
@@ -270,7 +303,6 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
               <Combobox
                 allowMultiple={scope !== 'one'}
                 preferredPosition="above"
-                maxHeight="220px"
                 onClose={() => setShowDropdown(false)}
                 activator={
                   <Combobox.TextField
@@ -332,23 +364,21 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
           </Box>
         )}
 
-        {/* Main Input Box with Send Button */}
         <div role="presentation" onKeyDown={handleKeyDown}>
           <TextField
             label="Message"
             labelHidden
             autoComplete="off"
-            multiline={2}
-            autoSize
-            maxHeight={160}
+            multiline={1}
+            maxHeight={120}
             placeholder={
               scope === 'all'
-                ? 'Ask Product Growth Agent or give instructions for your store...'
+                ? 'Ask Product Growth Agent...'
                 : scope === 'incomplete'
                   ? 'Ask to audit or improve incomplete products...'
                   : selectedProducts.length > 0
                     ? `Ready to improve ${selectedProducts.length} selected product(s)...`
-                    : 'Search and pick products above, or type your question...'
+                    : 'Pick products above, or type your question...'
             }
             value={message}
             onChange={(value) => setMessage(value)}
@@ -360,128 +390,84 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
                 disabled={!canSend || loading || disabled}
                 icon={<Send size={16} />}
                 accessibilityLabel="Send message"
-              >
-                Send
-              </Button>
+              />
             }
           />
         </div>
 
-        {/* Scope and Field Selectors */}
-        <InlineStack align="space-between" blockAlign="center" gap="200" wrap>
-          {/* Scope Selector */}
-          <InlineStack gap="100" blockAlign="center" wrap>
-            <Text variant="bodyXs" as="span" fontWeight="semibold" tone="subdued">
-              Scope:
-            </Text>
-            <ButtonGroup gap="tight">
+        <InlineStack gap="200" blockAlign="center" wrap>
+          <Popover
+            active={optionsOpen}
+            preferredPosition="above"
+            onClose={() => setOptionsOpen(false)}
+            activator={
               <Button
                 size="slim"
-                pressed={scope === 'all'}
-                variant={scope === 'all' ? 'primary' : undefined}
-                icon={<Globe size={14} />}
-                onClick={() => {
-                  setScope('all')
-                  setSelectedProducts([])
-                  setSearchQuery('')
-                  if (fields === 'images') {
-                    setFields('all')
-                  }
-                }}
+                icon={<SlidersHorizontal size={14} />}
+                disclosure={optionsOpen ? 'up' : 'down'}
+                onClick={() => setOptionsOpen((open) => !open)}
+                accessibilityLabel="Scope and field options"
               >
-                All Products
+                Options
               </Button>
-              <Button
-                size="slim"
-                pressed={scope === 'one'}
-                variant={scope === 'one' ? 'primary' : undefined}
-                icon={<Search size={14} />}
-                onClick={() => {
-                  setScope('one')
-                  setSelectedProducts([])
-                  setSearchQuery('')
-                }}
-              >
-                One Product
-              </Button>
-              <Button
-                size="slim"
-                pressed={scope === 'selected'}
-                variant={scope === 'selected' ? 'primary' : undefined}
-                icon={<Package size={14} />}
-                onClick={() => {
-                  setScope('selected')
-                  setSearchQuery('')
-                }}
-              >
-                Selected Products {selectedProducts.length > 0 ? `(${selectedProducts.length})` : ''}
-              </Button>
-            </ButtonGroup>
-          </InlineStack>
+            }
+          >
+            <Popover.Pane>
+              <Box padding="300">
+                <BlockStack gap="300">
+                  <Select
+                    label="Scope"
+                    options={[
+                      { label: 'All products', value: 'all' },
+                      { label: 'One product', value: 'one' },
+                      { label: 'Selected products', value: 'selected' },
+                    ]}
+                    value={scope}
+                    onChange={handleScopeChange}
+                  />
+                  <Select
+                    label="Fields"
+                    options={[
+                      { label: 'All fields', value: 'all' },
+                      { label: 'Description', value: 'description' },
+                      { label: 'SEO', value: 'seo' },
+                      { label: 'Images', value: 'images', disabled: scope === 'all' },
+                      { label: 'Title', value: 'title' },
+                      { label: 'Tags', value: 'tags' },
+                    ]}
+                    value={fields}
+                    onChange={setFields}
+                  />
+                </BlockStack>
+              </Box>
+            </Popover.Pane>
+          </Popover>
 
-          {/* Fields Selector */}
-          <InlineStack gap="100" blockAlign="center" wrap>
-            <Text variant="bodyXs" as="span" fontWeight="semibold" tone="subdued">
-              Fields:
-            </Text>
-            <ButtonGroup gap="tight">
-              <Button
-                size="slim"
-                pressed={fields === 'all'}
-                variant={fields === 'all' ? 'primary' : undefined}
-                icon={<Sparkles size={14} />}
-                onClick={() => setFields('all')}
-              >
-                All Fields
-              </Button>
-              <Button
-                size="slim"
-                pressed={fields === 'description'}
-                variant={fields === 'description' ? 'primary' : undefined}
-                icon={<FileText size={14} />}
-                onClick={() => setFields('description')}
-              >
-                Description
-              </Button>
-              <Button
-                size="slim"
-                pressed={fields === 'seo'}
-                variant={fields === 'seo' ? 'primary' : undefined}
-                icon={<Search size={14} />}
-                onClick={() => setFields('seo')}
-              >
-                SEO
-              </Button>
-              <Button
-                size="slim"
-                pressed={fields === 'images'}
-                variant={fields === 'images' ? 'primary' : undefined}
-                icon={<ImageIcon size={14} />}
-                disabled={scope === 'all'}
-                onClick={() => setFields('images')}
-              >
-                Images
-              </Button>
-              <Button
-                size="slim"
-                variant="primary"
-                icon={<ImageIcon size={14} />}
-                disabled={loading || disabled || selectedProducts.length === 0}
-                onClick={handleGenerateImages}
-              >
-                Generate Image
-              </Button>
-              <Button
-                size="slim"
-                pressed={fields === 'tags'}
-                variant={fields === 'tags' ? 'primary' : undefined}
-                icon={<TagIcon size={14} />}
-                onClick={() => setFields('tags')}
-              >
-                Tags
-              </Button>
-            </ButtonGroup>
-          </InlineStack>
+          <Badge>{scopeLabel}</Badge>
+          <Badge>{fieldsLabel}</Badge>
+
+          {mdDown && (
+            <Button
+              size="slim"
+              variant="tertiary"
+              icon={<Sparkles size={14} />}
+              disclosure={suggestionsOpen ? 'up' : 'down'}
+              onClick={() => setSuggestionsOpen((open) => !open)}
+            >
+              Suggestions
+            </Button>
+          )}
+
+          {(scope === 'one' || scope === 'selected') && (
+            <Button
+              size="slim"
+              icon={<ImageIcon size={14} />}
+              disabled={loading || disabled || selectedProducts.length === 0}
+              onClick={handleGenerateImages}
+            >
+              Generate Image
+            </Button>
+          )}
         </InlineStack>
       </BlockStack>
     </Card>

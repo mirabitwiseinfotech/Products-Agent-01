@@ -63,8 +63,9 @@ async def generate_product_image(prompt: str) -> bytes:
 
     if response.status_code != 200:
         logger.error(
-            "Cloudflare FLUX request failed with HTTP %s",
+            "Cloudflare FLUX request failed with HTTP %s: %s",
             response.status_code,
+            (response.text or "")[:300],
         )
         raise RuntimeError(
             f"Cloudflare image generation failed (HTTP {response.status_code})."

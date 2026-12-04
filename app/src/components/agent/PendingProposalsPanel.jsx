@@ -161,17 +161,9 @@ export function PendingProposalsPanel({
   }
 
   return (
-    <Box
-      style={{
-        height: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '8px',
-        overflow: 'hidden',
-      }}
-    >
+    <Box>
       {/* Panel Header (Fixed at top) */}
-      <Box style={{ flexShrink: 0 }}>
+      <Box paddingBlockEnd="200">
         <Card padding="300">
           <BlockStack gap="300">
             <InlineStack align="space-between" blockAlign="center" wrap>
@@ -218,7 +210,7 @@ export function PendingProposalsPanel({
 
       {/* Review Modal / Expanded Details */}
       {selectedProposalForReview && (
-        <Box style={{ flexShrink: 0 }}>
+        <Box paddingBlockEnd="200">
           <Card padding="400">
             <BlockStack gap="300">
               <InlineStack align="space-between" blockAlign="center">
@@ -310,13 +302,7 @@ export function PendingProposalsPanel({
       )}
 
       {/* Proposals List (Independently Scrollable) */}
-      <Box
-        style={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: 'auto',
-        }}
-      >
+      <Box>
         {/* Load error: never show an empty list as "no proposals" when the request failed */}
         {error && (
           <Banner tone="critical" title="Could not load pending proposals">
@@ -341,7 +327,6 @@ export function PendingProposalsPanel({
           <Card padding="400">
             <EmptyState
               heading="No Pending Proposals"
-              image="https://cdn.shopify.com/s/files/1/0262/4071/2766/files/emptystate-files.png"
             >
               <Text variant="bodySm" as="p" tone="subdued">
                 All proposals have been approved, pushed, or rejected. Ask the agent in chat to audit or improve more products.
@@ -432,7 +417,7 @@ export function PendingProposalsPanel({
 
                     <Divider />
 
-                    <InlineStack align="space-between" blockAlign="center">
+                    <InlineStack align="space-between" blockAlign="center" wrap>
                       <Button
                         size="micro"
                         icon={<Eye size={12} />}

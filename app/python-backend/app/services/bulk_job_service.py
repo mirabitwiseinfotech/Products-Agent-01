@@ -599,6 +599,12 @@ class BulkJobService:
                         "is_fallback": existing_pending.get("is_fallback", False),
                         "current_image_urls": existing_pending.get("current_image_urls") or existing_pending.get("current_values", {}).get("media", {}).get("urls", []),
                     }
+                    if imp_type == "image":
+                        try:
+                            from app.agent.workflows.image_generate_attach import attach_generated_image
+                            await attach_generated_image(summary, existing_pending, proposal_collection, store, message)
+                        except Exception as _gen_exc:
+                            logger.warning("Auto image generation skipped for %s: %s", pid, _gen_exc)
                     return ("completed", pid, summary)
 
                 try:
@@ -676,6 +682,11 @@ class BulkJobService:
                     if is_image:
                         prompt_val = proposal.get("generation_prompt") or proposal.get("prompt")
                         if prompt_val and str(prompt_val).strip():
+                            try:
+                                from app.agent.workflows.image_generate_attach import attach_generated_image
+                                await attach_generated_image(proposal_summary, proposal, proposal_collection, store, message)
+                            except Exception as _gen_exc:
+                                logger.warning("Auto image generation skipped for %s: %s", pid, _gen_exc)
                             return ("completed", pid, proposal_summary)
                         else:
                             proposal_summary["prompt_status"] = "Failed"
@@ -711,7 +722,7 @@ class BulkJobService:
                     }
                     return ("failed", pid, fail_summary)
 
-            semaphore = asyncio.Semaphore(3)
+            semaphore = asyncio.Semaphore(5 if imp_type == "image" else 3)
 
             async def _guarded_process_item(item: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
                 async with semaphore:

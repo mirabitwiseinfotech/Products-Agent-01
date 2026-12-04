@@ -13,6 +13,7 @@ import {
 import { Bot, Search, FileText, Image, ClipboardList } from 'lucide-react'
 import ChatMessage from './ChatMessage'
 import ChatInput from './ChatInput'
+import layout from './agentLayout.module.css'
 
 const PROGRESSIVE_LOADING_STAGES = [
   'Finding your product...',
@@ -68,7 +69,7 @@ export function AgentChat({
   onCheckShopify,
   onDeleteMessage,
 }) {
-  const bottomRef = useRef(null)
+  const messagesRef = useRef(null)
   const [loadingStageIndex, setLoadingStageIndex] = useState(0)
 
   useEffect(() => {
@@ -89,20 +90,16 @@ export function AgentChat({
   }, [loading])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    // Scroll only the message area, never the page
+    const area = messagesRef.current
+    if (!area || (messages.length === 0 && !loading)) return
+    area.scrollTo({ top: area.scrollHeight, behavior: 'smooth' })
   }, [messages, loading, loadingStageIndex])
 
   return (
-    <Box
-      style={{
-        height: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-      }}
-    >
+    <div className={layout.chat}>
       {/* 1. Header / Alert Banners (Fixed at top) */}
-      <Box style={{ flexShrink: 0 }}>
+      <Box>
         {/* Backend Server Offline Alert Banner */}
         {!isHealthy && (
           <Box paddingBlockEnd="200">
@@ -158,13 +155,7 @@ export function AgentChat({
       </Box>
 
       {/* 2. Main Conversation Stream (Independently Scrollable) */}
-      <Box
-        style={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: 'auto',
-        }}
-      >
+      <div className={layout.messages} ref={messagesRef}>
         {messages.length === 0 ? (
           <Card padding="600">
             <BlockStack gap="500">
@@ -257,22 +248,16 @@ export function AgentChat({
                 </InlineStack>
               </Card>
             )}
-            <div ref={bottomRef} />
           </BlockStack>
         )}
-      </Box>
+      </div>
 
       {/* 3. Pinned Bottom Input Bar (Fixed at bottom) */}
-      <Box
-        style={{
-          flexShrink: 0,
-          background: 'var(--p-color-bg-surface)',
-          paddingTop: '8px',
-        }}
-      >
+      {/* sticky composer (added) */}
+      <div className={layout.composer}>
         <ChatInput onSendMessage={onSendMessage} loading={loading} disabled={!isHealthy} />
-      </Box>
-    </Box>
+      </div>
+    </div>
   )
 }
 

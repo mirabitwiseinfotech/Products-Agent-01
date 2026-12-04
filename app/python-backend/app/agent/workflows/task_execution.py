@@ -593,6 +593,15 @@ async def execute_planned_task(
                                     "Review and copy the generated prompts below."
                                 )
                             task_status = "completed"
+                            try:
+                                _gen_n = sum(1 for _p in (proposals_list or []) if isinstance(_p, dict) and _p.get("generated_image"))
+                            except Exception:
+                                _gen_n = 0
+                            if _gen_n:
+                                task_msg = (
+                                    f"I inspected {inspected_count} products with missing images and generated {_gen_n} product images for your review.\n\n"
+                                    "Each image is waiting for your approval and has not been uploaded to Shopify. Click Approve & Apply to Shopify on the images you want."
+                                )
                         else:
                             task_msg = (
                                 f"I inspected {inspected_count} products for {fields_desc}. "

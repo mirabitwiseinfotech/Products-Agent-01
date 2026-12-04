@@ -1,3 +1,5 @@
+import { ProgressBar as ScoreProgressBar, Badge as ScoreBadge, BlockStack as ScoreStack, Box as ScoreBox } from '@shopify/polaris'
+import { Plus as LucidePlus, FileText as LucideFileText, Image as LucideImage, Link as LucideLink, Tag as LucideTag, Check as LucideCheck } from 'lucide-react'
 import React from 'react'
 import {
   Card,
@@ -24,105 +26,50 @@ function renderStatusBadge(status) {
 }
 
 // Circular progress indicator matching ProductReportCard and Image 4
+// score gauge (added): Polaris ProgressBar + Badge, tone from the same 80/50 thresholds
 function ReadinessScoreGauge({ score = 0 }) {
-  const radius = 22
-  const stroke = 4
-  const normalizedRadius = radius - stroke * 2
-  const circumference = normalizedRadius * 2 * Math.PI
-  const strokeDashoffset = circumference - (Math.min(100, Math.max(0, score)) / 100) * circumference
-
-  let strokeColor = '#2C6ECB'
-  if (score >= 80) strokeColor = '#108043'
-  else if (score >= 50) strokeColor = '#B98900'
-  else strokeColor = '#D72C0D'
-
+  const value = Math.min(100, Math.max(0, Number(score) || 0))
+  const badgeTone = value >= 80 ? 'success' : value >= 50 ? 'warning' : 'critical'
+  const barTone = value >= 80 ? 'success' : value >= 50 ? 'highlight' : 'critical'
   return (
-    <div style={{ position: 'relative', width: 52, height: 52, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-      <svg height={radius * 2} width={radius * 2} style={{ transform: 'rotate(-90deg)' }}>
-        <circle
-          stroke="#E4E5E7"
-          fill="transparent"
-          strokeWidth={stroke}
-          r={normalizedRadius}
-          cx={radius}
-          cy={radius}
+    <ScoreStack gap="100">
+      <ScoreBadge tone={badgeTone}>{`${score}%`}</ScoreBadge>
+      <ScoreBox minWidth="var(--p-width-2400)">
+        <ScoreProgressBar
+          progress={value}
+          tone={barTone}
+          size="small"
+          animated={false}
+          accessibilityLabel={`Readiness score ${score}%`}
         />
-        <circle
-          stroke={strokeColor}
-          fill="transparent"
-          strokeWidth={stroke}
-          strokeDasharray={`${circumference} ${circumference}`}
-          style={{ strokeDashoffset, strokeLinecap: 'round', transition: 'stroke-dashoffset 0.5s ease-in-out' }}
-          r={normalizedRadius}
-          cx={radius}
-          cy={radius}
-        />
-      </svg>
-      <div style={{ position: 'absolute', fontSize: '13px', fontWeight: 'bold', color: '#202223' }}>
-        {score}%
-      </div>
-    </div>
+      </ScoreBox>
+    </ScoreStack>
   )
 }
 
 // Inline SVG icons matching ProductReportCard style
 function PlusIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5C5F62" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <line x1="12" y1="5" x2="12" y2="19" />
-      <line x1="5" y1="12" x2="19" y2="12" />
-    </svg>
-  )
+  return <LucidePlus size={15} aria-hidden="true" />
 }
 
 function FileTextIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5C5F62" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <polyline points="14 2 14 8 20 8" />
-      <line x1="16" y1="13" x2="8" y2="13" />
-      <line x1="16" y1="17" x2="8" y2="17" />
-      <polyline points="10 9 9 9 8 9" />
-    </svg>
-  )
+  return <LucideFileText size={15} aria-hidden="true" />
 }
 
 function ImageIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5C5F62" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-      <circle cx="8.5" cy="8.5" r="1.5" />
-      <polyline points="21 15 16 10 5 21" />
-    </svg>
-  )
+  return <LucideImage size={15} aria-hidden="true" />
 }
 
 function LinkIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5C5F62" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-    </svg>
-  )
+  return <LucideLink size={15} aria-hidden="true" />
 }
 
 function TagIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5C5F62" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
-      <line x1="7" y1="7" x2="7.01" y2="7" />
-    </svg>
-  )
+  return <LucideTag size={15} aria-hidden="true" />
 }
 
 function CheckCircleIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#108043" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="10" />
-      <polyline points="16 12 12 8 8 12" />
-      <line x1="12" y1="16" x2="12" y2="8" />
-    </svg>
-  )
+  return <LucideCheck size={15} aria-hidden="true" />
 }
 
 function getRecommendationIcon(categoryName) {

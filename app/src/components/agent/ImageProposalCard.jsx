@@ -149,6 +149,7 @@ export function ImageProposalCard({
   const [generatingImage, setGeneratingImage] = useState(false)
   const [generatedImageError, setGeneratedImageError] = useState(null)
   const [generatedImageResult, setGeneratedImageResult] = useState(null)
+  const shownGenerated = generatedImageResult || (genImage?.image_url ? genImage : null)
 
   const handleGenerateImage = async () => {
     if (!imagePrompt || !productId || generatingImage || confirming) return
@@ -647,6 +648,54 @@ export function ImageProposalCard({
   }
 
   // =========================================================================
+  if (genImage?.image_url) {
+    // Backend already generated the real image: show only the image + Approve/Reject (no prompt text)
+    return (
+      <Box paddingBlock="200">
+        <Card>
+          <BlockStack gap="300">
+            <InlineStack align="space-between" blockAlign="center" wrap>
+              <InlineStack gap="200" blockAlign="center" wrap>
+                <Text variant="headingMd" as="h3">
+                  {productTitle}
+                </Text>
+                <Badge tone="success">AI Generated Image</Badge>
+                {cleanPid && <Badge tone="subdued">#{cleanPid}</Badge>}
+                <Badge tone={isMissing ? 'critical' : 'attention'}>{imageStatus}</Badge>
+              </InlineStack>
+              {adminUrl && (
+                <Button url={adminUrl} target="_blank" icon={<ExternalLink size={14} />}>
+                  View Product in Shopify
+                </Button>
+              )}
+            </InlineStack>
+
+            {hasRealImage && (
+              <InlineStack gap="300" blockAlign="center">
+                <Thumbnail source={beforeUrl} alt={productTitle} size="medium" />
+                <Text variant="bodySm" tone="subdued" as="span">
+                  Current Shopify image
+                </Text>
+              </InlineStack>
+            )}
+
+            <GeneratedImagePreview
+              imageId={genImage.image_id}
+              imageUrl={genImage.image_url}
+              productId={genImage.product_id || productId}
+              productTitle={genImage.product_title || productTitle}
+              status={genImage.status || 'generated_pending_merchant_approval'}
+              shopifyUploaded={Boolean(genImage.shopify_uploaded)}
+              shopifyImageUrl={genImage.shopify_image_url || null}
+              altText={genImage.alt_text || altText || null}
+              onSendMessage={onSendMessage}
+            />
+          </BlockStack>
+        </Card>
+      </Box>
+    )
+  }
+
   // OPTION A: Prompt-Only Generation (Read-Only Default)
   // =========================================================================
   return (
@@ -846,16 +895,16 @@ export function ImageProposalCard({
               </Banner>
             )}
 
-            {generatedImageResult?.image_url && (
+            {shownGenerated?.image_url && (
               <GeneratedImagePreview
-                imageId={generatedImageResult.image_id}
-                imageUrl={generatedImageResult.image_url}
-                productId={generatedImageResult.product_id || productId}
-                productTitle={generatedImageResult.product_title || productTitle}
-                status={generatedImageResult.status || 'generated_pending_merchant_approval'}
-                shopifyUploaded={Boolean(generatedImageResult.shopify_uploaded)}
-                shopifyImageUrl={generatedImageResult.shopify_image_url || null}
-                altText={generatedImageResult.alt_text || altText || null}
+                imageId={shownGenerated.image_id}
+                imageUrl={shownGenerated.image_url}
+                productId={shownGenerated.product_id || productId}
+                productTitle={shownGenerated.product_title || productTitle}
+                status={shownGenerated.status || 'generated_pending_merchant_approval'}
+                shopifyUploaded={Boolean(shownGenerated.shopify_uploaded)}
+                shopifyImageUrl={shownGenerated.shopify_image_url || null}
+                altText={shownGenerated.alt_text || altText || null}
                 onSendMessage={onSendMessage}
               />
             )}

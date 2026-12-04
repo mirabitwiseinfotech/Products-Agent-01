@@ -1,0 +1,75 @@
+/* Layout only: no colors, borders or shadows. */
+.shell {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 32rem;
+}
+/* Polaris Page root and its content wrapper pass the height down */
+.shell > div,
+.shell > div > div:last-child {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.grid {
+  display: grid;
+  flex: 1;
+  gap: var(--p-space-400);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3.2fr) minmax(0, 1.4fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+.gridCollapsed {
+  grid-template-columns: auto minmax(0, 3fr) minmax(0, 1fr);
+}
+.compact {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--p-space-300);
+  min-height: 0;
+}
+.nav {
+  flex-shrink: 0;
+}
+.panel {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--p-space-050);
+}
+.chatColumn,
+.chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.messages {
+  flex: 1;
+  min-height: 0;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  padding: var(--p-space-050) var(--p-space-050) var(--p-space-200);
+}
+.composer {
+  flex-shrink: 0;
+  max-height: 60%;
+  overflow-y: auto;
+}
+/* Room for Shopify's floating Sidekick bar */
+@media (min-width: 48em) {
+  .shell {
+    padding-bottom: var(--p-space-2000);
+  }
+}
+.hidden {
+  display: none;
+}

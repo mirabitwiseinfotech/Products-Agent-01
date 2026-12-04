@@ -182,6 +182,31 @@ class ProviderManager:
 
         return tuple(result)
 
+    def _speed_order(self, provider, combinations):
+        """Fast Gemini models first; slow ones (pro, gemma) last. Configured models keep priority."""
+        if provider != "gemini":
+            return combinations
+        configured = {
+            (c.get("api_key"), c.get("model"))
+            for c in self._configured_combinations(provider)
+        }
+
+        def rank(item):
+            if (item.get("api_key"), item.get("model")) in configured:
+                return 0
+            name = str(item.get("model", "")).lower()
+            if "gemma" in name:
+                return 5
+            if "-pro" in name:
+                return 4
+            if "flash-lite" in name:
+                return 1
+            if "flash" in name:
+                return 2
+            return 3
+
+        return tuple(sorted(combinations, key=rank))
+
     def generate_text(self, prompt):
         deadline = time.monotonic() + 60  # stop trying more models after 60s in total
         failures = []
@@ -194,7 +219,8 @@ class ProviderManager:
                 continue
 
             # Normal text generation supports configured and discovered models.
-            combinations = self._combinations(provider)
+            combinations = self._speed_order(provider, self._combinations(provider))
+            provider_deadline = time.monotonic() + (25 if provider == "gemini" else 60)
 
             if not combinations:
                 failures.append(
@@ -216,9 +242,9 @@ class ProviderManager:
 
                 attempted = True
 
-                if time.monotonic() > deadline:
+                if time.monotonic() > min(deadline, provider_deadline):
                     failures.append({"provider": provider, "category": "timeout"})
-                    raise ProviderGenerationError(failures)
+                    break
                 result, failure = self._try_combination(
                     provider,
                     prompt,
@@ -400,7 +426,7 @@ class ProviderManager:
                 print(f"[ai-call] {time.strftime('%H:%M:%S')} {provider} {combination.get('model')} {latency_ms}ms", flush=True)
                 classified = classify_provider_error(exc)
 
-                if not classified.retryable or retries <= 0:
+                if not classified.retryable or retries <= 0 or latency_ms > 10000:
                     try:
                         from app.services.ai_usage_service import record_ai_usage
                         from app.key_usage.context import usage_extra

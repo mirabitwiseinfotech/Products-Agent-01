@@ -738,7 +738,7 @@ export function ProposalCard({
                     <img
                       src={genPreviewUrl || generatedImage.shopify_image_url}
                       alt={generatedImage?.alt_text || proposal.product_title || 'Generated product image'}
-                      style={{ width: '100%', borderRadius: '8px', display: 'block', objectFit: 'cover' }}
+                      width="240"
                     />
                   </Box>
                 )}
@@ -759,7 +759,7 @@ export function ProposalCard({
                 <Text variant="bodyXs" tone="subdued">
                   Safety Gate: Changes are only committed to Shopify if you approve.
                 </Text>
-                <InlineStack gap="200">
+                <InlineStack gap="200" wrap>
                   <Button
                     variant="primary"
                     tone="success"

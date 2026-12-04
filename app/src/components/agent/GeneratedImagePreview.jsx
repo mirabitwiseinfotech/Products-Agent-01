@@ -136,13 +136,7 @@ export default function GeneratedImagePreview({
               <img
                 src={displayUrl}
                 alt={appliedInfo.altText || `${productTitle} generated preview`}
-                style={{
-                  display: 'block',
-                  width: '100%',
-                  maxWidth: '150px',
-                  height: 'auto',
-                  objectFit: 'cover',
-                }}
+                width="128"
                 onError={() => setLoadError('Unable to decode generated image.')}
               />
             ) : (

@@ -40,6 +40,7 @@ import {
   generateProductReport,
   generateBulkReport,
 } from "../src/services/api";
+import layout from "../src/components/agent/agentLayout.module.css";
 
 const CONVERSATION_STORAGE_KEY = "shopify-agent-conversation-id";
 
@@ -133,7 +134,6 @@ export default function AgentChatPage() {
 
   // Breakpoints: mobile < 768, tablet 768–1199, desktop >= 1200
   const isMobile = viewportWidth < 768;
-  const isTablet = viewportWidth >= 768 && viewportWidth < 1200;
   const isDesktop = viewportWidth >= 1200;
 
   const historyRequestIdRef = useRef(0);
@@ -788,11 +788,11 @@ export default function AgentChatPage() {
       currentConversationId={conversationId}
       onSelectConversation={(cid) => {
         handleSelectConversation(cid);
-        if (isMobile) setMobilePanel("chat");
+        if (!isDesktop) setMobilePanel("chat");
       }}
       onNewChat={() => {
         handleNewChat();
-        if (isMobile) setMobilePanel("chat");
+        if (!isDesktop) setMobilePanel("chat");
       }}
       collapsed={isDesktop ? leftSidebarCollapsed : false}
       onToggleCollapse={isDesktop ? () => setLeftSidebarCollapsed((prev) => !prev) : undefined}
@@ -837,182 +837,65 @@ export default function AgentChatPage() {
     />
   );
 
-  // --- MOBILE LAYOUT: single panel with tab navigation ---
-  if (isMobile) {
-    return (
-      <Page fullWidth title="Product Growth Agent">
-        <Box
-          style={{
-            height: "calc(100vh - 60px)",
-            display: "flex",
-            flexDirection: "column",
-            overflow: "hidden",
-          }}
-        >
-          {/* Mobile Tab Navigation */}
-          <Box
-            style={{
-              flexShrink: 0,
-              borderBottom: "1px solid var(--p-color-border-subdued)",
-              background: "var(--p-color-bg-surface)",
-            }}
-          >
-            <InlineStack align="center" gap="0" blockAlign="center">
-              <Box style={{ flex: 1 }}>
-                <Button
-                  fullWidth
-                  variant={mobilePanel === "history" ? "primary" : "tertiary"}
-                  icon={<History size={16} />}
-                  onClick={() => setMobilePanel("history")}
-                  size="large"
-                >
-                  Sessions
-                </Button>
-              </Box>
-              <Box style={{ flex: 1 }}>
-                <Button
-                  fullWidth
-                  variant={mobilePanel === "chat" ? "primary" : "tertiary"}
-                  icon={<Bot size={16} />}
-                  onClick={() => setMobilePanel("chat")}
-                  size="large"
-                >
-                  Chat
-                </Button>
-              </Box>
-              <Box style={{ flex: 1 }}>
-                <Button
-                  fullWidth
-                  variant={mobilePanel === "proposals" ? "primary" : "tertiary"}
-                  icon={<CheckCircle size={16} />}
-                  onClick={() => {
-                    setMobilePanel("proposals");
-                    loadProposals();
-                  }}
-                  size="large"
-                >
-                  Proposals
-                </Button>
-              </Box>
-            </InlineStack>
-          </Box>
+  // --- responsive layout (added) ---
+  const showSessions = mobilePanel === "history";
+  const showProposals = mobilePanel === "proposals";
+  const togglePanel = (name) => {
+    const next = mobilePanel === name ? "chat" : name;
+    setMobilePanel(next);
+    if (next === "proposals") loadProposals();
+  };
 
-          {/* Active Panel */}
-          <Box style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-            {mobilePanel === "history" && sessionPanel}
-            {mobilePanel === "chat" && chatPanel}
-            {mobilePanel === "proposals" && proposalsPanel}
-          </Box>
-        </Box>
-      </Page>
-    );
-  }
-
-  // --- TABLET LAYOUT: narrower sidebars, center chat takes remaining space ---
-  if (isTablet) {
-    return (
-      <Page
-        fullWidth
-        title="Product Growth Agent"
-        titleMetadata={
-          <InlineStack gap="200" blockAlign="center" wrap>
-            <Store size={16} />
-            {shop ? <Badge tone="info">{shop}</Badge> : null}
-            <Badge tone={isHealthy ? "success" : "critical"}>
-              {isHealthy ? "Backend Online" : "Backend Offline"}
-            </Badge>
-            {isHealthy ? (
-              <Badge tone={shopifyStatus === "connected" ? "success" : "warning"}>
-                {shopifyStatus === "connected" ? "Shopify Connected" : "Connection Attention"}
-              </Badge>
-            ) : null}
-          </InlineStack>
-        }
-        primaryAction={
+  const compactView = (
+    <div className={layout.compact}>
+      <div className={layout.nav}>
+        <InlineStack gap="200" blockAlign="center" wrap>
           <Button
-            variant="primary"
-            icon={<MessageSquarePlus size={14} />}
-            onClick={handleNewChat}
+            icon={<History size={16} />}
+            pressed={showSessions}
+            onClick={() => togglePanel("history")}
           >
-            New Chat
+            Sessions
           </Button>
-        }
-        secondaryActions={
           <Button
-            icon={<RefreshCw size={14} />}
-            onClick={() => {
-              checkHealthAndStore();
-              loadConversations();
-              loadProposals();
-            }}
+            icon={<Bot size={16} />}
+            pressed={!showSessions && !showProposals}
+            onClick={() => setMobilePanel("chat")}
           >
-            Verify
+            Chat
           </Button>
-        }
-      >
-        <Box
-          style={{
-            height: "calc(100vh - 120px)",
-            minHeight: "400px",
-            display: "flex",
-            flexDirection: "row",
-            gap: "12px",
-            overflow: "hidden",
-          }}
-        >
-          {/* Left sidebar — collapsible on tablet */}
-          <Box
-            style={{
-              width: leftSidebarCollapsed ? "48px" : "240px",
-              minWidth: leftSidebarCollapsed ? "48px" : "200px",
-              maxWidth: leftSidebarCollapsed ? "48px" : "260px",
-              height: "100%",
-              display: "flex",
-              flexDirection: "column",
-              overflow: "hidden",
-              flexShrink: 0,
-              transition: "width 0.2s ease, min-width 0.2s ease",
-            }}
+          <Button
+            icon={<CheckCircle size={16} />}
+            pressed={showProposals}
+            onClick={() => togglePanel("proposals")}
           >
-            {sessionPanel}
-          </Box>
+            {proposalsTotal > 0 ? `Proposals (${proposalsTotal})` : "Proposals"}
+          </Button>
+        </InlineStack>
+      </div>
+      {/* Panels stay mounted so drafts and list state survive switching */}
+      <div className={showSessions ? layout.panel : layout.hidden}>{sessionPanel}</div>
+      <div className={showSessions || showProposals ? layout.hidden : layout.chatColumn}>
+        {chatPanel}
+      </div>
+      <div className={showProposals ? layout.panel : layout.hidden}>{proposalsPanel}</div>
+    </div>
+  );
 
-          {/* Center chat — takes remaining space */}
-          <Box
-            style={{
-              flex: 1,
-              minWidth: 0,
-              height: "100%",
-              display: "flex",
-              flexDirection: "column",
-              overflow: "hidden",
-            }}
-          >
-            {chatPanel}
-          </Box>
+  const desktopGrid = (
+    <div
+      className={
+        leftSidebarCollapsed ? `${layout.grid} ${layout.gridCollapsed}` : layout.grid
+      }
+    >
+      <div className={layout.panel}>{sessionPanel}</div>
+      <div className={layout.chatColumn}>{chatPanel}</div>
+      <div className={layout.panel}>{proposalsPanel}</div>
+    </div>
+  );
 
-          {/* Right sidebar — narrower on tablet */}
-          <Box
-            style={{
-              width: "280px",
-              minWidth: "240px",
-              maxWidth: "320px",
-              height: "100%",
-              display: "flex",
-              flexDirection: "column",
-              overflow: "hidden",
-              flexShrink: 0,
-            }}
-          >
-            {proposalsPanel}
-          </Box>
-        </Box>
-      </Page>
-    );
-  }
-
-  // --- DESKTOP LAYOUT: full three-column ---
   return (
+    <div className={layout.shell}>
     <Page
       fullWidth
       title="Product Growth Agent"
@@ -1034,7 +917,10 @@ export default function AgentChatPage() {
         <Button
           variant="primary"
           icon={<MessageSquarePlus size={14} />}
-          onClick={handleNewChat}
+          onClick={() => {
+            handleNewChat();
+            setMobilePanel("chat");
+          }}
         >
           New Chat
         </Button>
@@ -1052,61 +938,7 @@ export default function AgentChatPage() {
         </Button>
       }
     >
-      <Box
-        style={{
-          height: "calc(100vh - 120px)",
-          minHeight: "480px",
-          display: "flex",
-          flexDirection: "row",
-          gap: "16px",
-          overflow: "hidden",
-        }}
-      >
-        {/* 1. Left Sidebar */}
-        <Box
-          style={{
-            width: leftSidebarCollapsed ? "56px" : "clamp(220px, 18vw, 300px)",
-            minWidth: leftSidebarCollapsed ? "56px" : "220px",
-            height: "100%",
-            display: "flex",
-            flexDirection: "column",
-            overflow: "hidden",
-            flexShrink: 0,
-            transition: "width 0.2s ease, min-width 0.2s ease",
-          }}
-        >
-          {sessionPanel}
-        </Box>
-
-        {/* 2. Center Chat */}
-        <Box
-          style={{
-            flex: 1,
-            minWidth: 0,
-            height: "100%",
-            display: "flex",
-            flexDirection: "column",
-            overflow: "hidden",
-          }}
-        >
-          {chatPanel}
-        </Box>
-
-        {/* 3. Right Sidebar */}
-        <Box
-          style={{
-            width: "clamp(280px, 22vw, 400px)",
-            minWidth: "280px",
-            height: "100%",
-            display: "flex",
-            flexDirection: "column",
-            overflow: "hidden",
-            flexShrink: 0,
-          }}
-        >
-          {proposalsPanel}
-        </Box>
-      </Box>
+      {isDesktop ? desktopGrid : compactView}
 
       {/* Message Delete Confirmation Modal */}
       {messageToDelete && (
@@ -1149,6 +981,7 @@ export default function AgentChatPage() {
         </Modal>
       )}
     </Page>
+    </div>
   );
 }
 

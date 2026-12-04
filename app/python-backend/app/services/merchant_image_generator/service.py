@@ -26,7 +26,7 @@ from app.shopify.mutations import (
 MAX_SHOPIFY_IMAGE_BYTES = 20 * 1024 * 1024
 
 
-async def generate_and_store_product_image(
+async def _generate_and_store_product_image_impl(
     prompt: str,
     store_id: str,
     product_id: str,
@@ -77,6 +77,67 @@ async def generate_and_store_product_image(
         "shopify_uploaded": False,
     }
 
+
+# --- double-generation guard (added) ---
+import asyncio as _asyncio
+import time as _time
+
+_IMG_INFLIGHT: dict = {}
+_IMG_RECENT: dict = {}
+_IMG_REUSE_SECONDS = 120
+
+
+def _img_key(store_id, product_id):
+    return (
+        str(store_id or "").strip().lower(),
+        str(product_id or "").strip().rsplit("/", 1)[-1],
+    )
+
+
+async def generate_and_store_product_image(
+    prompt: str,
+    store_id: str,
+    product_id: str,
+    force_new: bool = False,
+) -> dict:
+    """Same result as before, but requests for the same store+product share one generation."""
+    key = _img_key(store_id, product_id)
+    now = _time.monotonic()
+    for _k in [k for k, (t, _) in _IMG_RECENT.items() if now - t > _IMG_REUSE_SECONDS]:
+        _IMG_RECENT.pop(_k, None)
+
+    if not force_new:
+        running = _IMG_INFLIGHT.get(key)
+        if running is not None:
+            return dict(await _asyncio.shield(running))
+        recent = _IMG_RECENT.get(key)
+        if recent is not None:
+            cached = recent[1]
+            try:
+                meta = await run_in_threadpool(
+                    get_product_image_metadata, cached["file_id"], str(store_id).strip()
+                )
+                if meta.get("approval_status") in (None, "generated_pending_merchant_approval"):
+                    return dict(cached)
+            except Exception:
+                pass
+            _IMG_RECENT.pop(key, None)
+
+    task = _asyncio.ensure_future(
+        _generate_and_store_product_image_impl(
+            prompt=prompt, store_id=store_id, product_id=product_id
+        )
+    )
+    _IMG_INFLIGHT[key] = task
+
+    def _done(t, _key=key):
+        if _IMG_INFLIGHT.get(_key) is t:
+            _IMG_INFLIGHT.pop(_key, None)
+        if not t.cancelled() and t.exception() is None:
+            _IMG_RECENT[_key] = (_time.monotonic(), t.result())
+
+    task.add_done_callback(_done)
+    return dict(await _asyncio.shield(task))
 
 def _normalize_numeric_product_id(product_id: str) -> str:
     raw = str(product_id or "").strip()
