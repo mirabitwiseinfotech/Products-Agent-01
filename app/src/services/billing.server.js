@@ -149,7 +149,7 @@ export async function getBillingState(admin) {
   const view = toView(state);
   const used = await recordedPlatformCredits(admin, state.installationId, state.record.periodEnd);
   if (used !== null) {
-    view.credits.remaining = Math.max(0, Math.round((state.plan.credits - used) * 100) / 100);
+    view.credits.remaining = Math.max(0, Math.floor(state.plan.credits - used));
   }
   return view;
 }
