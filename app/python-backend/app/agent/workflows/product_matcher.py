@@ -167,7 +167,7 @@ def extract_explicit_product_names(message: str) -> list[str]:
 
     raw_parts = re.split(r",\s*|\s+and\s+", remainder)
     candidates = []
-    stopwords = {"all", "products", "items", "catalog", "the", "my", "these", "those", "selected", "product", "item"}
+    stopwords = {"all", "products", "items", "catalog", "the", "my", "these", "those", "selected", "product", "item", "store", "shop", "our store", "your store", "our shop", "your shop", "shopify store", "shopify", "inventory"}
     for p in raw_parts:
         c = p.strip().rstrip(".:;,")
         # Strip leading/trailing instruction words

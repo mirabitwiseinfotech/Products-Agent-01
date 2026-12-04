@@ -37,7 +37,7 @@ _PRODUCT_QUERY_WORDS = {
     "called", "named", "titled", "shopify", "exact", "id", "type",
     "detail", "its", "their", "anything", "actual", "tag",
     "without","numeric", "issue", "issues", "isuue", "isuues","improve", "improvement", 
-    "improvements","improving", "problem", "problems",
+    "improvements","improving", "problem", "problems", "help", "helping", "weak",
 "quality", "better", "enhance", "enhancement",
     "prepare", "preparing", "using", "use", "used", "make", "draft", "create", "generate", "generating",
     "generated", "generation",

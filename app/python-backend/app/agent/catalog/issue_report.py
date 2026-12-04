@@ -36,6 +36,8 @@ def issue_filter_from_message(message: str) -> str:
         return "image_alt_text"
     if re.search(r"\bseo\b", value):
         return "seo"
+    if re.search(r"\b(?:missing|empty)\s+(?:(?:and|or|&)\s+|,\s*)?(?:weak|poor|brief|short)\s+descriptions?\b|\b(?:weak|poor|brief|short)\s+(?:(?:and|or|&)\s+|,\s*)?(?:missing|empty)\s+descriptions?\b", value):
+        return "description"
     if re.search(r"\b(?:missing|empty|no|without)\s+descriptions?\b|\bdescriptions?\s+(?:is\s+)?(?:missing|empty|miss)\b|\bmiss\s+descriptions?\b", value):
         return "missing_description"
     if re.search(r"\b(?:weak|poor|low[- ]quality|brief|short|incomplete)\s+descriptions?\b|\bdescriptions?\s+(?:is\s+)?(?:weak|poor|low[- ]quality|brief|short)\b", value):

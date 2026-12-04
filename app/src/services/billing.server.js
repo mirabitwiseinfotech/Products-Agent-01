@@ -74,7 +74,7 @@ async function loadState(admin) {
   const res = await admin.graphql(STATE_QUERY);
   const { data } = await res.json();
   const inst = data.currentAppInstallation;
-  console.log("[billing] subscriptions:", JSON.stringify(inst.activeSubscriptions));
+  if (process.env.DEBUG_BILLING) console.log("[billing] subscriptions:", JSON.stringify(inst.activeSubscriptions));
 
   const sub = inst.activeSubscriptions.find((s) => s.status === "ACTIVE") || null;
   const plan = (sub && Object.values(PLANS).find((p) => p.name === sub.name)) || PLANS.free;

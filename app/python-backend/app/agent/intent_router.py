@@ -70,6 +70,26 @@ CAPABILITIES_REPLY = (
 )
 
 
+_ISSUE_WORDS = {"missing", "miss", "weak", "poor", "empty", "brief", "short", "incomplete", "bad"}
+_FIELD_WORDS = {"description", "descriptions", "seo", "tag", "tags", "title", "titles", "image", "images"}
+_REQUEST_FILLER = {
+    "can", "could", "would", "will", "you", "u", "please", "pls", "help", "me", "us", "to", "my", "our",
+    "the", "a", "an", "all", "of", "in", "on", "store", "and", "or", "also", "now",
+    "improve", "fix", "rewrite", "enhance", "optimize", "optimise", "generate", "write", "update", "correct",
+    "low", "quality", "alt", "text", "meta", "shop", "shopify", "catalog",
+}
+
+
+def _is_issue_only_request(value: str) -> bool:
+    """True for 'improve my missing weak description' style requests that name no product."""
+    tokens = re.findall(r"[a-z0-9]+", value or "")
+    if not tokens:
+        return False
+    if not (set(tokens) & _ISSUE_WORDS and set(tokens) & _FIELD_WORDS):
+        return False
+    return all(tok in _ISSUE_WORDS or tok in _FIELD_WORDS or tok in _REQUEST_FILLER for tok in tokens)
+
+
 def classify_message(message: str) -> str | None:
 
     value = normalize_message(message)
@@ -102,6 +122,13 @@ def classify_message(message: str) -> str | None:
         value,
     ):
         return "capabilities"
+
+    if (
+        _is_issue_only_request(value)
+        and re.search(r"\b(?:improve|fix|rewrite|enhance|optimi[sz]e|generate|write|update|correct)\b", value)
+        and not re.search(r"\bproduct\s*id\s*[:#]?\s*\d{6,}\b", value)
+    ):
+        return "catalog_improvement"
 
     # Deterministic read-only issue reports
     # 1. Bulk all-issues report request (read-only reporting)
@@ -243,7 +270,7 @@ def classify_message(message: str) -> str | None:
             r"\b(improve|rewrite|optimi[sz]e|fix|enhance|generate|suggest)\b",
             value,
         )
-        and re.search(r"\b(products|catalog|all affected|all incomplete|bulk)\b", value)
+        and (re.search(r"\b(products|catalog|all affected|all incomplete|bulk)\b", value) or _is_issue_only_request(value))
         and not names_product_after_for
         and not names_one_product_id
     )
