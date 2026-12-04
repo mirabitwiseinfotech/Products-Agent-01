@@ -454,7 +454,7 @@ def classify_product_intent(message: str) -> dict:
 
     # Combined / full revamp intent takes precedence when "all issues" or "all fields" or "all incomplete" is asked
     is_combined = bool(re.search(
-        r"\b(all fields|all issues|every issue|everything|complete|full revamp|total|entire|both|all incomplete products?|all incomplete)\b",
+        r"\b(all\s+catalog\s+fields|all\s+fields|all\s+issues|every\s+issue|everything|complete|full\s+revamp|total|entire|both|all\s+incomplete\s+products?|all\s+incomplete)\b",
         value,
     ) and re.search(
         r"\b(improve|update|fix|change|optimize|overhaul|revamp|resolve)\b",

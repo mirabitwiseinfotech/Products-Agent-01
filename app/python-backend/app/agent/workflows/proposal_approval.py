@@ -549,6 +549,49 @@ async def handle_pending_proposal(
                 "next_action": "merchant_decides_next_product",
             }
 
+            # If this combined proposal also includes a generated image pending approval,
+            # upload and verify it on Shopify using the existing image approval service.
+            target_prop = next(
+                (
+                    p
+                    for p in (updated_result.get("proposals") or [])
+                    if isinstance(p, dict) and p.get("proposal_id") == proposal_id
+                ),
+                None,
+            )
+            gen_img = target_prop.get("generated_image") if isinstance(target_prop, dict) else None
+            if (
+                isinstance(gen_img, dict)
+                and gen_img.get("image_id")
+                and not gen_img.get("shopify_uploaded")
+                and shopify_client is not None
+                and shop_domain
+            ):
+                try:
+                    from app.services.merchant_image_generator.service import (
+                        approve_and_apply_product_image,
+                    )
+                    from app.db.mongodb import proposal_collection
+
+                    img_apply_res = await approve_and_apply_product_image(
+                        image_id=gen_img["image_id"],
+                        product_id=str(gen_img.get("product_id") or target_prop.get("product_id") or ""),
+                        store_id=shop_domain,
+                        shopify_client=shopify_client,
+                    )
+                    gen_img["status"] = img_apply_res.get("status", "approved_applied")
+                    gen_img["shopify_uploaded"] = bool(img_apply_res.get("shopify_uploaded", True))
+                    gen_img["shopify_image_url"] = img_apply_res.get("shopify_image_url")
+                    gen_img["alt_text"] = img_apply_res.get("alt_text") or gen_img.get("alt_text")
+                    updated_result["image_approval_result"] = img_apply_res
+                    proposal_collection.update_one(
+                        {"proposal_id": proposal_id},
+                        {"$set": {"generated_image": gen_img}},
+                    )
+                except Exception as img_apply_exc:
+                    gen_img["status"] = "failed"
+                    updated_result["image_approval_error"] = str(img_apply_exc)
+
             claimed = transition_fn(
                 task_id=task_id,
                 expected_status="awaiting_proposal_approval",

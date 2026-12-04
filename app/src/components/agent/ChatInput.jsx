@@ -194,6 +194,23 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
     }
   }
 
+  const handleGenerateImages = async () => {
+    if (loading || disabled || selectedProducts.length === 0) return
+    const targets = [...selectedProducts]
+    setSelectedProducts([])
+    setScope('all')
+    setSearchQuery('')
+    setShowDropdown(false)
+    for (const prod of targets) {
+      const pid = String(prod.id || '').split('/').pop()
+      if (!pid) continue
+      await onSendMessage(`Generate actual product image for ${prod.title}`, {
+        scope: 'specific_product',
+        product_ids: [pid],
+      })
+    }
+  }
+
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
@@ -367,6 +384,9 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
                   setScope('all')
                   setSelectedProducts([])
                   setSearchQuery('')
+                  if (fields === 'images') {
+                    setFields('all')
+                  }
                 }}
               >
                 All Products
@@ -437,9 +457,19 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
                 pressed={fields === 'images'}
                 variant={fields === 'images' ? 'primary' : undefined}
                 icon={<ImageIcon size={14} />}
+                disabled={scope === 'all'}
                 onClick={() => setFields('images')}
               >
                 Images
+              </Button>
+              <Button
+                size="slim"
+                variant="primary"
+                icon={<ImageIcon size={14} />}
+                disabled={loading || disabled || selectedProducts.length === 0}
+                onClick={handleGenerateImages}
+              >
+                Generate Image
               </Button>
               <Button
                 size="slim"

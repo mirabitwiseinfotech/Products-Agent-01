@@ -39,6 +39,8 @@ async function proxyToBackend(request, params) {
     }
   }
 
+  const startedAt = Date.now();
+  init.signal = AbortSignal.timeout(95000); // reply before Cloudflare's 100s limit
   try {
     const backendRes = await fetch(targetUrl, init);
     const resContentType = backendRes.headers.get("content-type") || "application/json";
@@ -64,6 +66,12 @@ async function proxyToBackend(request, params) {
       headers: responseHeaders,
     });
   } catch {
+    if (Date.now() - startedAt >= 94000) {
+      return Response.json(
+        { detail: "The agent is taking longer than expected. It may still be working - check the saved result before trying again.", code: "AGENT_TIMEOUT" },
+        { status: 504 },
+      );
+    }
     return Response.json(
       {
         detail: "Python backend service is unreachable from the Shopify app server.",

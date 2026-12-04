@@ -167,6 +167,16 @@ async def confirm_merchant_task(
                 shop_domain=task_store,
                 application_id=application_id,
             )
+            try:
+                from app.agent.proposals.image_apply import apply_generated_image_for_proposal
+                _img_apply = await apply_generated_image_for_proposal(
+                    target_proposal_id, shopify_client=client, shop_domain=task_store
+                )
+                if isinstance(_img_apply, dict) and isinstance(approval_result, dict):
+                    approval_result = {**approval_result, "image_result": _img_apply}
+            except Exception:
+                pass
+
             product_title = approval_result.get("product_title") or prop_doc.get("product_title") or "Product"
             return {
                 "task_id": None,
@@ -279,6 +289,32 @@ async def confirm_merchant_task(
                             })
                         else:
                             updated_proposals.append(prop)
+
+                # Upload generated product images for proposals that were just approved and verified
+                _img_client = client
+                if _img_client is None and application_id and task_store:
+                    try:
+                        _img_client = get_shopify_client_for_store(application_id, task_store)
+                    except Exception:
+                        _img_client = None
+                try:
+                    from app.agent.proposals.image_apply import apply_generated_image_for_proposal
+                    for _i, _p in enumerate(updated_proposals):
+                        if not isinstance(_p, dict) or str(_p.get("status")) != "verified":
+                            continue
+                        _pid = str(_p.get("proposal_id") or _p.get("_id") or "")
+                        if not _pid:
+                            continue
+                        _img = await apply_generated_image_for_proposal(_pid, shopify_client=_img_client, shop_domain=task_store)
+                        if isinstance(_img, dict) and _img.get("image_id"):
+                            _p = {**_p, "generated_image": _img}
+                            if _img.get("upload_error"):
+                                _p["generated_image_error"] = _img["upload_error"]
+                            else:
+                                _p.pop("generated_image_error", None)
+                            updated_proposals[_i] = _p
+                except Exception:
+                    pass
 
                 # Check if there are remaining products in the ongoing batch job
                 remaining_products = task_res.get("remaining_products", 0)
@@ -584,6 +620,15 @@ async def confirm_merchant_task(
             application_id=application_id,
         )
 
+        _img_apply = None
+        try:
+            from app.agent.proposals.image_apply import apply_generated_image_for_proposal
+            _img_apply = await apply_generated_image_for_proposal(
+                target_proposal_id, shopify_client=client, shop_domain=task_store
+            )
+        except Exception:
+            _img_apply = None
+
         product_title = (
             task_res.get("current_product_title")
             or approval_result.get("product_title")
@@ -596,6 +641,8 @@ async def confirm_merchant_task(
                 if isinstance(prop, dict) and prop.get("proposal_id") == target_proposal_id:
                     updated_proposals.append({
                         **prop,
+                        "generated_image": _img_apply if isinstance(_img_apply, dict) and _img_apply.get("image_id") else prop.get("generated_image"),
+                        "generated_image_error": (_img_apply.get("upload_error") if isinstance(_img_apply, dict) and _img_apply.get("image_id") else prop.get("generated_image_error")),
                         "approval_status": "approved",
                         "lifecycle_status": "verified",
                         "status": "verified",

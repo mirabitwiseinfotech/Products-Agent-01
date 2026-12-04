@@ -121,6 +121,7 @@ def try_acquire_image_upload_lock(
     - "acquired": lock claimed, caller may proceed with Shopify upload
     - "already_applied": image was already uploaded and verified
     - "in_progress": another upload is currently active
+    - "rejected": the merchant rejected this image
     """
     try:
         object_id = ObjectId(file_id)
@@ -139,18 +140,24 @@ def try_acquire_image_upload_lock(
     metadata = doc.get("metadata") or {}
     if metadata.get("store_id") != norm_store:
         raise PermissionError("This image does not belong to this store.")
-    if str(metadata.get("product_id") or "").strip() != norm_product:
+    stored_product = str(metadata.get("product_id") or "").strip()
+    if stored_product.rstrip("/").split("/")[-1] != norm_product.rstrip("/").split("/")[-1]:
         raise ValueError("This image does not belong to the specified product.")
 
     if metadata.get("shopify_uploaded") and metadata.get("shopify_media_id"):
         return "already_applied", metadata
 
+    if metadata.get("approval_status") == "rejected":
+        return "rejected", metadata
+
     updated = _files_collection().find_one_and_update(
         {
             "_id": object_id,
             "metadata.store_id": norm_store,
-            "metadata.product_id": norm_product,
+            "metadata.product_id": stored_product,
             "metadata.shopify_uploaded": {"$ne": True},
+            # $and keeps the rejected check atomic with the lock claim.
+            "$and": [{"metadata.approval_status": {"$ne": "rejected"}}],
             "$or": [
                 {"metadata.approval_status": {"$ne": "uploading"}},
                 {"metadata.upload_started_at": {"$lt": stale_before}},

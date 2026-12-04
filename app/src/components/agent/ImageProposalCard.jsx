@@ -30,6 +30,8 @@ import {
   resolveImageUrl,
   isOptionB,
 } from '../../services/imageProposalService'
+import { generateProductImage } from '../../services/api'
+import GeneratedImagePreview from './GeneratedImagePreview'
 
 export function ImageProposalCard({
   proposal,
@@ -141,6 +143,24 @@ export function ImageProposalCard({
   const handleGenerateAnotherPrompt = () => {
     if (onSendMessage && !confirming) {
       onSendMessage(`Generate another prompt for ${productTitle}`)
+    }
+  }
+
+  const [generatingImage, setGeneratingImage] = useState(false)
+  const [generatedImageError, setGeneratedImageError] = useState(null)
+  const [generatedImageResult, setGeneratedImageResult] = useState(null)
+
+  const handleGenerateImage = async () => {
+    if (!imagePrompt || !productId || generatingImage || confirming) return
+    setGeneratingImage(true)
+    setGeneratedImageError(null)
+    try {
+      const res = await generateProductImage(imagePrompt, productId, productTitle)
+      setGeneratedImageResult(res)
+    } catch (err) {
+      setGeneratedImageError(err.message || 'Failed to generate image.')
+    } finally {
+      setGeneratingImage(false)
     }
   }
 
@@ -789,6 +809,14 @@ export function ImageProposalCard({
               <InlineStack gap="200" wrap>
                 <Button
                   variant="primary"
+                  onClick={handleGenerateImage}
+                  loading={generatingImage}
+                  disabled={!imagePrompt || !productId || confirming || generatingImage}
+                >
+                  {generatingImage ? 'Generating Image...' : 'Generate Image'}
+                </Button>
+
+                <Button
                   tone={copied ? 'success' : undefined}
                   icon={copied ? <Check size={14} /> : undefined}
                   onClick={handleCopyPrompt}
@@ -799,7 +827,7 @@ export function ImageProposalCard({
 
                 <Button
                   onClick={handleGenerateAnotherPrompt}
-                  disabled={confirming}
+                  disabled={confirming || generatingImage}
                 >
                   Generate Another Prompt
                 </Button>
@@ -811,6 +839,26 @@ export function ImageProposalCard({
                 )}
               </InlineStack>
             </InlineStack>
+
+            {generatedImageError && (
+              <Banner tone="critical" onDismiss={() => setGeneratedImageError(null)}>
+                <Text variant="bodySm">{generatedImageError}</Text>
+              </Banner>
+            )}
+
+            {generatedImageResult?.image_url && (
+              <GeneratedImagePreview
+                imageId={generatedImageResult.image_id}
+                imageUrl={generatedImageResult.image_url}
+                productId={generatedImageResult.product_id || productId}
+                productTitle={generatedImageResult.product_title || productTitle}
+                status={generatedImageResult.status || 'generated_pending_merchant_approval'}
+                shopifyUploaded={Boolean(generatedImageResult.shopify_uploaded)}
+                shopifyImageUrl={generatedImageResult.shopify_image_url || null}
+                altText={generatedImageResult.alt_text || altText || null}
+                onSendMessage={onSendMessage}
+              />
+            )}
 
             <InlineStack gap="150" blockAlign="center" wrap={false}>
               <Lightbulb size={14} />

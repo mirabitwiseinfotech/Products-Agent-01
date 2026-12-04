@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from app.core.config import settings
@@ -13,6 +14,7 @@ from app.agent.approval_history import (
     is_pending_proposals_question,
 )
 from app.agent.intent_router import classify_product_intent
+from app.agent.workflows.image_request_intent import is_actual_image_request
 from app.agent.workflows.conversational_intents import (
     _format_saved_proposal_details,
     _needs_filtered_audit_plan,
@@ -189,13 +191,13 @@ async def run_merchant_request(
     # Check if merchant is requesting actual AI image generation
     val_msg = (message or "").lower()
     is_actual_img = (
-        bool(re.search(
+        (is_actual_image_request(message) or bool(re.search(
             r"\b(actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?|renders?|shots?)|"
             r"(?:generate|create|produce|render|take)\s+(?:an?\s+)?actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?)|"
             r"generate\s+(?:an?\s+)?(?:product\s+)?image\s+using\s+(?:our\s+agent|local\s+ai|stable\s+diffusion|ai)|"
             r"regenerate\s+(?:the\s+|this\s+)?(?:product\s+)?(?:images?|photos?|photographs?))\b",
             val_msg,
-        ))
+        )))
         and not bool(re.search(r"\b(prompts?|image[\s-]*prompts?|photo[\s-]*prompts?)\b", val_msg))
     )
 
@@ -627,11 +629,15 @@ async def run_merchant_request(
                 "shopify_updated": False,
             }
 
-        except Exception:
-            reply = (
-                f"I couldn't generate the image for {product_title}. "
-                "Please check the Cloudflare configuration and backend logs."
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Product image generation failed.")
+            # RuntimeError messages come from the image generator and contain no secrets.
+            reason = (
+                str(exc)
+                if isinstance(exc, RuntimeError)
+                else "Please check the backend logs."
             )
+            reply = f"I couldn't generate the image for {product_title}. {reason}"
             result = {
                 "task_type": "actual_image_generation_failed",
                 "message": reply,
@@ -1376,7 +1382,11 @@ async def run_merchant_request(
 
     if target_fields:
         plan["target_fields"] = target_fields
-        if "descriptionHtml" in target_fields and "seo" in target_fields:
+        if len(target_fields) >= 3 or (
+            {"descriptionHtml", "seo", "tags", "title", "media"}.issubset(set(target_fields))
+        ):
+            plan["improvement_type"] = "combined"
+        elif "descriptionHtml" in target_fields and "seo" in target_fields:
             plan["improvement_type"] = "description_and_seo"
         elif "descriptionHtml" in target_fields:
             plan["improvement_type"] = "description"
@@ -1486,7 +1496,11 @@ async def run_merchant_request(
 
     if target_fields:
         plan["target_fields"] = target_fields
-        if "descriptionHtml" in target_fields and "seo" in target_fields:
+        if len(target_fields) >= 3 or (
+            {"descriptionHtml", "seo", "tags", "title", "media"}.issubset(set(target_fields))
+        ):
+            plan["improvement_type"] = "combined"
+        elif "descriptionHtml" in target_fields and "seo" in target_fields:
             plan["improvement_type"] = "description_and_seo"
         elif "descriptionHtml" in target_fields:
             plan["improvement_type"] = "description"

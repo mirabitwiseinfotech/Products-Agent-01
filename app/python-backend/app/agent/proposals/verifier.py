@@ -23,11 +23,23 @@ from app.schemas.shopify_connection import normalize_shop_domain
 def _normalize_comparable_value(value: Any) -> Any:
     if value is None:
         return ""
+    if isinstance(value, str):
+        import html as _html
+        import re as _re
+        text = _html.unescape(value)
+        text = _re.sub(r"</?(?:p|li|ul|ol|br|div|h[1-6]|tr|td)\b[^>]*>", " ", text, flags=_re.I)
+        text = _re.sub(r"<[^>]*>", "", text)
+        return _re.sub(r"\s+", " ", text).strip()
     return value
 
 
 def invalidate_audit_cache_for_product(saved_product: dict, resolved_store: str) -> None:
     """Refresh/invalidate cached catalog audit records after a verified Shopify product update."""
+    import threading as _th
+    if _th.current_thread().name != "audit-cache-refresh":
+        # best-effort cache refresh runs in the background so approvals never wait on MongoDB
+        _th.Thread(target=invalidate_audit_cache_for_product, args=(saved_product, resolved_store), name="audit-cache-refresh", daemon=True).start()
+        return
     try:
         from app.agent.audit_summary import summarize_catalog_results
         from app.agent.auditor import audit_product
@@ -38,6 +50,22 @@ def invalidate_audit_cache_for_product(saved_product: dict, resolved_store: str)
             return
 
         fresh_audit = audit_product(saved_product)
+        # Refresh only the newest audit snapshot (each is ~200 KB; touching all of them overloads MongoDB).
+        _latest = audit_collection.find_one({"store": resolved_store}, {"_id": 1}, sort=[("created_at", -1)])
+        if _latest is not None:
+            _now = datetime.now(timezone.utc)
+            audit_collection.update_one(
+                {"_id": _latest["_id"], "results.product_id": prod_id},
+                {"$set": {"results.$[elem]": fresh_audit, "updated_at": _now}},
+                array_filters=[{"elem.product_id": prod_id}],
+            )
+            _doc = audit_collection.find_one({"_id": _latest["_id"]})
+            if _doc and (_doc.get("results") or []):
+                audit_collection.update_one(
+                    {"_id": _doc["_id"]},
+                    {"$set": {**summarize_catalog_results(_doc["results"]), "stale": False, "updated_at": _now}},
+                )
+        return
         now = datetime.now(timezone.utc)
         audit_collection.update_many(
             {"store": resolved_store, "results.product_id": prod_id},
@@ -569,7 +597,7 @@ async def verify_proposal_update(
                 "field_results": comparisons,
                 "product": product,
             }
-        invalidate_audit_cache_for_product(product, store)
+        invalidate_audit_cache_for_product(product, resolved_store)
         return {
             "message": "Shopify values match the approved proposal. Update verified.",
             "approval_status": "approved",

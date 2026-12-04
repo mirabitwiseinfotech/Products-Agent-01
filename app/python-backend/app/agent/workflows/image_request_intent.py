@@ -11,12 +11,12 @@ _LEAD = (
 _VERB = r"(?:(?:re)?(?:gen\w*|e?nerat\w*|creat\w*|mak\w*|produc\w*|render\w*|draw\w*)|give me|get me|i want|i need|need|want)"
 _IMG = r"(?:imag\w*|imgs?|pics?|pictures?|photos?|photographs?|renders?)"
 _ACTUAL_PATTERN = re.compile(
-    rf"^(?:{_LEAD}\s+)*{_VERB}\b(?:\s+\w+){{0,4}}?\s+{_IMG}\b"
+    rf"^(?:{_LEAD}\s+)*{_VERB}\b(?:\s+\w+){{0,7}}?\s+{_IMG}\b"
 )
 _NOT_ACTUAL = re.compile(
     r"\b(?:prompts?|suggest\w*|ideas?|brief|concept|describe|description|tips?|advice|"
     r"recommend\w*|midjourney|dall-?e|imagen|external|improv\w*|audit|inspect|check|"
-    r"analy\w*|review|score|missing|alt|seo)\b"
+    r"analy\w*|review|score|missing|alt|seo|descriptions|without|audited)\b"
 )
 _PHOTO_CUES = (
     "photograph", "photography", "studio", "lighting", "background", "depth of field",

@@ -128,6 +128,29 @@ def _sync_chat_message_generated_image(
     )
 
 
+async def _find_reusable_media(graphql, media_id: str | None) -> str | None:
+    """Return media_id if Shopify still has it and it has not failed processing.
+
+    Lookup errors are raised on purpose: uploading again without knowing the
+    state of the earlier upload could create a duplicate.
+    """
+    if not media_id:
+        return None
+
+    query = """
+    query FindMedia($id: ID!) {
+        node(id: $id) {
+            ... on MediaImage { id status }
+        }
+    }
+    """
+    data = await graphql(query, {"id": media_id})
+    node = (data or {}).get("node")
+    if not node or node.get("status") == "FAILED":
+        return None
+    return media_id
+
+
 async def approve_and_apply_product_image(
     image_id: str,
     product_id: str,
@@ -170,6 +193,9 @@ async def approve_and_apply_product_image(
     if lock_state == "in_progress":
         raise RuntimeError("Image upload to Shopify is already in progress.")
 
+    if lock_state == "rejected":
+        raise ValueError("This image was rejected. Generate a new image instead.")
+
     try:
         image_bytes, img_meta = await run_in_threadpool(
             get_product_image,
@@ -198,24 +224,37 @@ async def approve_and_apply_product_image(
         product_title = str(product_node.get("title") or "Product").strip()
         alt_text = build_product_image_alt_text(product_title, img_meta.get("prompt"))
 
-        filename = f"{numeric_product_id}-{image_id}.jpg"
-        resource_url = await staged_upload_image(
+        # A previous attempt may have created the media and then failed or timed
+        # out. Reuse it so that a retry does not add a duplicate image.
+        media_id = await _find_reusable_media(
             shopify_client.graphql,
-            filename,
-            image_bytes,
-            mime_type="image/jpeg",
+            img_meta.get("shopify_media_id"),
         )
-
-        create_res = await create_product_media(
-            shopify_client.graphql,
-            normalize_product_id,
-            product_gid,
-            {"originalSource": resource_url, "altText": alt_text},
-        )
-        created_media = (create_res.get("media") or [None])[0]
-        media_id = (created_media or {}).get("id")
         if not media_id:
-            raise RuntimeError("Shopify productCreateMedia did not return a media ID.")
+            filename = f"{numeric_product_id}-{image_id}.jpg"
+            resource_url = await staged_upload_image(
+                shopify_client.graphql,
+                filename,
+                image_bytes,
+                mime_type="image/jpeg",
+            )
+
+            create_res = await create_product_media(
+                shopify_client.graphql,
+                normalize_product_id,
+                product_gid,
+                {"originalSource": resource_url, "altText": alt_text},
+            )
+            created_media = (create_res.get("media") or [None])[0]
+            media_id = (created_media or {}).get("id")
+            if not media_id:
+                raise RuntimeError("Shopify productCreateMedia did not return a media ID.")
+            await run_in_threadpool(
+                update_product_image_metadata,
+                image_id,
+                norm_store,
+                {"shopify_media_id": media_id},
+            )
 
         await wait_for_media_ready(shopify_client.graphql, media_id)
         await reorder_product_media(
@@ -307,6 +346,15 @@ async def reject_generated_product_image(
 
     if metadata.get("shopify_uploaded") and metadata.get("shopify_media_id"):
         raise RuntimeError("This image has already been applied to Shopify.")
+
+    if metadata.get("approval_status") == "uploading":
+        raise RuntimeError("Image upload to Shopify is already in progress.")
+
+    if metadata.get("shopify_media_id"):
+        raise RuntimeError(
+            "This image may already be on the Shopify product. "
+            "Approve it again to finish the upload."
+        )
 
     rejected_at = datetime.now(timezone.utc)
     await run_in_threadpool(

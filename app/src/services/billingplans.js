@@ -10,3 +10,6 @@ export const PLANS = [
 export const CREDITS = { answer: 8, search: 14 };
 
 export const getPlan = (id) => PLANS.find((p) => p.id === id);
+
+// Plans where the merchant can use their own Gemini API key
+export const BYO_GEMINI_PLAN_KEYS = ["pro"];

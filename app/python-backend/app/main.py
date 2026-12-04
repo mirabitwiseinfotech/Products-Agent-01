@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.merchant_image_routes import router as merchant_image_router
 from app.core.config import settings
 from app.db.mongodb import init_db_indexes
-
+from app.collection_seo import router as collection_seo_router
 from app.api.v1.routes import router
 from app.api.v1.agent_chat import router as agent_chat_router
 from app.api.v1.connections import router as connections_router
@@ -30,6 +30,17 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+# Pro plan: per-request merchant Gemini key (app/core/byo_gemini_key.py)
+from app.core.byo_gemini_key import ByoGeminiKeyMiddleware, install_client_override
+app.add_middleware(ByoGeminiKeyMiddleware)
+from app.key_usage.plan_context import PlanKeyMiddleware
+app.add_middleware(PlanKeyMiddleware)
+install_client_override()
+from app.key_usage.context import ShopContextMiddleware
+from app.key_usage.router import router as gemini_key_usage_router
+from app.key_usage.token_router import router as ai_usage_router
+app.add_middleware(ShopContextMiddleware)
 
 # Cross-origin access: allow configured production origins and any local dev origin on localhost/127.0.0.1
 configured_origins = [
@@ -91,6 +102,28 @@ app.include_router(
     prefix="/api/v1",
 )
 
+
+# Gemini key usage dashboard API (Pro plan)
+app.include_router(
+    gemini_key_usage_router,
+    prefix="/api/v1",
+)
+
+# AI token usage table (billing page)
+app.include_router(
+    ai_usage_router,
+    prefix="/api/v1",
+)
+# Collections page: SEO proposals + audit/undo history
+app.include_router(
+    collection_seo_router,
+    prefix="/api/v1",
+)
+# Collections page: SEO proposals + audit/undo history
+app.include_router(
+    collection_seo_router,
+    prefix="/api/v1",
+)
 
 @app.get("/")
 async def root():

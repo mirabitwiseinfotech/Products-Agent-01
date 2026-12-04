@@ -9,3 +9,5 @@ rich
 google-genai
 python-dotenv
 cryptography>=42.0.0
+pandas==3.1.2
+numpy==2.5.5

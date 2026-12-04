@@ -30,4 +30,10 @@ def generate(prompt, *, base_url, model, timeout_seconds=30):
     text = result.get("response") if isinstance(result, dict) else None
     if not isinstance(text, str) or not text.strip():
         raise RuntimeError("Ollama returned an empty response.")
+    try:  # token-capture
+        from app.key_usage import token_capture
+
+        token_capture.from_ollama(result)
+    except Exception:
+        pass
     return text.strip()

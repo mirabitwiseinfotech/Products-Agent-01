@@ -16,6 +16,7 @@ export default function GeneratedImagePreview({
   shopifyUploaded = false,
   shopifyImageUrl = null,
   altText = null,
+  onSendMessage,
 }) {
   const [displayUrl, setDisplayUrl] = useState(null)
   const [loadError, setLoadError] = useState(null)
@@ -105,7 +106,7 @@ export default function GeneratedImagePreview({
     : isApproved
       ? { tone: 'success', label: 'Applied as featured image' }
       : isRejected
-        ? { tone: 'subdued', label: 'Rejected' }
+        ? { tone: 'critical', label: 'Rejected' }
         : { tone: 'attention', label: 'Pending merchant approval' }
 
   return (
@@ -186,6 +187,22 @@ export default function GeneratedImagePreview({
             </Text>
           </Banner>
         )}
+
+        <InlineStack gap="200" wrap>
+          {displayUrl && (
+            <Button url={displayUrl} download={`${resolvedImageId || 'generated-image'}.jpg`}>
+              Download
+            </Button>
+          )}
+          {onSendMessage && productTitle !== 'Product' && (
+            <Button
+              disabled={Boolean(submitting)}
+              onClick={() => onSendMessage(`Regenerate image for ${productTitle}`)}
+            >
+              Regenerate
+            </Button>
+          )}
+        </InlineStack>
 
         {isPending && resolvedImageId && productId && (
           <InlineStack gap="200" wrap>

@@ -237,7 +237,7 @@ export function MissingProductsCard({
                         >
                           {missingImg ? 'Image Prompt' : 'Image'}
                         </Button>
-                        {missingImg && (
+                        {(
                           <Button
                             size="micro"
                             variant="primary"

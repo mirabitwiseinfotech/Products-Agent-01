@@ -15,6 +15,7 @@ from app.services.merchant_image_generator.mongodb_storage import (
 )
 from app.services.merchant_image_generator.service import (
     approve_and_apply_product_image,
+    generate_and_store_product_image,
     reject_generated_product_image,
 )
 
@@ -87,6 +88,50 @@ async def get_merchant_generated_image(
 
 class ImageDecisionRequest(BaseModel):
     product_id: str
+
+
+class GenerateImageRequest(BaseModel):
+    prompt: str
+    product_id: str
+    product_title: str | None = None
+
+
+@router.post("/generate")
+async def generate_merchant_product_image(
+    payload: GenerateImageRequest,
+    context: StoreContext = Depends(tasks_confirm_context),
+):
+    """Generate a product image using Cloudflare FLUX and store it in MongoDB GridFS."""
+    if not context.shop_domain:
+        raise HTTPException(
+            status_code=403,
+            detail="No authenticated Shopify store is available.",
+        )
+
+    try:
+        result = await generate_and_store_product_image(
+            prompt=payload.prompt,
+            store_id=context.shop_domain,
+            product_id=payload.product_id,
+        )
+        image_id = result["file_id"]
+        return {
+            "success": True,
+            "image_id": image_id,
+            "image_url": f"/api/v1/merchant-images/{image_id}",
+            "product_id": result["product_id"],
+            "product_title": payload.product_title or "Product",
+            "status": result.get("status", "generated_pending_merchant_approval"),
+            "shopify_uploaded": False,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception as exc:
+        logger.exception("Product image generation failed.")
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc) or "Could not generate product image.",
+        ) from None
 
 
 @router.post("/{image_id}/approve")

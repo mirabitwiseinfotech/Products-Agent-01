@@ -89,12 +89,28 @@ async function request(method, path, { params, data, headers = {}, signal } = {}
   }
 
   if (!response.ok) {
+    const rawDetail = typeof responseData?.detail === 'string' ? responseData.detail : ''
+    if (response.status === 524 || response.status === 504 || /^\s*<(!doctype|html)/i.test(rawDetail)) {
+      const timeoutErr = new Error('The agent is taking longer than expected. It may still be working - check the saved result before trying again.')
+      timeoutErr.isTimeout = true
+      timeoutErr.response = { status: response.status, data: { detail: timeoutErr.message } }
+      throw timeoutErr
+    }
     const err = new Error(responseData?.detail || `Request failed with status ${response.status}`)
     err.response = {
       status: response.status,
       data: responseData,
     }
     throw err
+  }
+
+  if (typeof window !== 'undefined' && method !== 'GET' && /\/(agent-chat|merchant-images\/generate|report)/.test(path)) {
+    window.dispatchEvent(new CustomEvent('ai-usage-updated'))
+    try {
+      window.localStorage?.setItem('ai_usage_last_updated', String(Date.now()))
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
   }
 
   return responseData
@@ -267,8 +283,14 @@ export const fetchGeneratedProductImage = async (imageUrl) => {
   }
 
   const url = new URL(imageUrl, window.location.origin)
+  let normalizedPath = url.pathname
+  if (normalizedPath.startsWith('/api/merchant-images/')) {
+    normalizedPath = normalizedPath.replace('/api/merchant-images/', '/api/v1/merchant-images/')
+  } else if (normalizedPath.startsWith('/merchant-images/')) {
+    normalizedPath = `/api/v1${normalizedPath}`
+  }
 
-  if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/v1/merchant-images/')) {
+  if (!normalizedPath.startsWith('/api/v1/merchant-images/')) {
     throw new Error('Invalid generated image URL.')
   }
 
@@ -279,7 +301,7 @@ export const fetchGeneratedProductImage = async (imageUrl) => {
     headers.Authorization = `Bearer ${token}`
   }
 
-  const response = await fetch(url.pathname + url.search, {
+  const response = await fetch(normalizedPath + url.search, {
     method: 'GET',
     headers,
     credentials: 'same-origin',
@@ -320,5 +342,21 @@ export const rejectGeneratedProductImage = async (imageId, productId) => {
   }
   return request('POST', `/merchant-images/${encodeURIComponent(String(imageId).trim())}/reject`, {
     data: { product_id: String(productId).trim() },
+  })
+}
+
+export const generateProductImage = async (prompt, productId, productTitle = '') => {
+  if (!prompt || !String(prompt).trim()) {
+    throw new Error('An image prompt is required.')
+  }
+  if (!productId || !String(productId).trim()) {
+    throw new Error('Product ID is required.')
+  }
+  return request('POST', '/merchant-images/generate', {
+    data: {
+      prompt: String(prompt).trim(),
+      product_id: String(productId).trim(),
+      product_title: productTitle ? String(productTitle).trim() : '',
+    },
   })
 }

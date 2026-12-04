@@ -876,11 +876,13 @@ async def prepare_description_proposal(
         fields_to_change = {"descriptionHtml", "media"}
     elif effective_improvement in {"description_and_seo", "description_seo"}:
         fields_to_change = {"descriptionHtml", "seo"}
-    elif effective_improvement in {"combined", "all"}:
+    elif effective_improvement in {"combined", "all", "improve_all", "improve_all_issues"}:
         fields_to_change = {"descriptionHtml", "seo", "tags", "title", "media"}
     elif not fields_to_change:
         msg_lower = (message or "").lower()
-        if re.search(r"\b(description|descriptions|copy|writeup)\b", msg_lower) and not re.search(r"\b(seo|meta|all|everything)\b", msg_lower):
+        if re.search(r"\b(all issues|all catalog fields|all fields|everything|improve all)\b", msg_lower):
+            fields_to_change = {"descriptionHtml", "seo", "tags", "title", "media"}
+        elif re.search(r"\b(description|descriptions|copy|writeup)\b", msg_lower) and not re.search(r"\b(seo|meta|all|everything)\b", msg_lower):
             fields_to_change = {"descriptionHtml"}
         elif re.search(r"\b(seo|meta|search engine)\b", msg_lower) and not re.search(r"\b(description|descriptions|copy|writeup|all|everything)\b", msg_lower):
             fields_to_change = {"seo"}
@@ -1000,10 +1002,10 @@ async def prepare_description_proposal(
                 f"Product already has existing product photography ({len(existing_images)} images)."
             )
 
-    # Preserve healthy tags when product already has 3 or more relevant tags
+    # Preserve healthy tags when product already has 5 or more relevant tags
     current_tags_count = len(product.get("tags") or [])
     if "tags" in fields_to_change and not is_force_rewrite:
-        if current_tags_count >= 3:
+        if current_tags_count >= 5:
             fields_to_change.discard("tags")
             already_good_explanations.append(
                 f"Product already has {current_tags_count} relevant tags."
@@ -1134,6 +1136,21 @@ async def prepare_description_proposal(
             except Exception:
                 pass
 
+        _used_general_knowledge = False
+        if shopify_only_draft:
+            try:
+                from app.agent_guides.description.rich_writer import generate_rich_description
+                _rich_html = await generate_rich_description(
+                    product, message=message, store_profile=store_profile, active_rules=active_rules
+                )
+                if _rich_html and is_meaningful_description_improvement(
+                    current_values.get("descriptionHtml") or "", _rich_html
+                ):
+                    new_description = _rich_html
+                    _used_general_knowledge = True
+            except Exception:
+                pass
+
         if new_description:
             new_description_html = (
                 new_description
@@ -1147,7 +1164,7 @@ async def prepare_description_proposal(
             if new_description_html and new_description_html != current_values["descriptionHtml"] and is_meaningful:
                 proposed_updates["descriptionHtml"] = new_description_html
                 field_reasons["descriptionHtml"] = (
-                    "AI-drafted using only facts present in the Shopify product record."
+                    ("AI-drafted from the Shopify product record plus general product knowledge. Please review before approving." if _used_general_knowledge else "AI-drafted using only facts present in the Shopify product record.")
                     if shopify_only_draft
                     else "Uses the existing description and validated, product-matched facts only."
                 )
@@ -1290,7 +1307,7 @@ async def prepare_description_proposal(
                 or "AI prompt generated for external product photography."
             )
 
-    is_image_only = effective_improvement == "image" or fields_to_change == ["media"]
+    is_image_only = effective_improvement == "image" or fields_to_change == {"media"}
     if not proposed_updates and not is_image_only:
         raise ValueError(
             "No safe field changes can be prepared from the available verified information. "
@@ -1299,8 +1316,8 @@ async def prepare_description_proposal(
 
     # Before-and-after comparison summary
     before_and_after = {}
-    if is_image_only:
-        gen_prompt_str = image_result.get("generation_prompt", "") if "image_result" in locals() else ""
+    if "media" in fields_to_change and "image_result" in locals() and image_result.get("generation_prompt"):
+        gen_prompt_str = image_result.get("generation_prompt", "")
         before_and_after["media"] = {
             "before": current_values.get("media", {}),
             "prompt": gen_prompt_str,

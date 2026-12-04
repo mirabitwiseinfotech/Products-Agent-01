@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import {
   Badge,
   Banner,
@@ -8,10 +9,12 @@ import {
   Divider,
   InlineGrid,
   InlineStack,
+  Spinner,
   Text,
   Thumbnail,
 } from '@shopify/polaris'
 import { Check, X } from 'lucide-react'
+import { fetchGeneratedProductImage } from '../../services/api'
 
 export function ProposalCard({
   proposal,
@@ -19,6 +22,34 @@ export function ProposalCard({
   onConfirm,
   confirming = false,
 }) {
+  const generatedImage = proposal?.generated_image || null
+  const generatedImageUrl = generatedImage?.image_url || null
+  const [genPreviewUrl, setGenPreviewUrl] = useState(null)
+  const [genPreviewError, setGenPreviewError] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    let objectUrl = null
+    setGenPreviewUrl(null)
+    setGenPreviewError(null)
+    if (!generatedImageUrl) return undefined
+
+    fetchGeneratedProductImage(generatedImageUrl)
+      .then((url) => {
+        objectUrl = url
+        if (active) setGenPreviewUrl(url)
+        else URL.revokeObjectURL(url)
+      })
+      .catch((err) => {
+        if (active) setGenPreviewError(err?.message || 'Unable to load generated image.')
+      })
+
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [generatedImageUrl])
+
   if (!proposal) return null
 
   const updates = proposal.proposed_updates || {}
@@ -28,7 +59,7 @@ export function ProposalCard({
   const genStatus = (proposal.status || '').toLowerCase()
 
   // Never render an approval card when there are no safe proposed field updates
-  if (targetFields.length === 0 || approval === 'needs_information' || lifecycle === 'needs_information') {
+  if ((targetFields.length === 0 && !generatedImage) || approval === 'needs_information' || lifecycle === 'needs_information') {
     return null
   }
 
@@ -674,6 +705,52 @@ export function ProposalCard({
             </Box>
           )}
 
+          {/* 5. Generated Product Image Preview (for combined Improve All Catalog Fields) */}
+          {(generatedImage || proposal.generated_image_error) && (
+            <Box background="bg-surface-secondary" padding="200" borderRadius="100">
+              <BlockStack gap="200">
+                <InlineStack align="space-between" blockAlign="center" wrap>
+                  <Text variant="headingXs" as="h4">
+                    Generated Product Image (Cloudflare FLUX)
+                  </Text>
+                  <Badge tone={generatedImage?.shopify_uploaded ? 'success' : 'attention'}>
+                    {generatedImage?.shopify_uploaded ? 'Uploaded to Shopify' : 'Pending Approval'}
+                  </Badge>
+                </InlineStack>
+                {proposal.generated_image_error && (
+                  <Banner tone="warning">
+                    <Text variant="bodySm">{proposal.generated_image_error}</Text>
+                  </Banner>
+                )}
+                {generatedImageUrl && !genPreviewUrl && !genPreviewError && (
+                  <InlineStack gap="200" blockAlign="center">
+                    <Spinner size="small" />
+                    <Text variant="bodyXs" tone="subdued">Loading generated image preview...</Text>
+                  </InlineStack>
+                )}
+                {genPreviewError && (
+                  <Banner tone="critical">
+                    <Text variant="bodySm">{genPreviewError}</Text>
+                  </Banner>
+                )}
+                {(genPreviewUrl || generatedImage?.shopify_image_url) && (
+                  <Box maxWidth="240px">
+                    <img
+                      src={genPreviewUrl || generatedImage.shopify_image_url}
+                      alt={generatedImage?.alt_text || proposal.product_title || 'Generated product image'}
+                      style={{ width: '100%', borderRadius: '8px', display: 'block', objectFit: 'cover' }}
+                    />
+                  </Box>
+                )}
+                {generatedImage?.alt_text && (
+                  <Text variant="bodyXs" tone="subdued">
+                    <strong>Alt Text:</strong> {generatedImage.alt_text}
+                  </Text>
+                )}
+              </BlockStack>
+            </Box>
+          )}
+
           {/* Action Gate */}
           {isPending && onConfirm && (
             <>
@@ -690,7 +767,9 @@ export function ProposalCard({
                     loading={confirming}
                     disabled={confirming}
                   >
-                    Approve & Apply to Shopify
+                    {proposal.improvement_type === 'combined' || generatedImage
+                      ? 'Approve & Apply All to Shopify'
+                      : 'Approve & Apply to Shopify'}
                   </Button>
                   <Button
                     tone="critical"

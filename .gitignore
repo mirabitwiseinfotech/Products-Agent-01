@@ -46,3 +46,8 @@ app/python-backend/check*.txt
 
 _backup/
 *.bak
+_key_usage_backup/
+
+*.prepatch
+*.bak
+app/image_files.zip

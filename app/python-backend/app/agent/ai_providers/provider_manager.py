@@ -169,6 +169,11 @@ class ProviderManager:
         result = []
 
         for item in (*configured, *discovered):
+            if item not in configured and any(
+                word in str(item.get("model", "")).lower()
+                for word in ("image", "deep-research", "antigravity", "banana", "tts", "embedding", "live", "whisper", "guard")
+            ):
+                continue
             identity = (item.get("api_key"), item["model"])
 
             if identity not in seen:
@@ -178,6 +183,7 @@ class ProviderManager:
         return tuple(result)
 
     def generate_text(self, prompt):
+        deadline = time.monotonic() + 60  # stop trying more models after 60s in total
         failures = []
 
         for provider in PROVIDER_ORDER:
@@ -210,6 +216,9 @@ class ProviderManager:
 
                 attempted = True
 
+                if time.monotonic() > deadline:
+                    failures.append({"provider": provider, "category": "timeout"})
+                    raise ProviderGenerationError(failures)
                 result, failure = self._try_combination(
                     provider,
                     prompt,
@@ -366,8 +375,10 @@ class ProviderManager:
             try:
                 res = self.generators[provider](prompt, **kwargs)
                 latency_ms = int((time.perf_counter() - t0) * 1000)
+                print(f"[ai-call] {time.strftime('%H:%M:%S')} {provider} {combination.get('model')} {latency_ms}ms", flush=True)
                 try:
                     from app.services.ai_usage_service import record_ai_usage
+                    from app.key_usage.context import usage_extra
                     record_ai_usage(
                         provider=provider,
                         model=combination.get("model", "default"),
@@ -375,6 +386,7 @@ class ProviderManager:
                         completion=str(res) if res else "",
                         latency_ms=latency_ms,
                         success=True,
+                        **usage_extra(provider, res),
                     )
                 except Exception:
                     pass
@@ -385,11 +397,13 @@ class ProviderManager:
 
             except Exception as exc:
                 latency_ms = int((time.perf_counter() - t0) * 1000)
+                print(f"[ai-call] {time.strftime('%H:%M:%S')} {provider} {combination.get('model')} {latency_ms}ms", flush=True)
                 classified = classify_provider_error(exc)
 
                 if not classified.retryable or retries <= 0:
                     try:
                         from app.services.ai_usage_service import record_ai_usage
+                        from app.key_usage.context import usage_extra
                         record_ai_usage(
                             provider=provider,
                             model=combination.get("model", "default"),
@@ -397,6 +411,7 @@ class ProviderManager:
                             latency_ms=latency_ms,
                             success=False,
                             error_category=classified.category,
+                            **usage_extra(provider),
                         )
                     except Exception:
                         pass

@@ -62,6 +62,9 @@ def record_ai_usage(
     success: bool = True,
     error_category: str | None = None,
     credential_source: str = "platform",
+    feature: str | None = None,
+    request_id: str | None = None,  # token-capture
+    tokens_estimated: bool = False,  # token-capture
 ) -> dict[str, Any]:
     """Record an AI provider interaction in MongoDB."""
     p_lower = str(provider).lower()
@@ -82,12 +85,16 @@ def record_ai_usage(
             normalized_store = str(shop_domain).strip().lower()
 
     record = {
-        "application_id": application_id or settings.DEFAULT_APPLICATION_ID,
+        "application_id": application_id or getattr(settings, "DEFAULT_APPLICATION_ID", "default"),
         "shop_domain": normalized_store or getattr(settings, "SHOPIFY_STORE_DOMAIN", "global"),
         "provider": p_lower,
         "model": model,
         "is_local": is_local,
         "credential_source": credential_source,
+        "feature": feature,
+        "plan_key": _current_plan_key(),
+        "request_id": request_id,  # token-capture
+        "tokens_estimated": tokens_estimated,  # token-capture
         "prompt_tokens": p_tokens,
         "completion_tokens": c_tokens,
         "total_tokens": total_tokens,
@@ -302,3 +309,207 @@ def save_merchant_credentials(application_id: str, credentials: dict[str, Any]) 
         upsert=True,
     )
     return {"message": "Credentials saved securely.", "success": True}
+
+
+# --- token-usage-table (added) ---
+def _period_start(days: int, tz_offset_minutes: int = 0) -> datetime:
+    from datetime import timedelta
+
+    now_utc = datetime.now(timezone.utc)
+    if days == 1:
+        offset = timedelta(minutes=int(tz_offset_minutes or 0))
+        local_now = now_utc - offset
+        local_midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return local_midnight + offset
+    return now_utc - timedelta(days=days)
+
+
+def get_token_usage_table(
+    shop_domain: str | None = None,
+    days: int = 30,
+    feature: str | None = "agent-chat",
+    include_own_key: bool = False,
+    tz_offset_minutes: int = 0,
+) -> dict[str, Any]:
+    """Tokens per provider/model for the billing page, plus answers and average tokens per answer."""
+    since = _period_start(days, tz_offset_minutes)
+    match: dict[str, Any] = {"created_at": {"$gte": since}}
+    if feature:
+        match["feature"] = feature
+    if shop_domain:
+        try:
+            match["shop_domain"] = normalize_shop_domain(shop_domain)
+        except Exception:
+            match["shop_domain"] = str(shop_domain).strip().lower()
+
+    if not include_own_key:
+        match["credential_source"] = {"$ne": "merchant"}
+
+    rows: list[dict[str, Any]] = []
+    answers = 0
+    app_key_answers = 0
+    answer_tokens = 0
+    try:
+        for r in ai_usage_collection.aggregate([
+            {"$match": match},
+            {"$group": {
+                "_id": {
+                    "provider": "$provider",
+                    "model": "$model",
+                    "credential_source": "$credential_source",
+                },
+                "requests": {"$sum": 1},
+                "failed": {"$sum": {"$cond": [{"$eq": ["$success", False]}, 1, 0]}},
+                "prompt_tokens": {"$sum": "$prompt_tokens"},
+                "completion_tokens": {"$sum": "$completion_tokens"},
+                "total_tokens": {"$sum": "$total_tokens"},
+                "estimated_cost_usd": {"$sum": "$estimated_cost_usd"},
+                "last_used": {"$max": "$created_at"},
+            }},
+            {"$sort": {"total_tokens": -1}},
+        ]):
+            key = r["_id"]
+            rows.append({
+                "provider": key.get("provider"),
+                "model": key.get("model"),
+                "key_source": key.get("credential_source"),
+                "requests": r["requests"],
+                "failed": r["failed"],
+                "prompt_tokens": r["prompt_tokens"],
+                "completion_tokens": r["completion_tokens"],
+                "total_tokens": r["total_tokens"],
+                "estimated_cost_usd": round(r["estimated_cost_usd"], 4),
+                "last_used": (r["last_used"].replace(tzinfo=timezone.utc) if r["last_used"].tzinfo is None else r["last_used"]).isoformat() if r.get("last_used") else None,
+            })
+        id_match = {**match, "success": True, "request_id": {"$nin": [None, ""]}}
+        answers = len(ai_usage_collection.distinct("request_id", id_match))
+        app_key_answers = len(
+            ai_usage_collection.distinct("request_id", {**id_match, "credential_source": {"$ne": "merchant"}})
+        )
+        tok = list(ai_usage_collection.aggregate([
+            {"$match": {**match, "request_id": {"$nin": [None, ""]}}},
+            {"$group": {"_id": None, "t": {"$sum": "$total_tokens"}}},
+        ]))
+        answer_tokens = tok[0]["t"] if tok else 0
+    except Exception as exc:
+        logger.warning(f"Could not build token usage table: {exc}")
+
+    total_tokens = sum(x["total_tokens"] for x in rows)
+    return {
+        "days": days,
+        "rows": rows,
+        "total_tokens": total_tokens,
+        "total_requests": sum(x["requests"] for x in rows),
+        "answers": answers,
+        "app_key_answers": app_key_answers,
+        "avg_tokens_per_answer": int(answer_tokens / answers) if answers else 0,
+    }
+
+# --- token-usage-table-fast (added) ---
+def get_token_usage_table_fast(
+    shop_domain: str | None = None,
+    days: int = 30,
+    feature: str | None = "agent-chat",
+    include_own_key: bool = False,
+    tz_offset_minutes: int = 0,
+) -> dict[str, Any]:
+    """Same result as get_token_usage_table, using one database round trip."""
+    since = _period_start(days, tz_offset_minutes)
+    match: dict[str, Any] = {"created_at": {"$gte": since}}
+    if feature:
+        match["feature"] = feature
+    if shop_domain:
+        try:
+            match["shop_domain"] = normalize_shop_domain(shop_domain)
+        except Exception:
+            match["shop_domain"] = str(shop_domain).strip().lower()
+    if not include_own_key:
+        match["credential_source"] = {"$ne": "merchant"}
+
+    has_id = {"request_id": {"$nin": [None, ""]}}
+    rows: list[dict[str, Any]] = []
+    answers = 0
+    app_key_answers = 0
+    answer_tokens = 0
+    try:
+        out = list(ai_usage_collection.aggregate([
+            {"$match": match},
+            {"$facet": {
+                "rows": [
+                    {"$group": {
+                        "_id": {
+                            "provider": "$provider",
+                            "model": "$model",
+                            "credential_source": "$credential_source",
+                        },
+                        "requests": {"$sum": 1},
+                        "failed": {"$sum": {"$cond": [{"$eq": ["$success", False]}, 1, 0]}},
+                        "prompt_tokens": {"$sum": "$prompt_tokens"},
+                        "completion_tokens": {"$sum": "$completion_tokens"},
+                        "total_tokens": {"$sum": "$total_tokens"},
+                        "estimated_cost_usd": {"$sum": "$estimated_cost_usd"},
+                        "last_used": {"$max": "$created_at"},
+                    }},
+                    {"$sort": {"total_tokens": -1}},
+                ],
+                "answers": [
+                    {"$match": {"success": True, **has_id}},
+                    {"$group": {
+                        "_id": "$request_id",
+                        "app": {"$max": {"$cond": [{"$eq": ["$credential_source", "merchant"]}, 0, 1]}},
+                    }},
+                    {"$group": {"_id": None, "n": {"$sum": 1}, "app": {"$sum": "$app"}}},
+                ],
+                "tokens": [
+                    {"$match": has_id},
+                    {"$group": {"_id": None, "t": {"$sum": "$total_tokens"}}},
+                ],
+            }},
+        ]))
+        facet = out[0] if out else {}
+        for r in facet.get("rows", []):
+            key = r["_id"]
+            last = r.get("last_used")
+            if last is not None and last.tzinfo is None:
+                last = last.replace(tzinfo=timezone.utc)
+            rows.append({
+                "provider": key.get("provider"),
+                "model": key.get("model"),
+                "key_source": key.get("credential_source"),
+                "requests": r["requests"],
+                "failed": r["failed"],
+                "prompt_tokens": r["prompt_tokens"],
+                "completion_tokens": r["completion_tokens"],
+                "total_tokens": r["total_tokens"],
+                "estimated_cost_usd": round(r["estimated_cost_usd"], 4),
+                "last_used": last.isoformat() if last else None,
+            })
+        a = facet.get("answers") or []
+        if a:
+            answers = a[0]["n"]
+            app_key_answers = a[0]["app"]
+        tk = facet.get("tokens") or []
+        if tk:
+            answer_tokens = tk[0]["t"]
+    except Exception as exc:
+        logger.warning(f"Could not build token usage table: {exc}")
+
+    total_tokens = sum(x["total_tokens"] for x in rows)
+    return {
+        "days": days,
+        "rows": rows,
+        "total_tokens": total_tokens,
+        "total_requests": sum(x["requests"] for x in rows),
+        "answers": answers,
+        "app_key_answers": app_key_answers,
+        "avg_tokens_per_answer": int(answer_tokens / answers) if answers else 0,
+    }
+
+# --- plan-key-capture (added) ---
+def _current_plan_key():
+    """Billing plan of the request being handled, or None when unknown."""
+    try:
+        from app.key_usage.plan_context import get_current_plan_key
+        return get_current_plan_key()
+    except Exception:
+        return None

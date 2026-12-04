@@ -469,6 +469,7 @@ export function ChatMessage({
                       shopifyUploaded={result.generated_image.shopify_uploaded}
                       shopifyImageUrl={result.generated_image.shopify_image_url}
                       altText={result.generated_image.alt_text}
+                      onSendMessage={onSendMessage}
                     />
                   </Box>
                 )}
@@ -732,8 +733,21 @@ export function ChatMessage({
 
                 {/* Inline Proposal Review Cards */}
                 {hasInlineProposal && proposals.map((prop, idx) => {
-                  const isImage = prop.improvement_type === 'image' || (prop.target_fields && prop.target_fields.length === 1 && prop.target_fields[0] === 'media') || Boolean(prop.proposed_updates?.media)
-                  if (isImage) {
+                  const hasTextUpdates = Boolean(
+                    prop.proposed_updates &&
+                    Object.keys(prop.proposed_updates).some((k) => k !== 'media')
+                  )
+                  const hasImagePromptOrMedia = Boolean(
+                    prop.generation_prompt ||
+                    prop.prompt ||
+                    prop.proposed_updates?.media
+                  )
+                  const isImageOnly =
+                    prop.improvement_type === 'image' ||
+                    (prop.target_fields && prop.target_fields.length === 1 && prop.target_fields[0] === 'media') ||
+                    (Boolean(prop.proposed_updates?.media) && !hasTextUpdates)
+
+                  if (isImageOnly) {
                     return (
                       <ImageProposalCard
                         key={prop.proposal_id || idx}

@@ -473,6 +473,11 @@ export default function AgentChatPage() {
           .map((f) => [String(f.proposal_id), f])
       );
       const singleVerified = data?.result?.verified === true || data?.status === "approved";
+      const returnedMap = new Map(
+        (Array.isArray(data?.result?.proposals) ? data.result.proposals : [])
+          .filter((r) => r?.proposal_id)
+          .map((r) => [String(r.proposal_id), r])
+      );
       const nextFallbackStatus = approved
         ? (singleVerified ? "approved" : (data?.result?.approval_status || "failed"))
         : "declined";
@@ -498,6 +503,13 @@ export default function AgentChatPage() {
           }
           const updatedProposals = existingProposals.map((p) => {
             const pid = String(p?.proposal_id || p?.id || "");
+            if (returnedMap.has(pid) && !failedMap.has(pid)) {
+              const returned = returnedMap.get(pid);
+              const returnedState = String(returned?.status || returned?.lifecycle_status || returned?.approval_status || "").toLowerCase();
+              if (["verified", "approved", "applied", "declined", "rejected"].includes(returnedState)) {
+                return { ...p, ...returned };
+              }
+            }
             if (approvedMap.has(pid)) {
               const info = approvedMap.get(pid);
               return { ...p, approval_status: "approved", status: "verified", verified: info?.verified !== false };
@@ -507,7 +519,7 @@ export default function AgentChatPage() {
               return { ...p, approval_status: "failed", status: "failed", verified: false, error: info?.error };
             }
             if (targetIds.size > 0 ? targetIds.has(pid) : matchesTask && (p?.approval_status === "pending" || !p?.approval_status)) {
-              return { ...p, approval_status: nextFallbackStatus, verified: nextFallbackStatus === "approved" };
+              return { ...p, approval_status: nextFallbackStatus, lifecycle_status: approved && singleVerified ? "verified" : nextFallbackStatus, status: approved && singleVerified ? "verified" : nextFallbackStatus, verified: nextFallbackStatus === "approved" };
             }
             return p;
           });
@@ -519,7 +531,14 @@ export default function AgentChatPage() {
             },
           };
         }),
-        confirmMsg,
+        (() => {
+          const hasOriginalCard = prev.some(
+            (m) => Array.isArray(m?.result?.proposals) && m.result.proposals.length > 0 && (!taskId || m.taskId === taskId)
+          );
+          if (!hasOriginalCard || !confirmMsg.result) return confirmMsg;
+          const { proposals: _omitProposals, current_proposal_id: _omitCurrent, requires_merchant_approval: _omitReq, ...compactResult } = confirmMsg.result;
+          return { ...confirmMsg, result: compactResult };
+        })(),
       ]);
       loadConversations();
       loadProposals();

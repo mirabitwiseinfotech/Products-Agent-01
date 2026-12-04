@@ -521,6 +521,15 @@ async def approve_proposal(
                 shop_domain=context.shop_domain,
                 application_id=context.application_id,
             )
+        try:
+            from app.agent.proposals.image_apply import apply_generated_image_for_proposal
+            _img_apply = await apply_generated_image_for_proposal(
+                proposal_id, shopify_client=context.shopify_client, shop_domain=context.shop_domain
+            )
+            if isinstance(_img_apply, dict) and isinstance(result, dict):
+                result = {**result, "image_result": _img_apply}
+        except Exception:
+            pass
         _sync_proposal_task(
             proposal_id,
             result,

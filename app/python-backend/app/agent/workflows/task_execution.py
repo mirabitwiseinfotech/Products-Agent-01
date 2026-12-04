@@ -467,7 +467,58 @@ async def execute_planned_task(
                                     "is_read_only": proposal.get("is_read_only", False),
                                     "shopify_admin_url": proposal.get("shopify_admin_url"),
                                     "image_analysis": proposal.get("image_analysis"),
+                                    "generated_image": proposal.get("generated_image"),
                                 }
+                                if (
+                                    imp_type == "combined"
+                                    and plan.get("scope") in {"specific_product", "selected_products"}
+                                    and proposal_summary.get("generation_prompt")
+                                    and not proposal_summary.get("generated_image")
+                                ):
+                                    try:
+                                        from app.services.merchant_image_generator.service import (
+                                            generate_and_store_product_image,
+                                        )
+                                        from app.db.mongodb import proposal_collection
+
+                                        _img_task = {}
+                                        try:
+                                            from app.agent.task_manager import get_task
+                                            _img_task = get_task(task_id) or {}
+                                        except Exception:
+                                            _img_task = {}
+                                        from app.core.config import settings as _img_settings
+                                        _img_store_domain = (
+                                            locals().get("store_domain")
+                                            or locals().get("shop_domain")
+                                            or _img_task.get("store")
+                                            or getattr(locals().get("shopify_client"), "shop_domain", None)
+                                            or _img_settings.SHOPIFY_STORE_DOMAIN
+                                        )
+
+                                        img_res = await generate_and_store_product_image(
+                                            prompt=proposal_summary["generation_prompt"],
+                                            store_id=_img_store_domain,
+                                            product_id=str(proposal_summary["product_id"]),
+                                        )
+                                        file_id = img_res["file_id"]
+                                        gen_img = {
+                                            "image_id": file_id,
+                                            "image_url": f"/api/v1/merchant-images/{file_id}",
+                                            "product_id": img_res["product_id"],
+                                            "product_title": proposal_summary.get("product_title") or "Product",
+                                            "status": img_res.get("status", "generated_pending_merchant_approval"),
+                                            "shopify_uploaded": False,
+                                            "alt_text": proposal_summary.get("alt_text"),
+                                        }
+                                        proposal_summary["generated_image"] = gen_img
+                                        if proposal_summary.get("proposal_id"):
+                                            proposal_collection.update_one(
+                                                {"proposal_id": proposal_summary["proposal_id"]},
+                                                {"$set": {"generated_image": gen_img}},
+                                            )
+                                    except Exception as img_exc:
+                                        proposal_summary["generated_image_error"] = str(img_exc) or "Could not generate product image."
                                 if proposal.get("approval_status") == "pending" and proposal.get("proposed_updates"):
                                     proposals_list.append(proposal_summary)
                                 elif proposal.get("improvement_type") == "image" or proposal.get("target_fields") == ["media"]:

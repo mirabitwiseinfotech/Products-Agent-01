@@ -16,14 +16,16 @@ if "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules or "test" in s
 try:
     mongo_client = MongoClient(
         mongodb_uri,
-        serverSelectionTimeoutMS=300,
-        connectTimeoutMS=300,
+        serverSelectionTimeoutMS=30000,
+        connectTimeoutMS=20000,
+        socketTimeoutMS=30000,
     )
 except Exception:
     mongo_client = MongoClient(
         "mongodb://127.0.0.1:27017/shopify_agent_platform",
-        serverSelectionTimeoutMS=300,
-        connectTimeoutMS=300,
+        serverSelectionTimeoutMS=30000,
+        connectTimeoutMS=20000,
+        socketTimeoutMS=30000,
     )
 
 # Select database

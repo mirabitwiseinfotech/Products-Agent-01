@@ -51,4 +51,10 @@ def generate(prompt, *, api_key, model, timeout_seconds=30):
         raise RuntimeError("Groq returned a malformed completion response.") from exc
     if not isinstance(text, str) or not text.strip():
         raise RuntimeError("Groq returned an empty response.")
+    try:  # token-capture
+        from app.key_usage import token_capture
+
+        token_capture.from_openai(result)
+    except Exception:
+        pass
     return text.strip()
