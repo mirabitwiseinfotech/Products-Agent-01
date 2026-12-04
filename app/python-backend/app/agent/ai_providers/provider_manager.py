@@ -480,3 +480,20 @@ def _isolate_merchant_calls(name):
 
 _isolate_merchant_calls("generate_text")
 _isolate_merchant_calls("generate_gemini_research")
+
+
+# --- agent-link (added) ---
+_research_without_name = ProviderManager.generate_gemini_research
+
+
+def _research_with_name(self, *args, **kwargs):
+    from app.key_usage.context import current_agent_name
+
+    token = current_agent_name.set("researcher")
+    try:
+        return _research_without_name(self, *args, **kwargs)
+    finally:
+        current_agent_name.reset(token)
+
+
+ProviderManager.generate_gemini_research = _research_with_name

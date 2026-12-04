@@ -81,3 +81,6 @@ def usage_extra(provider: str, res: Any = None) -> dict:
         else:
             extra["tokens_estimated"] = True
     return extra
+# --- agent-link (added) ---
+current_agent_name: ContextVar[Optional[str]] = ContextVar("current_agent_name", default=None)
+current_parent_request_id: ContextVar[Optional[str]] = ContextVar("current_parent_request_id", default=None)

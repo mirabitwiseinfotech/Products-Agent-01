@@ -106,6 +106,7 @@ def record_ai_usage(
     }
 
     record.update(_credit_fields(record))  # credits-at-write
+    record.update(_link_fields(record))
 
     try:
         ai_usage_collection.insert_one(record)
@@ -538,4 +539,18 @@ def _credit_fields(record):
         }
     except Exception as exc:
         logger.warning(f"Could not calculate credits: {exc}")
+        return {}
+
+
+# --- agent-link (added) ---
+def _link_fields(record):
+    """Which agent made the call, and which merchant request it belongs to."""
+    try:
+        from app.key_usage.context import current_agent_name, current_parent_request_id
+        return {
+            "agent_name": current_agent_name.get() or "unknown",
+            "parent_request_id": current_parent_request_id.get() or record.get("request_id"),
+        }
+    except Exception as exc:
+        logger.warning(f"Could not link AI usage: {exc}")
         return {}
