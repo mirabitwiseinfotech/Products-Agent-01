@@ -19,6 +19,7 @@ import UsageCard from "../src/components/billing/UsageCard";
 import SectionTitle from "../src/components/common/SectionTitle";
 import AiUsageTable from "../src/components/ai-usage/AiUsageTable";
 import PlanUsageBreakdown from "../src/components/ai-usage/PlanUsageBreakdown";
+import RequestUsageTables from "../src/components/ai-usage/RequestUsageTables";
 
 export const loader = async ({ request }) => {
   const { admin } = await authenticate.admin(request);
@@ -127,6 +128,7 @@ export default function Billing() {
 
         <AiUsageTable plans={plans} currentPlanKey={state.plan.key} />
         <PlanUsageBreakdown currentPlanKey={state.plan.key} />
+        <RequestUsageTables />
       </BlockStack>
     </Page>
   );
