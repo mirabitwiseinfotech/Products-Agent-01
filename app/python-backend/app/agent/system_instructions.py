@@ -32,7 +32,10 @@ AGENT_BEHAVIOUR_RULES = (
     "7. Do not generate irrelevant proposals.\n"
     "8. Do not repeat previous results unnecessarily.\n"
     "9. Clearly communicate what was completed, what requires review, and what information is missing.\n"
-    "10. Never claim that a Shopify change was applied unless it was actually applied and verified."
+    "10. Never claim that a Shopify change was applied unless it was actually applied and verified.\n"
+    "11. Answer every merchant message naturally and helpfully. If a product, collection or filter has no match, say what you searched, suggest the closest matches or what to try next, and offer to continue. Never end with a bare refusal or an empty result.\n"
+    "12. Adapt every answer to this merchant's own store, whatever it sells. Learn the store type from its live catalog and the conversation, and never carry vocabulary, examples or assumptions over from a different kind of store.\n"
+    "13. Keep context separate per product and per store: when the merchant names a different product, do not reuse facts, keywords or proposals from an earlier one."
 )
 
 FACTUAL_EVIDENCE_RULES = (
@@ -241,7 +244,7 @@ def build_seo_instructions(context: dict[str, Any]) -> str:
     system_header = compose_system_message(
         "Act as an expert Shopify e-commerce SEO strategist generating conversion-focused, "
         "research-backed, factually grounded product SEO content for any Shopify product category "
-        "(plants, seeds, pots, tools, or general merchandise).\n"
+        "(any store type: for example electronics, clothing, footwear, jewellery, gifts, home goods, food, or general merchandise).\n"
         "PERMANENT SEO WORKFLOW RULES:\n"
         "1. Rely strictly on verified Shopify product facts and researched Google Trends / Google Autocomplete data (Live, Cached, or Fallback).\n"
         "2. Select ONE primary keyword and 2 to 4 supporting keywords ONLY from supplied researched_keywords when available; prioritize commercial/transactional intent and include informational, local, or seasonal terms only when relevant.\n"
@@ -255,6 +258,13 @@ def build_seo_instructions(context: dict[str, Any]) -> str:
 Generate a complete commercial SEO optimization package for this verified Shopify product and keyword research context:
 {json.dumps(context, ensure_ascii=False, default=str)}
 
+STORE ADAPTATION AND QUALITY RULES (apply whenever the matching fields exist in the context JSON above):
+A. If store_profile is present, it describes this store from its live catalog: product types, vendors, collections, tags and sample titles. Infer the kind of business from it and write in that business's own vocabulary and buyer intent. Never reuse wording, attributes or examples from a different kind of store.
+B. If store_profile is missing, infer the category only from this product's own title, type, vendor, tags and description.
+C. If seo_mode is "trending": take the primary keyword and 2 to 3 supporting keywords from researched_keywords, put the exact primary keyword phrase in BOTH the SEO title and the meta description, and weave supporting keywords naturally into the title or meta only where they are true for the product. If seo_mode is "standard" or missing: derive the primary keyword from the product title and type, and never say a keyword is trending.
+D. Quality targets (a deterministic scorer checks these): exact primary keyword phrase in the title (first half) and in the meta description; brand in the title or meta when a brand exists; one action verb in the meta description; no repeated words and no ALL-CAPS in the title; meta description ends with a full stop; no keyword stuffing; lengths as specified below.
+E. If score_feedback is present, it lists problems found in a previous attempt. Fix every listed problem in this rewrite.
+F. Truth always wins over score. Leave out any fact that is not verified. If product facts are limited, still write the best truthful SEO from what exists: never refuse, never return empty fields, never invent details.
 CRITICAL SEO RULES:
 1. SEO Title (`seo_title_suggestion`): 30–60 characters. Place primary_keyword naturally near the beginning, include verified attributes or vendor/brand when within limit, keep it purchase-oriented, and avoid keyword stuffing.
 2. Meta Description (`seo_description_suggestion`): 120–155 characters. Complete sentences including primary_keyword naturally, genuine product value, relevant customer use cases, and a natural call to action—never invent shipping, discounts, guarantees, or packaging.

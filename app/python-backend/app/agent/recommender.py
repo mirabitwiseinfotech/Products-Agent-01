@@ -75,6 +75,11 @@ def clean_description(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+_SEO_IMPROVES_DESCRIPTION = True  # False: SEO proposals never draft a description
+_SEO_DESCRIPTION_FACTS_ONLY = False  # True: description drafts may use only Shopify facts
+_SEO_DESCRIPTION_PASS_POINTS = 16  # of 20: descriptions scoring at least this are left alone
+
+
 def format_rich_description_html(text: str) -> str:
     """Convert text with paragraphs and bullet points into clean, valid Shopify HTML."""
     if not text:
@@ -1182,6 +1187,11 @@ async def prepare_description_proposal(
     seo_metadata = {}
     keyword_research = {}
     if "seo" in fields_to_change:
+        import re as _re_seo
+        seo_trending = bool(
+            message
+            and _re_seo.search(r"\btrend(?:ing|s)?\s+keywords?\b|\bkeyword\s+research\b", message, _re_seo.IGNORECASE)
+        )
         seo_updates = {}
         validated_sugg = validate_seo_and_title_fields(
             product,
@@ -1205,7 +1215,7 @@ async def prepare_description_proposal(
                 else f"Reuses existing verified details ({len(seo_description)} chars) within optimal search length."
             )
         if (
-            (not seo_updates or "title" not in seo_updates or "description" not in seo_updates)
+            (seo_trending or not seo_updates or "title" not in seo_updates or "description" not in seo_updates)
             and "seo" in fields_to_change
             and evidence.get("validation_status") != "insufficient_evidence"
         ):
@@ -1225,7 +1235,7 @@ async def prepare_description_proposal(
                     guide_updates = seo_res["proposed_updates"]
                     guide_seo = guide_updates.get("seo") or {}
                     for k, v in guide_seo.items():
-                        if k not in seo_updates:
+                        if seo_trending or k not in seo_updates:
                             seo_updates[k] = v
                     if guide_updates.get("descriptionHtml") and "descriptionHtml" in fields_to_change and "descriptionHtml" not in proposed_updates:
                         proposed_updates["descriptionHtml"] = guide_updates["descriptionHtml"]
@@ -1255,6 +1265,87 @@ async def prepare_description_proposal(
                 seo_updates["description"] = final_seo_check["seo_description"]
         if seo_updates:
             proposed_updates["seo"] = seo_updates
+            try:
+                from app.agent_guides.seo.score import score_seo_pair
+
+                _kr = keyword_research if isinstance(keyword_research, dict) else {}
+                _score = score_seo_pair(
+                    {
+                        "seo_title": current_values["seo_title"],
+                        "seo_description": current_values["seo_description"],
+                    },
+                    {
+                        "seo_title": seo_updates.get("title") or current_values["seo_title"],
+                        "seo_description": seo_updates.get("description") or current_values["seo_description"],
+                    },
+                    name=current_values["title"],
+                    brand=product.get("vendor") or "",
+                    primary_keyword=_kr.get("primary_keyword") or "",
+                    supporting_keywords=_kr.get("supporting_keywords") or [],
+                    kind="product",
+                )
+                seo_metadata = {
+                    **(seo_metadata or {}),
+                    "seo_score": _score,
+                    "seo_mode": "trending" if seo_trending else "standard",
+                }
+            except Exception:
+                pass
+
+        # 2b. Complete SEO: a weak description is improved with the researched keyword
+        if (
+            _SEO_IMPROVES_DESCRIPTION
+            and "descriptionHtml" not in fields_to_change
+            and "descriptionHtml" not in proposed_updates
+        ):
+            _desc_state = {"state": "retained", "reason": "", "max": 20}
+            try:
+                from app.agent_guides.seo.rubric import _description_items
+
+                _kr2 = keyword_research if isinstance(keyword_research, dict) else {}
+                _pk = str(_kr2.get("primary_keyword") or "").strip()
+                _sk = [str(k) for k in (_kr2.get("supporting_keywords") or []) if k][:5]
+                _cur_html = current_values.get("descriptionHtml") or ""
+                _before = sum(i["earned"] for i in _description_items(_cur_html, _pk))
+                _desc_state["before"] = round(_before, 1)
+                if not _pk:
+                    _desc_state["reason"] = "No researched primary keyword was available, so the description was left unchanged."
+                elif evidence.get("validation_status") == "insufficient_evidence":
+                    _desc_state["reason"] = "Not enough verified product evidence to draft a description; existing description kept."
+                elif _before >= _SEO_DESCRIPTION_PASS_POINTS:
+                    _desc_state["reason"] = "Existing description already passes the description checks; left unchanged."
+                else:
+                    from app.agent_guides.description.rich_writer import generate_rich_description
+
+                    _new_html = await generate_rich_description(
+                        product,
+                        message=message,
+                        store_profile=store_profile,
+                        active_rules=active_rules,
+                        target_keywords=[_pk, *_sk],
+                        facts_only=_SEO_DESCRIPTION_FACTS_ONLY,
+                    )
+                    if not _new_html:
+                        _desc_state["reason"] = "A safe description could not be drafted from the verified product facts; existing description kept."
+                    else:
+                        _after = sum(i["earned"] for i in _description_items(_new_html, _pk))
+                        _plain_new = re.sub(r"<[^>]*>", " ", _new_html)
+                        if _after > _before and is_meaningful_description_improvement(_cur_html, _plain_new):
+                            proposed_updates["descriptionHtml"] = _new_html
+                            field_reasons["descriptionHtml"] = (
+                                f"AI-drafted to use the researched keyword and raise the description score from {_before:g} to {_after:g} of 20. "
+                                + (
+                                    "Uses only the Shopify product record."
+                                    if _SEO_DESCRIPTION_FACTS_ONLY
+                                    else "Uses the Shopify product record plus general product knowledge; please review before approving."
+                                )
+                            )
+                            _desc_state.update(state="generated", after=round(_after, 1), reason="")
+                        else:
+                            _desc_state["reason"] = "The drafted description did not improve the description score; existing description kept."
+            except Exception as _desc_exc:
+                _desc_state["reason"] = "Description step failed (%s); existing description kept." % type(_desc_exc).__name__
+            seo_metadata = {**(seo_metadata or {}), "description_status": _desc_state}
 
     # 3. Tags & Product Type improvement
     if "tags" in fields_to_change:

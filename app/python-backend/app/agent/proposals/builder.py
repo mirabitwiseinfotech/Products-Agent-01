@@ -27,6 +27,32 @@ APPROVABLE_PRODUCT_FIELDS = frozenset({
 })
 
 
+def _attach_seo_score(proposal: dict, product: dict) -> None:
+    """Score the exact final SEO state of this proposal with the one fixed rubric."""
+    updates = proposal.get("proposed_updates") or {}
+    if not isinstance(updates.get("seo"), dict):
+        _m = proposal.get("seo_metadata")
+        if isinstance(_m, dict) and isinstance(_m.get("seo_score"), dict) and "rubric" not in _m["seo_score"]:
+            # drop a stale old-scorer result; only the fixed rubric may supply a score
+            proposal["seo_metadata"] = {k: v for k, v in _m.items() if k != "seo_score"}
+        return
+    meta = proposal.get("seo_metadata") if isinstance(proposal.get("seo_metadata"), dict) else {}
+    kr = proposal.get("keyword_research") if isinstance(proposal.get("keyword_research"), dict) else {}
+    try:
+        from app.agent_guides.seo.rubric import card_shape, evaluate_proposal_seo
+
+        result = evaluate_proposal_seo(
+            product,
+            updates,
+            primary_keyword=meta.get("primary_keyword") or kr.get("primary_keyword") or "",
+            supporting_keywords=meta.get("supporting_keywords") or kr.get("supporting_keywords") or [],
+        )
+        score = card_shape(result, product_id=product.get("id"))
+    except Exception as exc:
+        score = {"error": "Score unavailable (%s)" % type(exc).__name__}
+    proposal["seo_metadata"] = {**meta, "seo_score": score}
+
+
 class ProposalPreparationError(Exception):
     """Proposal error carrying the research/evidence already collected."""
 
@@ -218,6 +244,8 @@ async def create_description_proposal(
         else (getattr(shopify_client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN)
     )
 
+    _attach_seo_score(proposal, product)
+
     # Check for existing pending proposal with identical proposed updates to prevent duplicates
     existing_pending = proposal_collection.find_one({
         "product_id": product["id"],
@@ -396,6 +424,8 @@ async def create_shopify_facts_proposal(
             proposal["lifecycle_status"] = "needs_information"
         return proposal
 
+    _attach_seo_score(proposal, product)
+
     # Prevent duplicate pending proposals for same product, store & improvement type
     prod_id_str = str(product["id"])
     prod_num = prod_id_str.rstrip("/").split("/")[-1]
@@ -449,6 +479,9 @@ async def create_shopify_facts_proposal(
             update_fields["task_id"] = task_id
         if conversation_id:
             update_fields["conversation_id"] = conversation_id
+        _attach_seo_score(proposal, product)
+        if isinstance(proposal.get("seo_metadata"), dict):
+            update_fields["seo_metadata"] = proposal["seo_metadata"]
         proposal_collection.update_one(
             {"_id": existing_pending["_id"]},
             {"$set": update_fields},

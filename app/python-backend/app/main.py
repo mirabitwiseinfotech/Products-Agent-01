@@ -33,6 +33,8 @@ app = FastAPI(
 
 # Pro plan: per-request merchant Gemini key (app/core/byo_gemini_key.py)
 from app.core.byo_gemini_key import ByoGeminiKeyMiddleware, install_client_override
+from app.key_usage.credit_limit import CreditLimitMiddleware
+app.add_middleware(CreditLimitMiddleware)
 app.add_middleware(ByoGeminiKeyMiddleware)
 from app.key_usage.plan_context import PlanKeyMiddleware
 app.add_middleware(PlanKeyMiddleware)

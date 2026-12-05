@@ -9,6 +9,7 @@ import {
   Divider,
   InlineGrid,
   InlineStack,
+  ProgressBar,
   Spinner,
   Text,
   Thumbnail,
@@ -21,6 +22,7 @@ export function ProposalCard({
   taskId,
   onConfirm,
   confirming = false,
+  onRegenerateTrending,
 }) {
   const generatedImage = proposal?.generated_image || null
   const generatedImageUrl = generatedImage?.image_url || null
@@ -182,6 +184,10 @@ export function ProposalCard({
   const selectionRationale = kwResearch.selection_rationale || seoMeta.selection_rationale || ''
   const researchReason = kwResearch.research_reason || seoMeta.research_reason || ''
   const researchFreshness = kwResearch.research_freshness || seoMeta.research_freshness || ''
+  const retrievedLabel = (() => {
+    const d = new Date(retrievedAt)
+    return retrievedAt && !Number.isNaN(d.getTime()) ? d.toLocaleDateString() : ''
+  })()
   const longTailKeywords = Array.isArray(kwResearch.long_tail_keywords)
     ? kwResearch.long_tail_keywords
     : Array.isArray(seoMeta.long_tail_keywords)
@@ -230,7 +236,13 @@ export function ProposalCard({
         : 'attention'
   )
 
-  // Clean HTML for preview safely
+    const seoScore = seoMeta.seo_score || null
+  const scoreTone = (value) => (value >= 90 ? 'success' : value >= 80 ? 'highlight' : 'critical')
+  const scoreBadgeTone = (value) => (value >= 90 ? 'success' : value >= 80 ? 'attention' : 'critical')
+  const trendingScore = seoMeta.seo_mode === 'trending' ? seoScore?.after?.score ?? null : null
+  const blockApprove = trendingScore !== null && trendingScore < 80
+
+// Clean HTML for preview safely
   const stripHtml = (html) => {
     if (!html) return ''
     if (typeof html !== 'string') return String(html || '')
@@ -430,7 +442,54 @@ export function ProposalCard({
             </BlockStack>
           )}
 
-          {/* 2c. Keyword Research Evidence Section if applicable */}
+          {hasSeoUpdate && seoMeta.seo_mode && !seoScore?.after && (
+            <Text variant="bodySm" as="p" tone="subdued">
+              SEO score could not be calculated.
+            </Text>
+          )}
+          {hasSeoUpdate && seoScore && seoScore.after && (
+            <Box background="bg-surface-secondary" padding="300" borderRadius="200">
+              <BlockStack gap="200">
+                <InlineStack align="space-between" blockAlign="center" wrap>
+                  <Text variant="headingXs" as="h5">
+                    SEO Score
+                  </Text>
+                  <InlineStack gap="150" blockAlign="center" wrap>
+                    <Badge tone={scoreBadgeTone(seoScore.after.score)}>
+                      {`Final: ${seoScore.after.label}`}
+                    </Badge>
+                    {seoMeta.seo_mode === 'trending' && <Badge tone="info">Research-enhanced SEO</Badge>}
+                  </InlineStack>
+                </InlineStack>
+                <ProgressBar progress={seoScore.after.score} size="small" tone={scoreTone(seoScore.after.score)} />
+                {Array.isArray(seoScore.after.breakdown) && (
+                  <BlockStack gap="050">
+                    {seoScore.after.breakdown.map((row) => (
+                      <Text key={row.id} variant="bodyXs" as="p">
+                        {`${row.label}: ${row.points}/${row.max}`}
+                      </Text>
+                    ))}
+                  </BlockStack>
+                )}
+                {Array.isArray(seoScore.after.issues) && seoScore.after.issues.length > 0 && (
+                  <details>
+                    <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}>
+                      How to reach 100
+                    </summary>
+                    <BlockStack gap="100">
+                      {seoScore.after.issues.map((issue, i) => (
+                        <Text key={i} variant="bodyXs" as="p" tone="subdued">
+                          {`• ${issue}`}
+                        </Text>
+                      ))}
+                    </BlockStack>
+                  </details>
+                )}
+              </BlockStack>
+            </Box>
+          )}
+
+{/* 2c. Keyword Research Evidence Section if applicable */}
           {hasSeoResearch && (
             <Box background="bg-surface-secondary" padding="300" borderRadius="200">
               <BlockStack gap="200">
@@ -444,7 +503,7 @@ export function ProposalCard({
                         {researchFreshness === 'Live'
                           ? 'Live Research'
                           : researchFreshness === 'Cached'
-                            ? 'Cached Research'
+                            ? `Cached Research${retrievedLabel ? ` · ${retrievedLabel}` : ''}`
                             : 'Fallback Only'}
                       </Badge>
                     )}
@@ -452,7 +511,7 @@ export function ProposalCard({
                       {commercialRelevanceStatus}
                     </Badge>
                     <Badge tone={statusBadgeTone}>
-                      {researchStatus}
+                      {researchFreshness === 'Cached' ? `${researchStatus} (cached)` : researchStatus}
                     </Badge>
                   </InlineStack>
                 </InlineStack>
@@ -542,6 +601,24 @@ export function ProposalCard({
                       retrievedAt ? `Researched: ${new Date(retrievedAt).toLocaleDateString()}` : null,
                     ].filter(Boolean).join(' | ')}
                   </Text>
+                )}
+
+                {trendingScore !== null && (
+                  <Text variant="bodySm" as="p" fontWeight="semibold">
+                    {trendingScore >= 90
+                      ? 'Excellent: 90+ score reached. Ready to approve.'
+                      : trendingScore >= 80
+                        ? 'Good: below the 90 target, but you can approve it.'
+                        : 'Below 80: approval is off. Please try again.'}
+                  </Text>
+                )}
+
+                {isPending && onRegenerateTrending && (trendingScore === null || trendingScore < 90) && (
+                  <InlineStack align="start">
+                    <Button onClick={() => onRegenerateTrending(proposal)} disabled={confirming}>
+                      {trendingScore === null ? 'Improve SEO using trending keywords' : 'Try again for 90+'}
+                    </Button>
+                  </InlineStack>
                 )}
 
                 {hasExtendedSeo && (
@@ -765,7 +842,7 @@ export function ProposalCard({
                     tone="success"
                     onClick={() => onConfirm(taskId || proposal.task_id, true, proposal.proposal_id)}
                     loading={confirming}
-                    disabled={confirming}
+                    disabled={confirming || blockApprove}
                   >
                     {proposal.improvement_type === 'combined' || generatedImage
                       ? 'Approve & Apply All to Shopify'
@@ -783,7 +860,8 @@ export function ProposalCard({
             </>
           )}
 
-          {isVerified && (
+          
+{isVerified && (
             <Box background="bg-surface-success" padding="200" borderRadius="100">
               <InlineStack gap="150" blockAlign="center" wrap={false}>
                 <Check size={14} />

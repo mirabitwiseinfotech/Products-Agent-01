@@ -852,6 +852,8 @@ async def confirm_merchant_task(
             "missing_information": proposal.get("missing_information", []),
             "explanations": proposal.get("explanations", []),
             "field_reasons": proposal.get("field_reasons", {}),
+            "seo_metadata": proposal.get("seo_metadata", {}),
+            "keyword_research": proposal.get("keyword_research", {}),
             "audit": proposal.get("audit", {}),
         }
 
@@ -936,6 +938,8 @@ async def confirm_merchant_task(
                 ],
                 "explanations": fallback_prop.get("explanations", []),
                 "field_reasons": fallback_prop.get("field_reasons", {}),
+                "seo_metadata": fallback_prop.get("seo_metadata", {}),
+                "keyword_research": fallback_prop.get("keyword_research", {}),
                 "audit": fallback_prop.get("audit", {}),
             }
             res_status = "awaiting_proposal_approval" if fallback_prop.get("approval_status") == "pending" else "awaiting_information"

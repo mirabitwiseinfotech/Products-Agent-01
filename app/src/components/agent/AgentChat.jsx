@@ -13,7 +13,7 @@ import {
 import { Bot, Search, FileText, Image, ClipboardList } from 'lucide-react'
 import ChatMessage from './ChatMessage'
 import ChatInput from './ChatInput'
-import layout from './agentLayout.module.css'
+// import layout from './agentLayout.module.css'
 
 const PROGRESSIVE_LOADING_STAGES = [
   'Finding your product...',
@@ -97,7 +97,7 @@ export function AgentChat({
   }, [messages, loading, loadingStageIndex])
 
   return (
-    <div className={layout.chat}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 110px)', minHeight: '480px' }}>
       {/* 1. Header / Alert Banners (Fixed at top) */}
       <Box>
         {/* Backend Server Offline Alert Banner */}
@@ -155,7 +155,7 @@ export function AgentChat({
       </Box>
 
       {/* 2. Main Conversation Stream (Independently Scrollable) */}
-      <div className={layout.messages} ref={messagesRef}>
+      <div ref={messagesRef} style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
         {messages.length === 0 ? (
           <Card padding="600">
             <BlockStack gap="500">
@@ -254,7 +254,7 @@ export function AgentChat({
 
       {/* 3. Pinned Bottom Input Bar (Fixed at bottom) */}
       {/* sticky composer (added) */}
-      <div className={layout.composer}>
+      <div style={{ flex: '0 0 auto', paddingTop: 'var(--p-space-300)' }}>
         <ChatInput onSendMessage={onSendMessage} loading={loading} disabled={!isHealthy} />
       </div>
     </div>

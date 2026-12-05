@@ -1,11 +1,12 @@
 import { authenticate } from "../shopify.server";
+import { getAgentPlanHeaders } from "../src/services/planHeaders.server";
 
 function getBackendBaseUrl() {
   return (process.env.PYTHON_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 }
 
 async function proxyToBackend(request, params) {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const splat = params["*"] || "";
   const incomingUrl = new URL(request.url);
   const targetUrl = `${getBackendBaseUrl()}/api/v1/${splat}${incomingUrl.search}`;
@@ -33,6 +34,11 @@ async function proxyToBackend(request, params) {
   };
 
   if (!["GET", "HEAD"].includes(request.method.toUpperCase())) {
+    // AI endpoints need the plan so the backend can enforce the credit limit
+    if (/^(report\/|merchant-images\/generate$|collection-seo\/propose$|agent\/(chat|proposals)$)/.test(splat)) {
+      const planHeaders = await getAgentPlanHeaders(admin, session?.shop);
+      for (const [name, value] of Object.entries(planHeaders)) headers.set(name, value);
+    }
     const bodyText = await request.text();
     if (bodyText) {
       init.body = bodyText;

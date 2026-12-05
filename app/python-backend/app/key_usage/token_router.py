@@ -139,6 +139,13 @@ def ai_usage_period_credits(request: _PeriodRequest, days: int = 30):
     shop = request.headers.get("x-shop-domain") or request.headers.get("X-Shop-Domain")
     if not shop:
         return {"credits_used": 0, "days": 0}
+    start_text = request.query_params.get("since")
+    if start_text:
+        from app.key_usage.credit_limit import credits_since, parse_time
+
+        start = parse_time(start_text)
+        if start:
+            return {"credits_used": round(credits_since(shop, start), 2), "days": days}
     days = max(1, min(int(days), 31))
     totals = credits_by_group(shop, days, None, False, 0)
     return {"credits_used": round(sum(totals.values()), 2), "days": days}

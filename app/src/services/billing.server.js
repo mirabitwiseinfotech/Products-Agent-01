@@ -129,7 +129,7 @@ async function recordedPlatformCredits(admin, installationId, periodEnd) {
     const base = (process.env.PYTHON_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
     const start = new Date(periodEnd).getTime() - 30 * 24 * 60 * 60 * 1000;
     const days = Math.min(31, Math.max(1, Math.ceil((Date.now() - start) / 86400000)));
-    const res = await fetch(`${base}/api/v1/ai-usage/period-credits?days=${days}`, {
+    const res = await fetch(`${base}/api/v1/ai-usage/period-credits?days=${days}&since=${new Date(start).toISOString()}`, {
       headers: { Accept: "application/json", "X-Shop-Domain": shop },
       signal: AbortSignal.timeout(2500),
     });

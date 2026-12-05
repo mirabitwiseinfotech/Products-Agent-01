@@ -12,7 +12,11 @@ export async function getAgentPlanHeaders(admin, shop) {
   if (hit && Date.now() - hit.at < TTL_MS) return hit.headers;
   try {
     const state = await getBillingState(admin);
-    const headers = { "X-Plan-Key": String(state.plan.key) };
+    const headers = {
+      "X-Plan-Key": String(state.plan.key),
+      "X-Plan-Credits": String(state.plan.credits),
+      "X-Period-End": String(state.credits.periodEnd),
+    };
     cache.set(key, { at: Date.now(), headers });
     return headers;
   } catch (err) {

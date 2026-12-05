@@ -6,6 +6,7 @@ import {
   BlockStack,
   Box,
   Button,
+  InlineGrid,
   InlineStack,
   Modal,
   Page,
@@ -40,7 +41,7 @@ import {
   generateProductReport,
   generateBulkReport,
 } from "../src/services/api";
-import layout from "../src/components/agent/agentLayout.module.css";
+// import layout from "../src/components/agent/agentLayout.module.css";
 
 const CONVERSATION_STORAGE_KEY = "shopify-agent-conversation-id";
 
@@ -847,141 +848,138 @@ export default function AgentChatPage() {
   };
 
   const compactView = (
-    <div className={layout.compact}>
-      <div className={layout.nav}>
-        <InlineStack gap="200" blockAlign="center" wrap>
-          <Button
-            icon={<History size={16} />}
-            pressed={showSessions}
-            onClick={() => togglePanel("history")}
-          >
-            Sessions
-          </Button>
-          <Button
-            icon={<Bot size={16} />}
-            pressed={!showSessions && !showProposals}
-            onClick={() => setMobilePanel("chat")}
-          >
-            Chat
-          </Button>
-          <Button
-            icon={<CheckCircle size={16} />}
-            pressed={showProposals}
-            onClick={() => togglePanel("proposals")}
-          >
-            {proposalsTotal > 0 ? `Proposals (${proposalsTotal})` : "Proposals"}
-          </Button>
-        </InlineStack>
-      </div>
+    <BlockStack gap="300">
+      <InlineStack gap="200" blockAlign="center" wrap>
+        <Button
+          icon={<History size={16} />}
+          pressed={showSessions}
+          onClick={() => togglePanel("history")}
+        >
+          Sessions
+        </Button>
+        <Button
+          icon={<Bot size={16} />}
+          pressed={!showSessions && !showProposals}
+          onClick={() => setMobilePanel("chat")}
+        >
+          Chat
+        </Button>
+        <Button
+          icon={<CheckCircle size={16} />}
+          pressed={showProposals}
+          onClick={() => togglePanel("proposals")}
+        >
+          {proposalsTotal > 0 ? `Proposals (${proposalsTotal})` : "Proposals"}
+        </Button>
+      </InlineStack>
       {/* Panels stay mounted so drafts and list state survive switching */}
-      <div className={showSessions ? layout.panel : layout.hidden}>{sessionPanel}</div>
-      <div className={showSessions || showProposals ? layout.hidden : layout.chatColumn}>
-        {chatPanel}
-      </div>
-      <div className={showProposals ? layout.panel : layout.hidden}>{proposalsPanel}</div>
-    </div>
+      <div hidden={!showSessions}>{sessionPanel}</div>
+      <div hidden={showSessions || showProposals}>{chatPanel}</div>
+      <div hidden={!showProposals}>{proposalsPanel}</div>
+    </BlockStack>
   );
 
   const desktopGrid = (
-    <div
-      className={
-        leftSidebarCollapsed ? `${layout.grid} ${layout.gridCollapsed}` : layout.grid
+    <InlineGrid
+      columns={
+        leftSidebarCollapsed
+          ? "64px minmax(0, 1fr) 340px"
+          : "280px minmax(0, 1fr) 340px"
       }
+      gap="300"
     >
-      <div className={layout.panel}>{sessionPanel}</div>
-      <div className={layout.chatColumn}>{chatPanel}</div>
-      <div className={layout.panel}>{proposalsPanel}</div>
-    </div>
+      <Box minWidth="0">{sessionPanel}</Box>
+      <Box minWidth="0"><div style={{ position: "sticky", top: "8px" }}>{chatPanel}</div></Box>
+      <Box minWidth="0">{proposalsPanel}</Box>
+    </InlineGrid>
   );
 
   return (
-    <div className={layout.shell}>
-    <Page
-      fullWidth
-      title="Product Growth Agent"
-      titleMetadata={
-        <InlineStack gap="200" blockAlign="center" wrap>
-          <Store size={16} />
-          {shop ? <Badge tone="info">{shop}</Badge> : null}
-          <Badge tone={isHealthy ? "success" : "critical"}>
-            {isHealthy ? "Backend Online" : "Backend Offline"}
-          </Badge>
-          {isHealthy ? (
-            <Badge tone={shopifyStatus === "connected" ? "success" : "warning"}>
-              {shopifyStatus === "connected" ? "Shopify Connected" : "Connection Attention"}
+      <Page
+        fullWidth
+        title="Product Growth Agent"
+        titleMetadata={
+          <InlineStack gap="200" blockAlign="center" wrap>
+            <Store size={16} />
+            {shop ? <Badge tone="info">{shop}</Badge> : null}
+            <Badge tone={isHealthy ? "success" : "critical"}>
+              {isHealthy ? "Backend Online" : "Backend Offline"}
             </Badge>
-          ) : null}
-        </InlineStack>
-      }
-      primaryAction={
-        <Button
-          variant="primary"
-          icon={<MessageSquarePlus size={14} />}
-          onClick={() => {
-            handleNewChat();
-            setMobilePanel("chat");
-          }}
-        >
-          New Chat
-        </Button>
-      }
-      secondaryActions={
-        <Button
-          icon={<RefreshCw size={14} />}
-          onClick={() => {
-            checkHealthAndStore();
-            loadConversations();
-            loadProposals();
-          }}
-        >
-          Verify
-        </Button>
-      }
-    >
-      {isDesktop ? desktopGrid : compactView}
+            {isHealthy ? (
+              <Badge tone={shopifyStatus === "connected" ? "success" : "warning"}>
+                {shopifyStatus === "connected" ? "Shopify Connected" : "Connection Attention"}
+              </Badge>
+            ) : null}
+          </InlineStack>
+        }
+        primaryAction={
+          <Button
+            variant="primary"
+            icon={<MessageSquarePlus size={14} />}
+            onClick={() => {
+              handleNewChat();
+              setMobilePanel("chat");
+            }}
+          >
+            New Chat
+          </Button>
+        }
+        secondaryActions={
+          <Button
+            icon={<RefreshCw size={14} />}
+            onClick={() => {
+              checkHealthAndStore();
+              loadConversations();
+              loadProposals();
+            }}
+          >
+            Verify
+          </Button>
+        }
+      >
+        {isDesktop ? desktopGrid : compactView}
 
-      {/* Message Delete Confirmation Modal */}
-      {messageToDelete && (
-        <Modal
-          open={Boolean(messageToDelete)}
-          onClose={() => !deletingMessage && setMessageToDelete(null)}
-          title="Delete Chat Message"
-          primaryAction={{
-            content: "Delete",
-            destructive: true,
-            loading: deletingMessage,
-            onAction: handleConfirmDeleteMessage,
-          }}
-          secondaryActions={[
-            {
-              content: "Cancel",
-              disabled: deletingMessage,
-              onAction: () => setMessageToDelete(null),
-            },
-          ]}
-        >
-          <Modal.Section>
-            <BlockStack gap="300">
-              <Text as="p" variant="bodyMd">
-                Are you sure you want to delete this message? This action cannot be undone.
-              </Text>
-              <Box
-                background="bg-surface-secondary"
-                padding="300"
-                borderRadius="200"
-                borderWidth="025"
-                borderColor="border-subdued"
-              >
-                <Text as="p" variant="bodySm" tone="subdued" breakWord>
-                  {messageToDelete?.content || "(No text content)"}
+        {/* Message Delete Confirmation Modal */}
+        {messageToDelete && (
+          <Modal
+            open={Boolean(messageToDelete)}
+            onClose={() => !deletingMessage && setMessageToDelete(null)}
+            title="Delete Chat Message"
+            primaryAction={{
+              content: "Delete",
+              destructive: true,
+              loading: deletingMessage,
+              onAction: handleConfirmDeleteMessage,
+            }}
+            secondaryActions={[
+              {
+                content: "Cancel",
+                disabled: deletingMessage,
+                onAction: () => setMessageToDelete(null),
+              },
+            ]}
+          >
+            <Modal.Section>
+              <BlockStack gap="300">
+                <Text as="p" variant="bodyMd">
+                  Are you sure you want to delete this message? This action cannot be undone.
                 </Text>
-              </Box>
-            </BlockStack>
-          </Modal.Section>
-        </Modal>
-      )}
-    </Page>
-    </div>
+                <Box
+                  background="bg-surface-secondary"
+                  padding="300"
+                  borderRadius="200"
+                  borderWidth="025"
+                  borderColor="border-subdued"
+                >
+                  <Text as="p" variant="bodySm" tone="subdued" breakWord>
+                    {messageToDelete?.content || "(No text content)"}
+                  </Text>
+                </Box>
+              </BlockStack>
+            </Modal.Section>
+          </Modal>
+        )}
+      </Page>
   );
 }
 

@@ -457,6 +457,8 @@ async def execute_planned_task(
                                     "missing_information": proposal.get("missing_information", []),
                                     "explanations": proposal.get("explanations", []),
                                     "field_reasons": proposal.get("field_reasons", {}),
+                                    "seo_metadata": proposal.get("seo_metadata", {}),
+                                    "keyword_research": proposal.get("keyword_research", {}),
                                     "audit": proposal.get("audit", {}),
                                     "generation_prompt": proposal.get("generation_prompt") or proposal.get("prompt"),
                                     "prompt": proposal.get("prompt") or proposal.get("generation_prompt"),

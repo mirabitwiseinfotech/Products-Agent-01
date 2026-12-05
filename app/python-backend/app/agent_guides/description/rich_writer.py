@@ -19,6 +19,8 @@ async def generate_rich_description(
     message: str | None = None,
     store_profile: dict[str, Any] | None = None,
     active_rules: list[str] | None = None,
+    target_keywords: list[str] | None = None,
+    facts_only: bool = False,
 ) -> str | None:
     """Return description HTML, or None when the result is not safe to use."""
     from app.agent_guides.description import generator as _g
@@ -44,6 +46,18 @@ async def generate_rich_description(
         if voice:
             facts["store_profile"] = voice
 
+    kw_rule = ""
+    _kws = [str(k).strip() for k in (target_keywords or []) if str(k).strip()]
+    if _kws:
+        _sup = ", ".join(_kws[1:4]) or "none"
+        kw_rule = (
+            f'- Work the primary keyword "{_kws[0]}" into the description naturally: once in the opening paragraph and at most once more. '
+            f"Use these supporting keywords only where they read naturally and are true for the product: {_sup}. "
+            "Never repeat any keyword more than twice.\n"
+        )
+    if facts_only:
+        kw_rule += "- Use ONLY the facts listed above. Do not add general knowledge about the product or species.\n"
+
     prompt = f"""You are a senior e-commerce copywriter for a Shopify store.
 
 PRODUCT FACTS (from the store and the merchant):
@@ -56,7 +70,7 @@ SOURCES YOU MAY USE, in this order:
 2. Widely known, general characteristics of the named product or species (what it is, its typical look, uses and appeal). Write these as general statements about this kind of product.
 
 STRICT RULES:
-- Do not state exact sizes, weights, quantities, pot or packaging details, prices, discounts, shipping, delivery, guarantees or certifications unless they appear in the facts above.
+{kw_rule}- Do not state exact sizes, weights, quantities, pot or packaging details, prices, discounts, shipping, delivery, guarantees or certifications unless they appear in the facts above.
 - Do not give care instructions (watering, sunlight, soil) or hardiness or climate claims unless they appear in the facts above.
 - Mention the store or vendor name at most once. Do not start with "Discover", "Introducing" or "Welcome".
 - No keyword stuffing, no filler, no health or medical claims.

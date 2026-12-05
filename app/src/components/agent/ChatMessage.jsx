@@ -762,6 +762,13 @@ export function ChatMessage({
                   return (
                     <ProposalCard
                       key={prop.proposal_id || idx}
+                      onRegenerateTrending={onSendMessage ? (p) => {
+                        const pid = p.product_id ? String(p.product_id).split('/').pop() : ''
+                        onSendMessage(
+                          `Regenerate SEO for ${p.product_title} using trending keywords`,
+                          pid ? { scope: 'specific_product', product_ids: [pid] } : undefined
+                        )
+                      } : undefined}
                       proposal={prop}
                       taskId={message.taskId}
                       onConfirm={onConfirmTask}

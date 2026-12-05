@@ -163,18 +163,27 @@ class SeoGenerator:
         **kwargs: Any,
     ) -> dict[str, Any]:
         analysis = SeoAnalyzer.analyze(product)
+        seo_mode = str(kwargs.get("seo_mode") or "").strip().lower()
+        if seo_mode not in ("trending", "standard"):
+            seo_mode = "trending" if (
+                message and re.search(r"\btrend(?:ing|s)?\s+keywords?\b|\bkeyword\s+research\b", message, re.IGNORECASE)
+            ) else "standard"
         eval_res = analysis["evaluation"]
         title_eval = eval_res["title_evaluation"]
         desc_eval = eval_res["description_evaluation"]
 
-        if not eval_res["needs_improvement"]:
-            return {
-                "field": "seo",
-                "proposed_updates": {},
-                "field_reasons": {},
-                "is_updated": False,
-                "reason": "Existing SEO metadata already meets length and quality recommendations.",
-            }
+        # length_rule: rewrite any field the SEO score would mark as too short or too long
+        if not 30 <= len((title_eval.get("current_value") or "").strip()) <= 60:
+            title_eval = {**title_eval, "needs_improvement": True}
+        if not 120 <= len((desc_eval.get("current_value") or "").strip()) <= 155:
+            desc_eval = {**desc_eval, "needs_improvement": True}
+
+        if seo_mode == "trending":
+            title_eval = {**title_eval, "needs_improvement": True}
+            desc_eval = {**desc_eval, "needs_improvement": True}
+
+        # always_meta: every request proposes a new meta description
+        desc_eval = {**desc_eval, "needs_improvement": True}
 
         title = product.get("title") or ""
         vendor = product.get("vendor") or ""
@@ -199,7 +208,7 @@ class SeoGenerator:
         )
         from app.services.keyword_selection_service import select_keywords_for_product
 
-        force_refresh = force_refresh_research or bool(
+        force_refresh = force_refresh_research or seo_mode == "trending" or bool(
             message and re.search(r"\b(refresh|fresh|re-?research|latest)\b", message, re.IGNORECASE)
         )
         try:
@@ -222,12 +231,49 @@ class SeoGenerator:
             }
 
         selection = select_keywords_for_product(product, raw_research)
+
+        own_text = f"{title} {vendor}".casefold()
+        retailers = [
+            r for r in (
+                "amazon", "flipkart", "blinkit", "bunnings", "meesho", "ikea", "walmart",
+                "ebay", "myntra", "zepto", "bigbasket", "instamart", "swiggy",
+            )
+            if r not in own_text
+        ]
+
+        def _allowed(item: Any) -> bool:
+            text = item.get("keyword") if isinstance(item, dict) else item
+            words = set(re.findall(r"[a-z0-9]+", str(text or "").casefold()))
+            return not words.intersection(retailers)
+
+        selection = dict(selection)
+        for key in (
+            "selected_keywords_with_evidence", "supporting_keywords", "long_tail_keywords",
+            "commercial_supporting_keywords", "informational_keywords",
+        ):
+            if isinstance(selection.get(key), list):
+                selection[key] = [k for k in selection[key] if _allowed(k)]
+        if selection.get("primary_keyword") and not _allowed(selection["primary_keyword"]):
+            selection["primary_keyword"] = next(iter(selection.get("supporting_keywords") or []), "")
         supplied_candidates = selection.get("selected_keywords_with_evidence") or []
         supplied_kw_map = {
             str(item["keyword"]).casefold(): str(item["keyword"])
             for item in supplied_candidates
             if item.get("keyword")
         }
+
+        # keyword_rule: rewrite a description that misses the researched keywords
+        original_desc_needed = desc_eval["needs_improvement"]
+        from app.agent_guides.seo.score import _has_all_tokens, _has_phrase
+
+        current_meta = desc_eval.get("current_value") or ""
+        main_kw = selection.get("primary_keyword") or ""
+        others = [k for k in (selection.get("supporting_keywords") or []) if k.casefold() != main_kw.casefold()]
+        if main_kw and others and (
+            not _has_phrase(current_meta, main_kw)
+            or not any(_has_all_tokens(current_meta, k) for k in others)
+        ):
+            desc_eval = {**desc_eval, "needs_improvement": True}
 
         verified_attributes = extract_verified_product_attributes(product)
         facts_corpus = " ".join([
@@ -311,6 +357,11 @@ class SeoGenerator:
         if message and message.strip():
             seo_context["merchant_request_context"] = message.strip()
 
+        seo_context["seo_mode"] = seo_mode
+        catalog_profile = kwargs.get("catalog_profile")
+        if isinstance(catalog_profile, dict) and catalog_profile:
+            seo_context["store_profile"] = {**(seo_context.get("store_profile") or {}), "catalog": catalog_profile}
+
         # Generate + validate with 1 automatic retry if validation fails
         validation_errors: list[str] = []
         result: dict[str, Any] = {}
@@ -319,13 +370,44 @@ class SeoGenerator:
         primary_kw = selection.get("primary_keyword") or ""
         related_kws: list[str] = []
 
-        for attempt in range(2):
+        max_attempts = 3 if seo_mode == "trending" else 2
+        best: dict[str, Any] | None = None
+        score_issues: list[str] = []
+        target_primary = selection.get("primary_keyword") or ""
+        target_support = [
+            k for k in (selection.get("supporting_keywords") or [])
+            if k.casefold() != target_primary.casefold()
+        ][:4]
+
+        for attempt in range(max_attempts):
             attempt_ctx = dict(seo_context)
-            if attempt == 1 and validation_errors:
+            if attempt > 0 and validation_errors:
                 attempt_ctx["previous_validation_errors"] = validation_errors
 
             prompt = build_seo_instructions(attempt_ctx)
-            raw = await generate_gemini_text(prompt)
+            if seo_mode == "trending":
+                prompt += (
+                    "\n\nQUALITY TARGET (keep the same JSON format):\n"
+                    "- Rewrite BOTH the SEO title and the meta description.\n"
+                    f"- Primary keyword: '{target_primary}'. Use this exact phrase at the start of the title "
+                    "and once in the meta description.\n"
+                    # natural_rule
+                    f"- Where it reads naturally, use words from one or two of these: {', '.join(target_support)}.\n"
+                    "- Write for a shopper: describe the product using verified facts. Never list search phrases "
+                    "one after another, and use the full primary keyword only once in the description.\n"
+                    "- The title must be a complete phrase, not ending in a cut-off or repeated product name.\n"
+                    "- Title 30-60 characters. Meta description 120-155 characters, ending with a full stop.\n"
+                    f"- Include the brand '{vendor}'. Use an action word such as Shop, Buy or Discover.\n"
+                    "- No keyword stuffing, repeated title words, or unverified claims (price, offers, delivery).\n"
+                )
+                if score_issues:
+                    prompt += "Fix these problems from the previous attempt: " + "; ".join(score_issues) + "\n"
+            try:
+                raw = await generate_gemini_text(prompt)
+            except Exception:
+                if best:
+                    break
+                raise
             try:
                 parsed = parse_ai_json(raw)
             except Exception:
@@ -395,7 +477,34 @@ class SeoGenerator:
                 facts_corpus=facts_corpus,
             )
             if is_valid:
-                break
+                if seo_mode != "trending":
+                    break
+                from app.agent_guides.seo.score import score_seo
+
+                primary_kw = target_primary or primary_kw
+                related_kws = target_support or related_kws
+                scored = score_seo(
+                    candidate_title or "",
+                    candidate_desc or "",
+                    name=title,
+                    brand=vendor,
+                    primary_keyword=primary_kw,
+                    supporting_keywords=related_kws,
+                )
+                if best is None or scored["score"] > best["score"]:
+                    best = {
+                        "score": scored["score"], "result": result,
+                        "title": candidate_title, "desc": candidate_desc,
+                        "primary": primary_kw, "related": list(related_kws),
+                    }
+                if scored["score"] >= 90:
+                    break
+                score_issues = scored["issues"]
+
+        if best:
+            result, candidate_title, candidate_desc = best["result"], best["title"], best["desc"]
+            primary_kw, related_kws = best["primary"], best["related"]
+            validation_errors = []
 
         if validation_errors:
             return {
@@ -571,6 +680,28 @@ class SeoGenerator:
             "missing_recommended_attributes": verified_attributes.get("missing_recommended_attributes") or [],
         }
 
+        seo_score = None
+        try:
+            from app.agent_guides.seo.score import score_complete_seo
+
+            seo_score = {"after": score_complete_seo(
+                proposed_seo.get("title") or title_eval["current_value"] or "",
+                proposed_seo.get("description") or desc_eval["current_value"] or "",
+                name=title,
+                brand=vendor,
+                primary_keyword=primary_kw,
+                supporting_keywords=related_kws,
+                # the description that will be on the product after an SEO-only approval
+                description=str(product.get("descriptionHtml") or ""),
+                slug=suggested_handle,
+                has_images=bool((product.get("images") or {}).get("nodes")),
+                alt_text=image_seo.get("alt_text") or "",
+                highlights=product_highlights,
+                faqs=faqs,
+                facts=facts_corpus,
+            )}
+        except Exception:
+            seo_score = None
         seo_meta = {
             "primary_keyword": primary_kw,
             "related_keywords": related_kws,
@@ -614,7 +745,7 @@ class SeoGenerator:
             "status": "improved" if is_updated else "unchanged",
             "proposed_updates": proposed_updates_out if is_updated else {},
             "field_reasons": field_reasons,
-            "seo_metadata": seo_meta,
+            "seo_metadata": {**seo_meta, "seo_score": seo_score, "seo_mode": seo_mode},
             "keyword_research": keyword_research_payload,
             "is_updated": is_updated,
             "current_values": {
