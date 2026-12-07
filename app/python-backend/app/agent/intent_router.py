@@ -36,6 +36,10 @@ def normalize_message(message: str) -> str:
     val = re.sub(r"\bmiss\s+titles?\b", "missing title", val)
     val = re.sub(r"\btitles?\s+(?:is|are)\s+miss\b", "title is missing", val)
 
+    # 5. Alt text spelling variants (alttext, altext, alt-text) -> "alt text"
+    val = re.sub(r"\bal+t[\s_-]*te?xt\b", "alt text", val)
+    val = re.sub(r"\balt(?:e|i)?xt\b", "alt text", val)
+
     return val
 
 
@@ -77,6 +81,12 @@ _REQUEST_FILLER = {
     "the", "a", "an", "all", "of", "in", "on", "store", "and", "or", "also", "now",
     "improve", "fix", "rewrite", "enhance", "optimize", "optimise", "generate", "write", "update", "correct",
     "low", "quality", "alt", "text", "meta", "shop", "shopify", "catalog",
+}
+
+
+_READ_ONLY_FILLER = {
+    "find", "show", "list", "get", "which", "what", "are", "is", "there", "any",
+    "with", "without", "have", "has", "products", "product", "items", "item", "please", "pls",
 }
 
 
@@ -123,6 +133,33 @@ def classify_message(message: str) -> str | None:
     ):
         return "capabilities"
 
+    # Alt text requests (any spelling) are catalog-level: list products whose images lack alt text.
+    asks_alt_text_catalog = bool(
+        re.search(r"\balt text\b", value)
+        and re.search(r"\b(?:missing|without|no|empty|lacking|improve|fix|add|find|show|list|which|what)\b", value)
+        and not re.search(r"\bproduct\s*id\s*[:#]?\s*\d{6,}\b", value)
+        and not re.search(
+            r"\bfor\s+(?!(?:my|all|these|those|selected|this|that|same|first|second|third|next|remaining|above|products?|items?|catalog|every|each|our|the\s+(?:store|shop|catalog|products?))\b)[a-z0-9]",
+            value,
+        )
+    )
+    if asks_alt_text_catalog:
+        return "catalog_issue_filter"
+
+    # Read-only "find/show/list missing X in my store" names no product: list the catalog issue.
+    _scope_tokens = re.findall(r"[a-z0-9]+", value)
+    if (
+        re.match(r"^(?:please\s+)?(?:find|show|list|get|which|what)\b", value)
+        and set(_scope_tokens) & _ISSUE_WORDS
+        and set(_scope_tokens) & _FIELD_WORDS
+        and all(
+            tok in _ISSUE_WORDS or tok in _FIELD_WORDS or tok in _REQUEST_FILLER or tok in _READ_ONLY_FILLER
+            for tok in _scope_tokens
+        )
+        and not re.search(r"\bproduct\s*id\s*[:#]?\s*\d{6,}\b", value)
+    ):
+        return "catalog_issue_filter"
+
     if (
         _is_issue_only_request(value)
         and re.search(r"\b(?:improve|fix|rewrite|enhance|optimi[sz]e|generate|write|update|correct)\b", value)
@@ -161,6 +198,35 @@ def classify_message(message: str) -> str | None:
     if asks_for_individual_report:
         return "individual_product_report"
 
+    from app.agent.workflows.product_matcher import (
+        _has_explicit_product_target,
+        extract_explicit_product_names,
+    )
+
+    mentions_category = bool(
+        re.search(r"\b(?:shopify\s+)?(?:product\s+)?categor(?:y|ies)\b", value)
+        or re.search(r"\buncategori[sz]ed\b", value)
+    )
+    mentions_catalog_scope = bool(
+        re.search(r"\b(products|items|catalog)\b", value)
+        or re.search(r"\buncategori[sz]ed\b", value)
+    )
+    asks_missing_category = bool(
+        mentions_category
+        and mentions_catalog_scope
+        and (
+            re.search(r"\buncategori[sz]ed\b", value)
+            or re.search(
+                r"\b(?:missing|without|no|lacking|unset|unassigned|empty)\s+(?:a\s+|an\s+|any\s+|the\s+)?(?:shopify\s+)?(?:product\s+)?categor(?:y|ies)\b|\bcategor(?:y|ies)\s+(?:is\s+|are\s+)?(?:missing|empty|unset|unassigned)\b",
+                value,
+            )
+        )
+        and not re.search(r"\bproposals?\b", value)
+        and not re.search(r"\bproduct\s*id\s*[:#]?\s*\d{6,}\b", value)
+    )
+    if asks_missing_category:
+        return "missing_category"
+
     # A complete catalog audit is a deterministic catalog-level request.
     # Route it directly instead of letting an old pending task or an LLM
     # reinterpret the merchant's clear instruction.
@@ -183,10 +249,6 @@ def classify_message(message: str) -> str | None:
    )
     mentions_multiple_products = bool(
         re.search(r"\b(products|items|catalog)\b", value)
-    )
-    from app.agent.workflows.product_matcher import (
-        _has_explicit_product_target,
-        extract_explicit_product_names,
     )
     names_product_after_for = bool(
         _has_explicit_product_target(value)
