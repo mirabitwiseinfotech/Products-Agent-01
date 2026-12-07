@@ -130,8 +130,9 @@ async def propose_values(client: Any, product: dict[str, Any], category: dict | 
             "- confidence: high, medium or low\n"
             "- safety_sensitive: true if wrong information could harm or mislead buyers (health, safety, toxicity, allergies)\n"
             "- reason: one short sentence\n"
+            "- suggested_entry: only if relevant but no entry fits, the short name of the value that would fit, otherwise an empty string\n"
             "Return JSON only: {\"decisions\": [{\"ref\": \"...\", \"relevant\": true, \"selected_ids\": [], "
-            "\"evidence\": \"none\", \"confidence\": \"low\", \"safety_sensitive\": false, \"reason\": \"\"}]}\n"
+            "\"evidence\": \"none\", \"confidence\": \"low\", \"safety_sensitive\": false, \"reason\": \"\", \"suggested_entry\": \"\"}]}\n"
             "PRODUCT FACTS: " + json.dumps(facts, ensure_ascii=False) + "\n"
             "ATTRIBUTES: " + json.dumps(payload, ensure_ascii=False)
         )
@@ -151,6 +152,7 @@ async def propose_values(client: Any, product: dict[str, Any], category: dict | 
             elif not chosen:
                 out["status"] = "no_matching_entry"
                 out["available_entries"] = [e["name"] for e in attr["entries"]]
+                out["suggested_missing_entry"] = str(d.get("suggested_entry") or "").strip() or None
             else:
                 evidence = str(d.get("evidence") or "none")
                 confidence = str(d.get("confidence") or "low").lower()
