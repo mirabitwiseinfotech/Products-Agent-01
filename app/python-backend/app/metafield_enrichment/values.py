@@ -164,6 +164,8 @@ async def propose_values(client: Any, product: dict[str, Any], category: dict | 
                     "confidence": confidence,
                     "safety_sensitive": safety,
                     "needs_confirmation": safety or evidence != "product_record" or confidence != "high",
+                    "review_level": "mandatory" if (safety or evidence != "product_record") else ("recommended" if confidence != "high" else "none_flagged"),
+                    "requires_approval": True,
                 })
             results.append(out)
 
