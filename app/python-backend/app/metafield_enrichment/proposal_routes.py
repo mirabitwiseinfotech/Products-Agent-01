@@ -9,7 +9,7 @@ from app.metafield_enrichment.category import suggest_category
 from app.metafield_enrichment.discovery import discover_product_metafields
 from app.metafield_enrichment.report import build_report
 from app.metafield_enrichment.values import propose_values
-from app.metafield_enrichment.value_apply import apply_value_proposal, revert_value_proposal
+from app.metafield_enrichment.value_apply import apply_value_proposal, reverify_value_proposal, revert_value_proposal
 from app.metafield_enrichment.value_proposals import (
     approve_value_proposal,
     create_value_proposals,
@@ -214,6 +214,19 @@ async def revert_value_proposal_route(proposal_id: str, context: StoreContext = 
     """Deletes only the metafield this proposal wrote, if it is unchanged, and verifies it is gone."""
     try:
         return await revert_value_proposal(
+            context.shopify_client, store=_store(context), application_id=context.application_id, proposal_id=proposal_id,
+        )
+    except ValueError as exc:
+        raise _http(exc)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/value-proposals/{proposal_id}/reverify")
+async def reverify_value_proposal_route(proposal_id: str, context: StoreContext = Depends(_WRITE)):
+    """Read-only re-check of a written value after a failed or missing read-back. Never resends the write."""
+    try:
+        return await reverify_value_proposal(
             context.shopify_client, store=_store(context), application_id=context.application_id, proposal_id=proposal_id,
         )
     except ValueError as exc:

@@ -198,6 +198,48 @@ async def apply_value_proposal(client: Any, *, store, application_id, proposal_i
     return await _verify_write(col, scope, client, claimed, set_mf, mutation_error)
 
 
+async def reverify_value_proposal(client: Any, *, store, application_id, proposal_id) -> dict[str, Any]:
+    """Read-only re-check after verification_required / verification_failed. Never sends a write."""
+    reverifiable = {"verification_required", "verification_failed"}
+    col = _collection()
+    scope = {**_scope(store, application_id), "_id": _object_id(proposal_id), "kind": KIND}
+    doc = col.find_one(scope)
+    if not doc:
+        raise ValueError("Proposal not found.")
+    if doc.get("status") == "verified":
+        return _result(proposal_id, "verified", True, "This proposal was already written and verified.", idempotent=True)
+    if doc.get("status") not in reverifiable:
+        raise ValueError(f"Only a proposal awaiting verification can be re-checked (current status '{doc.get('status')}').")
+
+    guard = {**scope, "status": doc["status"]}
+    try:
+        actual = await _read_metafield(client, doc["product_id"], doc["namespace"], doc["key"])
+    except Exception as exc:
+        col.update_one(guard, {"$set": {"verification_error": str(exc), "verification_attempted_at": _now()}})
+        return _result(proposal_id, doc["status"], False, f"Shopify read-back failed; nothing was changed: {exc}")
+
+    if _matches(doc, actual):
+        done = col.update_one(guard, {"$set": {
+            "status": "verified", "verified_at": _now(), "verification_result": "matched_on_reverify",
+            "metafield_id": actual.get("id"), "written_value": actual.get("value"),
+        }})
+        if not done.matched_count:
+            raise ValueError("Proposal changed while re-checking; refresh and review again.")
+        return _result(proposal_id, "verified", True, "Shopify value matches the approved proposal. Write verified.",
+                       metafield_id=actual.get("id"))
+
+    done = col.update_one(guard, {"$set": {
+        "status": "verification_failed", "verified_at": _now(),
+        "verification_result": "absent" if actual is None else "mismatch", "observed_metafield": actual,
+    }})
+    if not done.matched_count:
+        raise ValueError("Proposal changed while re-checking; refresh and review again.")
+    return _result(proposal_id, "verification_failed", False,
+                   "Shopify has no value for this attribute." if actual is None else
+                   "Shopify's value does not match the approved proposal. No retry or revert was made.",
+                   observed=actual)
+
+
 async def revert_value_proposal(client: Any, *, store, application_id, proposal_id) -> dict[str, Any]:
     col = _collection()
     scope = {**_scope(store, application_id), "_id": _object_id(proposal_id), "kind": KIND}
