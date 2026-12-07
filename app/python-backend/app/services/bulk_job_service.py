@@ -31,7 +31,7 @@ from app.schemas.shopify_connection import normalize_shop_domain
 logger = logging.getLogger(__name__)
 
 _EXPLICIT_IMAGE_REGEN_RE = re.compile(
-    r"(regenerate|re-generate|recreate|redo|replace|new image|another image|different image)",
+    r"\b(regenerate|re-generate|recreate|redo|replace|new image|another image|different image)\b",
     re.IGNORECASE,
 )
 
