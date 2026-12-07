@@ -14,6 +14,7 @@ Provides managed catalog-wide proposal generation and approval orchestration:
 from __future__ import annotations
 
 import logging
+import re
 import asyncio
 import time
 import uuid
@@ -28,6 +29,38 @@ from app.db.mongodb import database
 from app.schemas.shopify_connection import normalize_shop_domain
 
 logger = logging.getLogger(__name__)
+
+_EXPLICIT_IMAGE_REGEN_RE = re.compile(
+    r"(regenerate|re-generate|recreate|redo|replace|new image|another image|different image)",
+    re.IGNORECASE,
+)
+
+
+def _product_has_existing_image(product) -> bool:
+    """True when the live product already has at least one Shopify image."""
+    if not isinstance(product, dict):
+        return False
+    if (product.get("featuredImage") or {}).get("url"):
+        return True
+    images = product.get("images")
+    nodes = images.get("nodes") if isinstance(images, dict) else None
+    if any(isinstance(n, dict) and n.get("url") for n in (nodes or [])):
+        return True
+    if product.get("has_images") is True or product.get("images_missing") is False:
+        return True
+    fields = product.get("fields")
+    if isinstance(fields, list):
+        for f in fields:
+            if isinstance(f, dict) and f.get("field") in ("images", "image"):
+                value = f.get("value")
+                if isinstance(value, dict) and (value.get("image_count") or 0) > 0:
+                    return True
+    return False
+
+
+def _image_generation_allowed(has_existing_image: bool, message) -> bool:
+    """Generate only when there is no image, or the merchant explicitly asks for a new one."""
+    return (not has_existing_image) or bool(_EXPLICIT_IMAGE_REGEN_RE.search(message or ""))
 
 def get_collection(name: str):
     """Retrieve collection from MongoDB database."""
@@ -510,6 +543,50 @@ class BulkJobService:
                     if isinstance(live_product, dict):
                         item = {**item, "product": live_product, "product_title": live_product.get("title") or item.get("product_title")}
 
+                _is_img_job = imp_type == "image" or tgt_fields == ["media"]
+                _verified_img = True
+                if _is_img_job and not item.get("product") and not _EXPLICIT_IMAGE_REGEN_RE.search(message or ""):
+                    # Candidates carry no product data, so look the product up live before deciding.
+                    _verified_img = False
+                    try:
+                        _gc = live_client or shopify_client
+                        if _gc is None and application_id and store:
+                            from app.agent.confirmation import get_shopify_client_for_store
+                            _gc = get_shopify_client_for_store(application_id, store)
+                        if _gc is not None and hasattr(_gc, "get_product_by_id"):
+                            _lp = await asyncio.wait_for(_gc.get_product_by_id(pid), timeout=per_product_timeout)
+                            if isinstance(_lp, dict) and _lp:
+                                item = {**item, "product": _lp}
+                                _verified_img = True
+                    except Exception as _img_exc:
+                        logger.warning("Image guard could not load live product %s: %s", pid, _img_exc)
+                if _is_img_job and (not _verified_img or not _image_generation_allowed(
+                    _product_has_existing_image(item.get("product")), message
+                )):
+                    skip_reason = (
+                        "Already has an image. Missing alt text is fixed as alt text, not by generating a new image."
+                        if _verified_img
+                        else "Could not verify existing images in Shopify, so no image was generated."
+                    )
+                    logger.info("Image guard: skipping %s (%s)", pid, skip_reason)
+                    known_norm_ids.add(norm_pid)
+                    if pid not in skipped_ids:
+                        skipped_ids.append(pid)
+                    product_tracking[norm_pid] = {
+                        "store": store,
+                        "bulk_task_id": task_id,
+                        "job_id": str(oid),
+                        "task_type": imp_type,
+                        "product_id": pid,
+                        "batch_number": next_batch_number,
+                        "proposal_id": None,
+                        "processing_status": "skipped_ineligible",
+                        "approval_status": "skipped",
+                        "reason": skip_reason,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    batch_skipped_ineligible.append({"product_id": pid, "reason": skip_reason})
+                    continue
                 known_norm_ids.add(norm_pid)
                 batch_slice.append(item)
 
