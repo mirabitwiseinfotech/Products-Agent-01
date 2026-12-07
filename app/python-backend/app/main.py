@@ -10,6 +10,9 @@ from app.api.v1.agent_chat import router as agent_chat_router
 from app.api.v1.connections import router as connections_router
 from app.api.v1.shopify_oauth import router as shopify_oauth_router
 from app.api.v1.report_routes import router as report_router
+from app.contact.contact_router import router as contact_router
+
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -64,7 +67,7 @@ allowed_origins = list(dict.fromkeys(configured_origins + default_dev_origins))
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|https://[a-z0-9-]+\.(trycloudflare\.com|ngrok-free\.app|ngrok\.io|ngrok\.app|myshopify\.com|shopify\.com))$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -105,6 +108,10 @@ app.include_router(
 )
 
 
+# Live analytics dashboard (Python + GraphQL, SSE)
+from app.dashboard.router import router as dashboard_router
+app.include_router(dashboard_router)
+
 # Gemini key usage dashboard API (Pro plan)
 app.include_router(
     gemini_key_usage_router,
@@ -121,6 +128,9 @@ app.include_router(
     collection_seo_router,
     prefix="/api/v1",
 )
+# Contact support form (sends emails through Gmail SMTP)
+app.include_router(contact_router)
+
 # Collections page: SEO proposals + audit/undo history
 app.include_router(
     collection_seo_router,

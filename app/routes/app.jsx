@@ -21,6 +21,7 @@ export default function App() {
     <AppProvider apiKey={apiKey}>
       <PolarisAppProvider i18n={enTranslations}>
         <s-app-nav>
+
           <s-link href="/app">Agent Chat</s-link>
           <s-link href="/app/collections">Collections</s-link>
           <s-link href="/app/billing">Billing</s-link>
