@@ -63,6 +63,7 @@ def _build_input(doc: dict) -> dict[str, Any]:
         "key": doc["key"],
         "type": doc["type"],
         "value": json.dumps(ids) if _is_list(doc) else ids[0],
+        "compareDigest": None,  # create-only: Shopify refuses if the metafield already exists
     }
 
 
@@ -184,6 +185,9 @@ async def apply_value_proposal(client: Any, *, store, application_id, proposal_i
             raise RuntimeError("Shopify metafieldsSet returned a malformed response.")
         if payload.get("userErrors"):
             err = f"Shopify rejected the write: {payload['userErrors']}"
+            if any(isinstance(e, dict) and e.get("code") == "STALE_OBJECT" for e in payload["userErrors"]):
+                col.update_one(scope, {"$set": {"status": "stale", "stale_at": _now(), "stale_reason": "metafield_appeared_during_write", "mutation_error": err}})
+                return _result(proposal_id, "stale", False, "This attribute received a value in Shopify while writing. It was not overwritten; refresh and review again.")
             col.update_one(scope, {"$set": {"status": "failed", "mutation_error": err, "failed_at": _now()}})
             return _result(proposal_id, "failed", False, err)
         nodes = payload.get("metafields") or []
