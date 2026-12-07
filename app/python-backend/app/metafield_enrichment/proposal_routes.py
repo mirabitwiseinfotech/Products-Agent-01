@@ -9,6 +9,7 @@ from app.metafield_enrichment.category import suggest_category
 from app.metafield_enrichment.discovery import discover_product_metafields
 from app.metafield_enrichment.report import build_report
 from app.metafield_enrichment.values import propose_values
+from app.metafield_enrichment.value_apply import apply_value_proposal, revert_value_proposal
 from app.metafield_enrichment.value_proposals import (
     approve_value_proposal,
     create_value_proposals,
@@ -193,6 +194,32 @@ async def reject_value_proposal_route(proposal_id: str, context: StoreContext = 
         return reject_value_proposal(store=_store(context), application_id=context.application_id, proposal_id=proposal_id)
     except ValueError as exc:
         raise _http(exc)
+
+
+@router.post("/value-proposals/{proposal_id}/apply")
+async def apply_value_proposal_route(proposal_id: str, context: StoreContext = Depends(_WRITE)):
+    """Writes one approved value to Shopify (never overwrites) and verifies it by read-back."""
+    try:
+        return await apply_value_proposal(
+            context.shopify_client, store=_store(context), application_id=context.application_id, proposal_id=proposal_id,
+        )
+    except ValueError as exc:
+        raise _http(exc)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/value-proposals/{proposal_id}/revert")
+async def revert_value_proposal_route(proposal_id: str, context: StoreContext = Depends(_WRITE)):
+    """Deletes only the metafield this proposal wrote, if it is unchanged, and verifies it is gone."""
+    try:
+        return await revert_value_proposal(
+            context.shopify_client, store=_store(context), application_id=context.application_id, proposal_id=proposal_id,
+        )
+    except ValueError as exc:
+        raise _http(exc)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @router.post("/category-proposals/{proposal_id}/verify")
