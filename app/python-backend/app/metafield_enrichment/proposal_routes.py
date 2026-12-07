@@ -7,6 +7,8 @@ from pydantic import BaseModel
 from app.integrations.merchant_context import StoreContext, require_store_context
 from app.metafield_enrichment.category import suggest_category
 from app.metafield_enrichment.discovery import discover_product_metafields
+from app.metafield_enrichment.report import build_report
+from app.metafield_enrichment.values import propose_values
 from app.metafield_enrichment.proposals import (
     apply_category_proposal,
     create_category_proposal,
@@ -105,6 +107,23 @@ async def reject_category_proposal_route(proposal_id: str, context: StoreContext
         return reject_category_proposal(store=_store(context), application_id=context.application_id, proposal_id=proposal_id)
     except ValueError as exc:
         raise _http(exc)
+
+
+@router.get("/{product_id}/enrichment-report")
+async def enrichment_report_route(product_id: str, context: StoreContext = Depends(_READ)):
+    """Read-only: existing, proposed, not-applicable and unmatched attributes for one product."""
+    try:
+        client = context.shopify_client
+        analysis = await discover_product_metafields(client, product_id)
+        product = await client.get_product_by_id(product_id)
+        proposals = await propose_values(
+            client, product if isinstance(product, dict) else {}, analysis.get("category"), analysis["attributes"],
+        )
+        return build_report(analysis, proposals)
+    except ValueError as exc:
+        raise _http(exc)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @router.post("/category-proposals/{proposal_id}/verify")
