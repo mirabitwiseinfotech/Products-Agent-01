@@ -121,7 +121,7 @@ async def discover_product_metafields(client: Any, product_id: str) -> dict[str,
 
     other = [
         {"namespace": k[0], "key": k[1], "type": m.get("type"), "value": m.get("value")}
-        for k, m in existing.items() if k not in covered
+        for k, m in existing.items() if k not in covered and k[0] != "global"
     ]
 
     return {
