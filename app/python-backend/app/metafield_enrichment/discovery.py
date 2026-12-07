@@ -115,6 +115,7 @@ async def discover_product_metafields(client: Any, product_id: str) -> dict[str,
             "description": d.get("description"),
             "type": (d.get("type") or {}).get("name"),
             "allowed_values": _allowed_values(d.get("validations")),
+            "validations": d.get("validations") or [],
             "current_value": value if has_value else None,
             "status": "filled" if has_value else "missing",
         })
