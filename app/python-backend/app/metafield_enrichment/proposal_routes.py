@@ -9,6 +9,12 @@ from app.metafield_enrichment.category import suggest_category
 from app.metafield_enrichment.discovery import discover_product_metafields
 from app.metafield_enrichment.report import build_report
 from app.metafield_enrichment.values import propose_values
+from app.metafield_enrichment.value_proposals import (
+    approve_value_proposal,
+    create_value_proposals,
+    list_value_proposals,
+    reject_value_proposal,
+)
 from app.metafield_enrichment.proposals import (
     apply_category_proposal,
     create_category_proposal,
@@ -124,6 +130,69 @@ async def enrichment_report_route(product_id: str, context: StoreContext = Depen
         raise _http(exc)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+class ValueApproveRequest(BaseModel):
+    confirmed: bool = False
+
+
+@router.post("/{product_id}/value-proposals")
+async def create_value_proposals_route(product_id: str, context: StoreContext = Depends(_WRITE)):
+    """Builds the enrichment report and stores each proposed value as a pending proposal. No Shopify write."""
+    try:
+        client = context.shopify_client
+        analysis = await discover_product_metafields(client, product_id)
+        product = await client.get_product_by_id(product_id)
+        proposals = await propose_values(
+            client, product if isinstance(product, dict) else {}, analysis.get("category"), analysis["attributes"],
+        )
+        report = build_report(analysis, proposals)
+        docs = create_value_proposals(
+            store=_store(context), application_id=context.application_id,
+            product_id=analysis["product_id"], product_title=analysis.get("product_title"), report=report,
+        )
+        return {"proposals": [serialize(d) for d in docs], "report": report}
+    except ValueError as exc:
+        raise _http(exc)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.get("/value-proposals")
+async def list_value_proposals_route(
+    product_id: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    context: StoreContext = Depends(_READ),
+):
+    docs = list_value_proposals(
+        store=_store(context), application_id=context.application_id,
+        product_id=product_id, status=status, limit=limit,
+    )
+    return {"proposals": [serialize(d) for d in docs]}
+
+
+@router.post("/value-proposals/{proposal_id}/approve")
+async def approve_value_proposal_route(
+    proposal_id: str,
+    request: ValueApproveRequest | None = None,
+    context: StoreContext = Depends(_WRITE),
+):
+    try:
+        return approve_value_proposal(
+            store=_store(context), application_id=context.application_id, proposal_id=proposal_id,
+            confirmed=bool(request and request.confirmed),
+        )
+    except ValueError as exc:
+        raise _http(exc)
+
+
+@router.post("/value-proposals/{proposal_id}/reject")
+async def reject_value_proposal_route(proposal_id: str, context: StoreContext = Depends(_WRITE)):
+    try:
+        return reject_value_proposal(store=_store(context), application_id=context.application_id, proposal_id=proposal_id)
+    except ValueError as exc:
+        raise _http(exc)
 
 
 @router.post("/category-proposals/{proposal_id}/verify")
