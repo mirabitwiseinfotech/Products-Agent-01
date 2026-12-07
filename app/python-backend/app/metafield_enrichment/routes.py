@@ -6,11 +6,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.integrations.merchant_context import StoreContext, require_store_context
 from app.metafield_enrichment.category import suggest_category
 from app.metafield_enrichment.discovery import discover_product_metafields
+from app.metafield_enrichment.proposal_routes import router as category_proposal_router
 
 router = APIRouter(
     prefix="/agent/metafields",
     tags=["Metafield Enrichment"],
 )
+
+
+router.include_router(category_proposal_router)
 
 
 @router.get("/{product_id}/analysis")
