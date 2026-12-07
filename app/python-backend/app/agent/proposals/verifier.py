@@ -567,6 +567,13 @@ async def verify_proposal_update(
     comparisons = _compare_approved_fields(product, reconcile_updates)
     mismatch_reason = _comparison_failure_message(comparisons)
     matches = mismatch_reason is None
+    verified_score = None
+    if matches:
+        try:
+            from app.agent.proposals.score_stages import compute_verified_score
+            verified_score = compute_verified_score(product, proposal)
+        except Exception:
+            verified_score = None
 
     if matches:
         saved = proposal_collection.update_one(
@@ -581,6 +588,7 @@ async def verify_proposal_update(
                     "updated_product": product,
                     "verified_at": datetime.now(timezone.utc),
                     "verification_result": "matched",
+                    "verified_score": verified_score,
                     "field_results": comparisons,
                 }
             },
