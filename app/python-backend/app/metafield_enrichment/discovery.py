@@ -28,6 +28,7 @@ _DEF_FIELDS = """
         id name namespace key description
         type { name }
         validations { name value }
+        constraints { key }
       }
 """
 
@@ -117,6 +118,7 @@ async def discover_product_metafields(client: Any, product_id: str) -> dict[str,
             "allowed_values": _allowed_values(d.get("validations")),
             "validations": d.get("validations") or [],
             "current_value": value if has_value else None,
+            "constrained": bool((d.get("constraints") or {}).get("key")),
             "status": "filled" if has_value else "missing",
         })
 
