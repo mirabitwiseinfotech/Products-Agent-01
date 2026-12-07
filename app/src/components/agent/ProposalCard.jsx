@@ -456,7 +456,13 @@ export function ProposalCard({
                   </Text>
                   <InlineStack gap="150" blockAlign="center" wrap>
                     <Badge tone={scoreBadgeTone(seoScore.after.score)}>
-                      {`Final: ${seoScore.after.label}`}
+                      {`Projected: ${seoScore.after.label}`}
+                    </Badge>
+                    {seoScore.before && seoScore.before.label ? <Badge tone="info">{`Current: ${seoScore.before.label}`}</Badge> : null}
+                    <Badge tone={proposal.verified_score && proposal.verified_score.label ? scoreBadgeTone(proposal.verified_score.score) : undefined}>
+                      {proposal.verified_score && proposal.verified_score.label
+                        ? `Verified: ${proposal.verified_score.label}`
+                        : (isVerified ? 'Verified: not scored' : 'Verified: pending')}
                     </Badge>
                     {seoMeta.seo_mode === 'trending' && <Badge tone="info">Research-enhanced SEO</Badge>}
                   </InlineStack>
