@@ -128,6 +128,12 @@ app.include_router(
     collection_seo_router,
     prefix="/api/v1",
 )
+# Metafield enrichment: category-aware product attributes (read-only analysis)
+from app.metafield_enrichment.routes import router as metafield_enrichment_router
+app.include_router(
+    metafield_enrichment_router,
+    prefix="/api/v1",
+)
 # Contact support form (sends emails through Gmail SMTP)
 app.include_router(contact_router)
 
