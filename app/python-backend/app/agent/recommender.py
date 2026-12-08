@@ -1007,10 +1007,10 @@ async def prepare_description_proposal(
                 f"Product already has existing product photography ({len(existing_images)} images)."
             )
 
-    # Preserve healthy tags when product already has 5 or more relevant tags
+    # Preserve healthy tags: same minimum (3) the catalog audit uses, so audit and Improve All agree
     current_tags_count = len(product.get("tags") or [])
     if "tags" in fields_to_change and not is_force_rewrite:
-        if current_tags_count >= 5:
+        if current_tags_count >= 3:
             fields_to_change.discard("tags")
             already_good_explanations.append(
                 f"Product already has {current_tags_count} relevant tags."

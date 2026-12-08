@@ -487,6 +487,20 @@ async def _answer_missing_category_request(
                 )
             )
 
+        if product_ids and not uncategorized_products:
+            _wanted_one = {str(x).split("/")[-1] for x in product_ids}
+            _match = next(
+                (x for x in products
+                 if isinstance(x, dict) and str(x.get("id") or "").split("/")[-1] in _wanted_one),
+                None,
+            )
+            if _match:
+                _cat = _match.get("category") if isinstance(_match.get("category"), dict) else {}
+                _cat_name = _cat.get("fullName") or _cat.get("name") or "a Shopify category"
+                reply = f"{_match.get('title')} already has a Shopify category ({_cat_name}). Nothing to fix."
+            else:
+                reply = "I could not find that product in the live Shopify scan."
+
         # natural-category-reply
         skipped_count = sum(
             1 for i in items if i["suggestion_status"] not in ("suggested", "not_requested")

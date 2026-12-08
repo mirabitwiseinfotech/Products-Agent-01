@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Box, Card, InlineStack, BlockStack, Text, Badge, Button, Divider } from '@shopify/polaris'
 import { FolderTree, ImageOff } from 'lucide-react'
 
 export function MissingProductsCard({
-  products = [],
+  products: rawProducts = [],
   title = 'Products Requiring Attention',
   messageText = '',
   filterField = null,
@@ -13,6 +13,19 @@ export function MissingProductsCard({
   onBulkReport,
 }) {
   const [generatingKey, setGeneratingKey] = useState(null)
+
+  const products = useMemo(() => {
+    const realFields = new Set(['title', 'description', 'category', 'tags', 'images', 'seo', 'seo_title', 'seo_description'])
+    return (rawProducts || []).reduce((acc, prod) => {
+      if (!Array.isArray(prod && prod.issues)) {
+        acc.push(prod)
+        return acc
+      }
+      const issues = prod.issues.filter((i) => realFields.has(i.field))
+      if (issues.length > 0) acc.push({ ...prod, issues })
+      return acc
+    }, [])
+  }, [rawProducts])
 
   useEffect(() => {
     if (!disabled) {
