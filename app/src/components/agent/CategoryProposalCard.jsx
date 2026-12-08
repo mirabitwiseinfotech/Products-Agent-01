@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Badge, BlockStack, Box, Button, Card, Divider, InlineStack, Text } from '@shopify/polaris'
-import { ArrowRight, Check, X } from 'lucide-react'
+import { Badge, BlockStack, Box, Button, Card, Divider, InlineGrid, InlineStack, Text } from '@shopify/polaris'
+import { Check, X } from 'lucide-react'
+import BulkProposalCenter from './BulkProposalCenter'
 import {
   approveCategoryProposal,
   rejectCategoryProposal,
@@ -75,7 +76,7 @@ export function CategoryProposalCard({ result = {}, onSendMessage }) {
   const runBulk = async (kind) => {
     if (busy || openIds.length === 0) return
     setBusy(true)
-    const ids = [...openIds]
+    const ids = openIds.slice(0, 10)
     const start = {}
     ids.forEach((id) => { start[id] = { status: 'busy' } })
     merge(start)
@@ -102,7 +103,7 @@ export function CategoryProposalCard({ result = {}, onSendMessage }) {
       merge(patch)
     }
     setBusy(false)
-    if (kind === 'approve' && failedCount === 0 && waiting > 0 && typeof onSendMessage === 'function') {
+    if (kind === 'approve' && failedCount === 0 && waiting > 0 && openIds.length <= 10 && typeof onSendMessage === 'function') {
       setTimeout(() => onSendMessage('Which products are missing categories.'), 800)
     }
   }
@@ -113,34 +114,21 @@ export function CategoryProposalCard({ result = {}, onSendMessage }) {
     <Box paddingBlock="200">
       <Card>
         <BlockStack gap="300">
-          <InlineStack align="space-between" blockAlign="center" wrap>
-            <BlockStack gap="100">
-              <Text variant="headingSm" as="h4">Shopify category proposals</Text>
-              <Text variant="bodyXs" as="p" tone="subdued">
-                {`${result.uncategorized_count ?? rows.length} of ${result.total_inspected ?? '?'} products have no category. ${rows.length} proposals ready. Nothing changes in Shopify until you approve.`}
-              </Text>
-            </BlockStack>
-            <InlineStack gap="200">
-              <Button
-                variant="primary"
-                tone="success"
-                icon={<Check size={14} />}
-                disabled={busy || openIds.length === 0}
-                loading={busy}
-                onClick={() => runBulk('approve')}
-              >
-                {`Approve All (${openIds.length})`}
-              </Button>
-              <Button
-                tone="critical"
-                icon={<X size={14} />}
-                disabled={busy || openIds.length === 0}
-                onClick={() => runBulk('reject')}
-              >
-                Reject All
-              </Button>
-            </InlineStack>
-          </InlineStack>
+          <BlockStack gap="100">
+            <Text variant="headingSm" as="h4">Shopify category proposals</Text>
+            <Text variant="bodyXs" as="p" tone="subdued">
+              {`${result.uncategorized_count ?? rows.length} of ${result.total_inspected ?? '?'} products have no category.`}
+            </Text>
+          </BlockStack>
+
+          <BulkProposalCenter
+            total={rows.length}
+            openCount={openIds.length}
+            waiting={waiting}
+            busy={busy}
+            onApprove={() => runBulk('approve')}
+            onReject={() => runBulk('reject')}
+          />
 
           <Divider />
 
@@ -152,19 +140,26 @@ export function CategoryProposalCard({ result = {}, onSendMessage }) {
               const working = state?.status === 'busy'
               return (
                 <Box key={id} background="bg-surface-secondary" padding="300" borderRadius="200">
-                  <InlineStack align="space-between" blockAlign="start" gap="300" wrap>
+                  <BlockStack gap="200">
                     <BlockStack gap="100">
                       <Text variant="bodySm" as="span" fontWeight="semibold">{row.title || 'Product'}</Text>
-                      <InlineStack gap="150" blockAlign="center" wrap>
-                        <Text variant="bodyXs" as="span" tone="subdued">{categoryName(row.current_category)}</Text>
-                        <ArrowRight size={12} />
-                        <Text variant="bodyXs" as="span">{categoryName(row.proposed_category)}</Text>
-                        {row.confidence ? (
+                      <InlineGrid columns={{ xs: 1, sm: 2 }} gap="200">
+                        <Box background="bg-surface" padding="200" borderRadius="200">
+                          <Text variant="bodyXs" as="p" tone="subdued">Current category</Text>
+                          <Text variant="bodySm" as="p">{categoryName(row.current_category)}</Text>
+                        </Box>
+                        <Box background="bg-surface-success" padding="200" borderRadius="200">
+                          <Text variant="bodyXs" as="p" tone="success">Proposed category</Text>
+                          <Text variant="bodySm" as="p">{categoryName(row.proposed_category)}</Text>
+                        </Box>
+                      </InlineGrid>
+                      {row.confidence ? (
+                        <InlineStack>
                           <Badge tone={row.confidence === 'high' ? 'success' : 'attention'}>
                             {`${row.confidence} confidence`}
                           </Badge>
-                        ) : null}
-                      </InlineStack>
+                        </InlineStack>
+                      ) : null}
                       {row.reason ? (
                         <Text variant="bodyXs" as="p" tone="subdued">{row.reason}</Text>
                       ) : null}
@@ -175,6 +170,7 @@ export function CategoryProposalCard({ result = {}, onSendMessage }) {
                       ) : null}
                     </BlockStack>
 
+                    <InlineStack align="end">
                     {state?.status === 'verified' ? (
                       <Badge tone="success">Applied and verified</Badge>
                     ) : state?.status === 'rejected' ? (
@@ -202,7 +198,8 @@ export function CategoryProposalCard({ result = {}, onSendMessage }) {
                         </Button>
                       </InlineStack>
                     )}
-                  </InlineStack>
+                    </InlineStack>
+                  </BlockStack>
                 </Box>
               )
             })}
