@@ -170,6 +170,19 @@ async def send_agent_message(
                 shopify_client=shopify_client,
             )
 
+        if intent == "missing_alt_text":
+            if context.connection and "permissions" in context.connection:
+                require_permission_fn(context.connection, "audit:read")
+
+            return await answer_missing_alt_text_request_fn(
+                request.message,
+                conversation_id,
+                intent,
+                application_id,
+                shop_domain=shop_domain,
+                shopify_client=shopify_client,
+            )
+
         if intent == "missing_category":
             if context.connection and "permissions" in context.connection:
                 require_permission_fn(context.connection, "audit:read")
