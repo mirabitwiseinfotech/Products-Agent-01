@@ -493,6 +493,13 @@ async def _answer_missing_category_request(
                 f" {skipped_count} product(s) have no proposal "
                 "(rejected before, or no suggestion was available)."
             )
+            _why = "; ".join(
+                f"{i.get('title')}: {i.get('reason')}"
+                for i in items
+                if i["suggestion_status"] not in ("suggested", "not_requested") and i.get("reason")
+            )[:400]
+            if _why:
+                reply += f" Details: {_why}"
 
         result = {
             "task_type": intent,
