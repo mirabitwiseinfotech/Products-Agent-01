@@ -321,7 +321,11 @@ def aggregate_bulk_report(
         available_actions.append({
             "id": "fix_all_bulk_issues",
             "label": "Fix All Bulk Issues",
-            "prompt": "Improve all issues for all incomplete products",
+            "prompt": (
+            "Improve missing alt text in my store."
+            if all(v["affected_count"] == 0 for k, v in cat_counts.items() if k != "Image Alt Text")
+            else "Improve all issues for all incomplete products"
+            ),
         })
 
     for cdef in category_defs:
@@ -419,6 +423,8 @@ def aggregate_bulk_report(
                     if cdef["action_id"] == "improve_tags"
                     else f"Improve images for {total_count} products"
                     if cdef["action_id"] == "improve_images"
+                    else "Improve missing alt text in my store."
+                    if cat_name == "Image Alt Text"
                     else f"Improve titles for {total_count} products"
                 ),
             })

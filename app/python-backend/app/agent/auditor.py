@@ -151,7 +151,7 @@ def audit_product(product: dict) -> dict:
     add_field(
         "product_type",
         product_type,
-        "Product type is missing." if not product_type else None,
+        None,
         "Suggest a product type using verified product information.",
     )
 
@@ -217,9 +217,9 @@ def audit_product(product: dict) -> dict:
         None if not variants else [
             variant.get("sku") for variant in variants
         ],
-        f"{missing_sku} variant(s) have no SKU." if missing_sku else None,
+        None,
         "Ask the merchant to provide unique SKUs.",
-        missing_sku,
+        0,
     )
 
     add_field(
@@ -228,11 +228,10 @@ def audit_product(product: dict) -> dict:
             variant.get("barcode") for variant in variants
         ],
         (
-            f"{missing_barcode} variant(s) have no barcode."
-            if missing_barcode else None
+            None
         ),
         "Ask for genuine barcodes. Never invent them.",
-        missing_barcode,
+        0,
     )
 
     # 9. Price and compare-at price
@@ -324,11 +323,10 @@ def audit_product(product: dict) -> dict:
             for variant in variants
         ],
         (
-            f"{missing_weight} variant(s) have no valid weight."
-            if missing_weight else None
+            None
         ),
         "Ask the merchant for the actual product weight.",
-        missing_weight,
+        0,
     )
 
     # 12. Shipping
@@ -421,7 +419,10 @@ def audit_product(product: dict) -> dict:
         "status": product.get("status"),
         "readiness_score": readiness_score,
         "issue_count": len(issues),
-        "is_ready": len(issues) == 0,
+        "is_ready": not any(
+            i.get("field") in {"title", "description", "category", "tags", "images", "seo_title", "seo_description"}
+            for i in issues
+        ),
         "has_title": not is_title_empty,
         "title_status": title_status,
         "title_missing": is_title_empty,

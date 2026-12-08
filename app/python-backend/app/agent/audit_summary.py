@@ -3,6 +3,8 @@
 
 import re
 
+REAL_ISSUE_FIELDS = {"title", "description", "category", "tags", "images", "seo", "seo_title", "seo_description"}
+
 
 def summarize_catalog_results(audit_results: list[dict]) -> dict:
     rows = (
@@ -32,7 +34,8 @@ def summarize_catalog_results(audit_results: list[dict]) -> dict:
         if not isinstance(product, dict):
             continue
 
-        issues = product.get("issues") or []
+        raw_issues = product.get("issues") or []
+        issues = [i for i in raw_issues if isinstance(i, dict) and i.get("field") in REAL_ISSUE_FIELDS] if isinstance(raw_issues, list) else []
         if not isinstance(issues, list):
             issues = []
 
@@ -46,7 +49,7 @@ def summarize_catalog_results(audit_results: list[dict]) -> dict:
             if isinstance(f, dict)
         }
 
-        reported_count = product.get("issue_count")
+        reported_count = None  # only real-gap issues are counted
         if isinstance(reported_count, int) and reported_count >= 0:
             issue_count = max(reported_count, len(issues))
         else:

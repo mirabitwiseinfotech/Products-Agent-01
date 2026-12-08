@@ -617,7 +617,9 @@ export function ChatMessage({
                                   ? failedPrompts.length > 0 && successfulPrompts.length > 0
                                     ? `${successfulPrompts.length} of ${proposals.length} tailored photography prompt briefs generated (${failedPrompts.length} failed). Copy prompts below to use in your studio or AI image tools.`
                                     : successfulPrompts.length === 0
-                                      ? `Failed to generate photography prompt briefs for all ${proposals.length} products.`
+                                      ? failedPrompts.length === 0
+                                        ? 'No photography prompt briefs were needed. These products already meet readiness standards.'
+                                        : `Failed to generate photography prompt briefs for all ${proposals.length} products.`
                                       : `${successfulPrompts.length} tailored photography prompt briefs generated. Copy prompts below to use in your studio or AI image tools.`
                                   : `${eligibleProposals.length} proposals eligible for Shopify update. No changes are applied until you explicitly approve.`}
                               </Text>
