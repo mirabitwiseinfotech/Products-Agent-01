@@ -36,6 +36,14 @@ def normalize_message(message: str) -> str:
     val = re.sub(r"\bmiss\s+titles?\b", "missing title", val)
     val = re.sub(r"\btitles?\s+(?:is|are)\s+miss\b", "title is missing", val)
 
+    # merchant-typos: common spellings for missing category / alt text questions
+    val = re.sub(r"\b(?:msising|mising|misssing|mssing|misisng)\b", "missing", val)
+    val = re.sub(r"\bcatagory\b", "category", val)
+    val = re.sub(r"\b(?:categori|categorie|categorys|catagories)\b", "categories", val)
+    val = re.sub(r"\baltext\b", "alt text", val)
+    val = re.sub(r"\b(missing|without|no)\s+alt\b(?![\s-]*te?xt)", r"\1 alt text", val)
+    val = re.sub(r"\bwhich product(?=\s+(?:(?:is|are)\s+)?(?:missing|without)\b)", "which products", val)
+
     # 5. Alt text spelling variants (alttext, altext, alt-text) -> "alt text"
     val = re.sub(r"\bal+t[\s_-]*te?xt\b", "alt text", val)
     val = re.sub(r"\balt(?:e|i)?xt\b", "alt text", val)
