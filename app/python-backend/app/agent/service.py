@@ -302,12 +302,14 @@ async def approve_description_proposal(
     shopify_client=None,
     shop_domain=None,
     application_id=None,
+    confirm_identity_change: bool = False,
 ):
     return await approve_description_proposal_bound(
         proposal_id,
         shopify_client=shopify_client,
         shop_domain=shop_domain,
         application_id=application_id,
+        confirm_identity_change=confirm_identity_change,
     )
 
 
