@@ -267,6 +267,7 @@ async def _answer_missing_category_request(
     application_id: str,
     shop_domain: str | None = None,
     shopify_client: ShopifyClient | None = None,
+    product_ids: list[str] | None = None,
 ):
     """Find live uncategorized products and propose Shopify taxonomy categories for approval."""
     from app.core.config import settings
@@ -353,6 +354,13 @@ async def _answer_missing_category_request(
             product for product in products
             if isinstance(product, dict) and is_uncategorized(product.get("category"))
         ]
+
+        if product_ids:
+            _wanted = {str(p).split('/')[-1] for p in product_ids}
+            uncategorized_products = [
+                p for p in uncategorized_products
+                if str(p.get('id') or '').split('/')[-1] in _wanted
+            ]
 
         import asyncio
 
@@ -483,7 +491,7 @@ async def _answer_missing_category_request(
         skipped_count = sum(
             1 for i in items if i["suggestion_status"] not in ("suggested", "not_requested")
         )
-        if not uncategorized_products and scan_complete and scanned_count:
+        if not uncategorized_products and scan_complete and scanned_count and not product_ids:
             reply = (
                 "Good news: every product has a Shopify category. "
                 f"I checked {scanned_count} products, so there is nothing to fix here."
@@ -604,6 +612,7 @@ async def _answer_missing_alt_text_request(
     application_id: str,
     shop_domain: str | None = None,
     shopify_client: ShopifyClient | None = None,
+    product_ids: list[str] | None = None,
 ):
     """Find live product images without alt text and propose alt text for merchant approval."""
     from app.core.config import settings
@@ -656,12 +665,29 @@ async def _answer_missing_alt_text_request(
         if shopify_client is None:
             raise ValueError("No Shopify client is available for this store.")
         store = normalize_shop_domain(shop_domain) if shop_domain else settings.SHOPIFY_STORE_DOMAIN
-        batch = await prepare_alt_text_batch(
-            shopify_client,
-            store=store,
-            application_id=application_id,
-            batch_limit=10,
-        )
+        if product_ids:
+            from app.metafield_enrichment.alt_text_single import prepare_alt_text_for_product
+            _single_proposals = []
+            _single_missing = 0
+            for _pid in product_ids:
+                _one = await prepare_alt_text_for_product(
+                    shopify_client, store=store, application_id=application_id, product_id=_pid
+                )
+                _single_proposals.extend(_one.get('proposals') or [])
+                if _one.get('missing_images'):
+                    _single_missing += 1
+            batch = {
+                'total_inspected': len(product_ids), 'scan_complete': True,
+                'missing_products': _single_missing, 'waiting': 0,
+                'failed_count': 0, 'rejected_count': 0, 'proposals': _single_proposals,
+            }
+        else:
+            batch = await prepare_alt_text_batch(
+                shopify_client,
+                store=store,
+                application_id=application_id,
+                batch_limit=10,
+            )
         alt_proposals = batch.get("proposals") or []
         pending = [p for p in alt_proposals if p.get("status") == "pending"]
         missing_products = int(batch.get("missing_products") or 0)
