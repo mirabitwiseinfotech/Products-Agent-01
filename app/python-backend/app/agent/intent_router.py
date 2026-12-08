@@ -42,7 +42,7 @@ def normalize_message(message: str) -> str:
     val = re.sub(r"\b(?:categori|categorie|categorys|catagories)\b", "categories", val)
     val = re.sub(r"\baltext\b", "alt text", val)
     val = re.sub(r"\b(missing|without|no)\s+alt\b(?![\s-]*te?xt)", r"\1 alt text", val)
-    val = re.sub(r"\bwhich product(?=\s+(?:(?:is|are)\s+)?(?:missing|without)\b)", "which products", val)
+    val = re.sub(r"\bwhich product(?=\s+(?:(?:is|are|have|has)\s+)?(?:missing|without|no)\b)", "which products", val)
 
     # 5. Alt text spelling variants (alttext, altext, alt-text) -> "alt text"
     val = re.sub(r"\bal+t[\s_-]*te?xt\b", "alt text", val)
@@ -219,6 +219,7 @@ def classify_message(message: str) -> str | None:
     )
     mentions_catalog_scope = bool(
         re.search(r"\b(products|items|catalog)\b", value)
+        or re.search(r"\b(?:store|shop)\b|\bwhich product\b", value)
         or re.search(r"\buncategori[sz]ed\b", value)
     )
     asks_missing_category = bool(
