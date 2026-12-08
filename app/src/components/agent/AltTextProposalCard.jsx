@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Badge, BlockStack, Box, Button, Card, Divider, InlineStack, Text } from '@shopify/polaris'
+import { Badge, BlockStack, Box, Button, Card, Divider, InlineGrid, InlineStack, Text } from '@shopify/polaris'
 import { Check, X } from 'lucide-react'
+import BulkProposalCenter from './BulkProposalCenter'
 import {
   approveAltTextProposal,
   rejectAltTextProposal,
@@ -37,6 +38,7 @@ export function AltTextProposalCard({ result = {}, onSendMessage }) {
   const pendingRows = rows.filter((row) => statusOf(row) === 'pending')
   const verifiedCount = rows.filter((row) => statusOf(row) === 'verified').length
   const failedCount = rows.filter((row) => statusOf(row) === 'failed').length
+  const openCount = rows.filter((row) => ['pending', 'busy'].includes(statusOf(row))).length
 
   const runOne = async (row, kind) => {
     const id = row.proposal_id
@@ -66,7 +68,7 @@ export function AltTextProposalCard({ result = {}, onSendMessage }) {
   const runBulk = async (kind) => {
     if (busy || pendingRows.length === 0) return
     setBusy(true)
-    const ids = pendingRows.map((row) => row.proposal_id)
+    const ids = pendingRows.slice(0, 10).map((row) => row.proposal_id)
     const start = {}
     ids.forEach((id) => { start[id] = { status: 'busy' } })
     merge(start)
@@ -93,7 +95,7 @@ export function AltTextProposalCard({ result = {}, onSendMessage }) {
       merge(patch)
     }
     setBusy(false)
-    if (kind === 'approve' && runFailures === 0 && waiting > 0 && typeof onSendMessage === 'function') {
+    if (kind === 'approve' && runFailures === 0 && waiting > 0 && pendingRows.length <= 10 && typeof onSendMessage === 'function') {
       setTimeout(() => onSendMessage(NEXT_BATCH_MESSAGE), 800)
     }
   }
@@ -104,39 +106,28 @@ export function AltTextProposalCard({ result = {}, onSendMessage }) {
     <Box paddingBlock="200">
       <Card>
         <BlockStack gap="300">
-          <InlineStack align="space-between" blockAlign="center" wrap>
-            <BlockStack gap="100">
-              <Text variant="headingSm" as="h4">Alt text proposals for product images</Text>
-              <Text variant="bodyXs" as="p" tone="subdued">
-                {`${result.missing_products ?? rows.length} products have images without alt text (${result.total_inspected ?? '?'} inspected). ${pendingRows.length} proposals ready. Alt text is added to existing images only, and nothing changes in Shopify until you approve.`}
+          <BlockStack gap="100">
+            <Text variant="headingSm" as="h4">Alt text proposals for product images</Text>
+            <Text variant="bodyXs" as="p" tone="subdued">
+              {`${result.missing_products ?? rows.length} of ${result.total_inspected ?? '?'} products have images without alt text. Alt text is added to existing images only.`}
+            </Text>
+            {verifiedCount > 0 ? (
+              <Text variant="bodyXs" as="p" tone="success">
+                {`${verifiedCount} applied and verified in Shopify.`}
               </Text>
-              {verifiedCount > 0 ? (
-                <Text variant="bodyXs" as="p" tone="success">
-                  {`${verifiedCount} applied and verified in Shopify.`}
-                </Text>
-              ) : null}
-            </BlockStack>
-            <InlineStack gap="200">
-              <Button
-                variant="primary"
-                tone="success"
-                icon={<Check size={14} />}
-                disabled={busy || pendingRows.length === 0}
-                loading={busy}
-                onClick={() => runBulk('approve')}
-              >
-                {`Approve All (${pendingRows.length})`}
-              </Button>
-              <Button
-                tone="critical"
-                icon={<X size={14} />}
-                disabled={busy || pendingRows.length === 0}
-                onClick={() => runBulk('reject')}
-              >
-                Reject All
-              </Button>
-            </InlineStack>
-          </InlineStack>
+            ) : null}
+          </BlockStack>
+
+          {openCount === 0 && failedCount > 0 ? null : (
+            <BulkProposalCenter
+              total={rows.length}
+              openCount={openCount}
+              waiting={waiting}
+              busy={busy}
+              onApprove={() => runBulk('approve')}
+              onReject={() => runBulk('reject')}
+            />
+          )}
 
           <Divider />
 
@@ -148,13 +139,23 @@ export function AltTextProposalCard({ result = {}, onSendMessage }) {
               const images = Array.isArray(row.images) ? row.images : []
               return (
                 <Box key={id} background="bg-surface-secondary" padding="300" borderRadius="200">
-                  <InlineStack align="space-between" blockAlign="start" gap="300" wrap>
+                  <BlockStack gap="200">
                     <BlockStack gap="100">
                       <Text variant="bodySm" as="span" fontWeight="semibold">{row.title || 'Product'}</Text>
                       {images.slice(0, 3).map((img, idx) => (
-                        <Text key={img.media_id || idx} variant="bodyXs" as="p" tone="subdued">
-                          {`Image ${idx + 1}: ${img.proposed_alt}`}
-                        </Text>
+                        <BlockStack key={img.media_id || idx} gap="100">
+                          <Text variant="bodyXs" as="p" fontWeight="semibold">{`Image ${idx + 1}`}</Text>
+                          <InlineGrid columns={{ xs: 1, sm: 2 }} gap="200">
+                            <Box background="bg-surface" padding="200" borderRadius="200">
+                              <Text variant="bodyXs" as="p" tone="subdued">Current alt text</Text>
+                              <Text variant="bodySm" as="p">{img.current_alt || 'No alt text'}</Text>
+                            </Box>
+                            <Box background="bg-surface-success" padding="200" borderRadius="200">
+                              <Text variant="bodyXs" as="p" tone="success">Proposed alt text</Text>
+                              <Text variant="bodySm" as="p">{img.proposed_alt}</Text>
+                            </Box>
+                          </InlineGrid>
+                        </BlockStack>
                       ))}
                       {images.length > 3 ? (
                         <Text variant="bodyXs" as="p" tone="subdued">{`+${images.length - 3} more image(s)`}</Text>
@@ -169,6 +170,7 @@ export function AltTextProposalCard({ result = {}, onSendMessage }) {
                       ) : null}
                     </BlockStack>
 
+                    <InlineStack align="end">
                     {status === 'verified' ? (
                       <Badge tone="success">Applied and verified in Shopify</Badge>
                     ) : status === 'rejected' ? (
@@ -196,7 +198,8 @@ export function AltTextProposalCard({ result = {}, onSendMessage }) {
                         </Button>
                       </InlineStack>
                     )}
-                  </InlineStack>
+                    </InlineStack>
+                  </BlockStack>
                 </Box>
               )
             })}

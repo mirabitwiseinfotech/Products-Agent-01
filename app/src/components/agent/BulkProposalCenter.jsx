@@ -22,7 +22,7 @@ export default function BulkProposalCenter({ total, openCount, waiting, busy, on
         <BlockStack gap="100">
           <Text variant="headingSm" as="h4">Bulk Proposal Review Center</Text>
           <Text variant="bodyXs" as="p" tone="subdued">
-            {`${openCount} proposals eligible for Shopify update. No changes are applied until you explicitly approve.`}
+            {`${openCount} ${openCount === 1 ? 'proposal' : 'proposals'} eligible for Shopify update. No changes are applied until you explicitly approve.`}
           </Text>
         </BlockStack>
         <InlineStack gap="200">
