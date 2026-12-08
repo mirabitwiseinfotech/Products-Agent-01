@@ -389,6 +389,12 @@ async def _answer_missing_category_request(
         except Exception:
             logger.exception("Could not load rejected category proposals")
 
+        # category-retry: an explicit retry reprocesses skipped and rejected products
+        import re as _re
+        if _re.search(r"\b(?:retry|try again)\b", message or "", _re.I):
+            _skip.clear()
+            rejected_ids = set()
+
         suggestions = {}
         candidates = []
         for prod in uncategorized_products:
