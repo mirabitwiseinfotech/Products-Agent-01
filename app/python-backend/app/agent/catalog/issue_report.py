@@ -192,6 +192,34 @@ def build_issue_report(
                 f"I found no {filter_label} out of {scanned_count} products inspected."
             )
 
+    # natural-all-clear: friendly reply when a complete scan finds nothing to fix
+    all_clear = {
+        "all": "I found no issues in your products.",
+        "attention": "no products need attention.",
+        "title": "there are no title issues.",
+        "missing_title": "every product has a title.",
+        "weak_title": "there are no weak or unclear titles.",
+        "description": "there are no description issues.",
+        "missing_description": "every product has a description.",
+        "weak_description": "there are no weak descriptions.",
+        "seo": "there are no SEO issues.",
+        "images": "every product has an image.",
+        "image_alt_text": "all your product images have alt text.",
+        "tags": "every product has tags.",
+        "weight": "there are no missing or invalid weights.",
+    }
+    if (
+        not selected
+        and intent != "catalog_product_count"
+        and summary["scan_complete"]
+        and scanned_count
+        and issue_filter in all_clear
+    ):
+        message_text = (
+            f"Good news: {all_clear[issue_filter]} "
+            f"I checked {scanned_count} products, so there is nothing to fix here."
+        )
+
     result = {
         "task_type": intent,
         "title": filter_label.replace("products", "Products"),

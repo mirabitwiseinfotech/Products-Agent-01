@@ -473,6 +473,21 @@ async def _answer_missing_category_request(
                 )
             )
 
+        # natural-category-reply
+        skipped_count = sum(
+            1 for i in items if i["suggestion_status"] not in ("suggested", "not_requested")
+        )
+        if not uncategorized_products and scan_complete and scanned_count:
+            reply = (
+                "Good news: every product has a Shopify category. "
+                f"I checked {scanned_count} products, so there is nothing to fix here."
+            )
+        elif skipped_count:
+            reply += (
+                f" {skipped_count} product(s) have no proposal "
+                "(rejected before, or no suggestion was available)."
+            )
+
         result = {
             "task_type": intent,
             "title": "Products Missing Shopify Category",
