@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Box, Card, InlineStack, BlockStack, Text, Badge, Button, Divider } from '@shopify/polaris'
+import { FolderTree, ImageOff } from 'lucide-react'
 
 export function MissingProductsCard({
   products = [],
@@ -37,18 +38,18 @@ export function MissingProductsCard({
     : lowerFilter === 'missing_description' || lowerTitle.includes('missing description') || lowerTitle.includes('empty description') || lowerTitle.includes('without description') || lowerTitle.includes('no description')
       ? 'missing_description'
       : lowerFilter === 'weak_description' || lowerTitle.includes('weak description') || lowerTitle.includes('poor description') || lowerTitle.includes('low-quality description')
-      ? 'weak_description'
-      : lowerFilter === 'image' || lowerFilter === 'images' || lowerTitle.includes('image') || lowerTitle.includes('photo')
-      ? 'image'
-      : lowerFilter === 'seo' || lowerTitle.includes('seo')
-      ? 'seo'
-      : lowerFilter === 'title' || lowerTitle.includes('title')
-      ? 'title'
-      : lowerFilter === 'tags' || lowerTitle.includes('tag')
-      ? 'tags'
-      : lowerFilter === 'description' || lowerTitle.includes('description')
-      ? 'description'
-      : 'all'
+        ? 'weak_description'
+        : lowerFilter === 'image' || lowerFilter === 'images' || lowerTitle.includes('image') || lowerTitle.includes('photo')
+          ? 'image'
+          : lowerFilter === 'seo' || lowerTitle.includes('seo')
+            ? 'seo'
+            : lowerFilter === 'title' || lowerTitle.includes('title')
+              ? 'title'
+              : lowerFilter === 'tags' || lowerTitle.includes('tag')
+                ? 'tags'
+                : lowerFilter === 'description' || lowerTitle.includes('description')
+                  ? 'description'
+                  : 'all'
 
   // Dynamic bulk button label and prompt based on issue type and filtered product count
   let bulkActionLabel = `Improve all issues for ${products.length} products`
@@ -112,6 +113,26 @@ export function MissingProductsCard({
             </InlineStack>
 
             <InlineStack gap="200" wrap>
+              {onSendMessage ? (
+                <Button
+                  size="slim"
+                  icon={<FolderTree size={14} />}
+                  disabled={disabled}
+                  onClick={() => onSendMessage('Which products are missing categories.')}
+                >
+                  Missing Categories
+                </Button>
+              ) : null}
+              {onSendMessage && activeFilter !== 'alt_text' ? (
+                <Button
+                  size="slim"
+                  icon={<ImageOff size={14} />}
+                  disabled={disabled}
+                  onClick={() => onSendMessage('Improve missing alt text in my store.')}
+                >
+                  Missing Alt Text
+                </Button>
+              ) : null}
               {activeFilter !== 'all' ? (
                 <>
                   <Button
