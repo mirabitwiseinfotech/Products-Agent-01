@@ -113,26 +113,6 @@ export function MissingProductsCard({
             </InlineStack>
 
             <InlineStack gap="200" wrap>
-              {onSendMessage ? (
-                <Button
-                  size="slim"
-                  icon={<FolderTree size={14} />}
-                  disabled={disabled}
-                  onClick={() => onSendMessage('Which products are missing categories.')}
-                >
-                  Missing Categories
-                </Button>
-              ) : null}
-              {onSendMessage && activeFilter !== 'alt_text' ? (
-                <Button
-                  size="slim"
-                  icon={<ImageOff size={14} />}
-                  disabled={disabled}
-                  onClick={() => onSendMessage('Improve missing alt text in my store.')}
-                >
-                  Missing Alt Text
-                </Button>
-              ) : null}
               {activeFilter !== 'all' ? (
                 <>
                   <Button
@@ -298,6 +278,22 @@ export function MissingProductsCard({
                           onClick={() => onImproveProduct(prod, 'tags')}
                         >
                           Tags
+                        </Button>
+                        <Button
+                          size="micro"
+                          icon={<FolderTree size={12} />}
+                          disabled={disabled}
+                          onClick={() => onImproveProduct(prod, 'missing_category')}
+                        >
+                          Category
+                        </Button>
+                        <Button
+                          size="micro"
+                          icon={<ImageOff size={12} />}
+                          disabled={disabled}
+                          onClick={() => onImproveProduct(prod, 'missing_alt_text')}
+                        >
+                          Alt Text
                         </Button>
                       </InlineStack>
                     )}

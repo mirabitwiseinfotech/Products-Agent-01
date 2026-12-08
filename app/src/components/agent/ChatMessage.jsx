@@ -555,6 +555,16 @@ export function ChatMessage({
                             `Generate actual product image for ${title}`,
                             pid ? { scope: 'specific_product', product_ids: [String(pid)] } : undefined
                           )
+                        } else if (actionType === 'missing_category' || actionType === 'missing_alt_text') {
+                          const pid =
+                            prod.numeric_product_id ||
+                            (prod.product_id ? String(prod.product_id).split('/').pop() : '')
+                          onSendMessage(
+                            actionType === 'missing_category'
+                              ? `Fix missing category for ${title}`
+                              : `Improve missing alt text for ${title}`,
+                            pid ? { scope: 'specific_product', product_ids: [String(pid)] } : undefined
+                          )
                         } else if (actionType === 'title') {
                           onSendMessage(`Improve title for ${title}`)
                         } else if (actionType === 'tags') {
