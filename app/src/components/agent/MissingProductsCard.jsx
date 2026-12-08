@@ -27,8 +27,14 @@ export function MissingProductsCard({
 
   const lowerFilter = (filterField || '').toLowerCase()
   const lowerTitle = `${title || ''} ${messageText || ''}`.toLowerCase()
-  const activeFilter =
-    lowerFilter === 'missing_description' || lowerTitle.includes('missing description') || lowerTitle.includes('empty description') || lowerTitle.includes('without description') || lowerTitle.includes('no description')
+  const isAltTextList =
+    lowerFilter === 'image_alt_text' ||
+    lowerFilter === 'alt_text' ||
+    lowerTitle.includes('alt text') ||
+    lowerTitle.includes('alt-text')
+  const activeFilter = isAltTextList
+    ? 'alt_text'
+    : lowerFilter === 'missing_description' || lowerTitle.includes('missing description') || lowerTitle.includes('empty description') || lowerTitle.includes('without description') || lowerTitle.includes('no description')
       ? 'missing_description'
       : lowerFilter === 'weak_description' || lowerTitle.includes('weak description') || lowerTitle.includes('poor description') || lowerTitle.includes('low-quality description')
       ? 'weak_description'
@@ -48,7 +54,10 @@ export function MissingProductsCard({
   let bulkActionLabel = `Improve all issues for ${products.length} products`
   let bulkActionPrompt = 'Improve all issues for all incomplete products'
 
-  if (activeFilter === 'missing_description') {
+  if (activeFilter === 'alt_text') {
+    bulkActionLabel = `Add alt text for ${products.length} products`
+    bulkActionPrompt = 'Improve missing alt text in my store.'
+  } else if (activeFilter === 'missing_description') {
     bulkActionLabel = `Improve descriptions for ${products.length} products`
     bulkActionPrompt = `Improve descriptions for all ${products.length} products with missing descriptions.`
   } else if (activeFilter === 'weak_description') {
@@ -199,7 +208,7 @@ export function MissingProductsCard({
                       </Text>
                     )}
 
-                    {onImproveProduct && (
+                    {onImproveProduct && activeFilter !== 'alt_text' && (
                       <InlineStack gap="150" wrap blockAlign="center">
                         <Button
                           size="micro"

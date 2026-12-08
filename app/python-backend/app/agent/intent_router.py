@@ -144,6 +144,8 @@ def classify_message(message: str) -> str | None:
         )
     )
     if asks_alt_text_catalog:
+        if re.search(r"\b(?:improve|fix|add|generate|write|create|update|apply|fill)\b", value):
+            return "missing_alt_text"
         return "catalog_issue_filter"
 
     # Read-only "find/show/list missing X in my store" names no product: list the catalog issue.

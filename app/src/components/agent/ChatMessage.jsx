@@ -6,6 +6,8 @@ import ProposalCard from './ProposalCard'
 import ImageProposalCard from './ImageProposalCard'
 import AuditSummaryCard from './AuditSummaryCard'
 import MissingProductsCard from './MissingProductsCard'
+import CategoryProposalCard from './CategoryProposalCard'
+import AltTextProposalCard from './AltTextProposalCard'
 import ProductReportCard from './ProductReportCard'
 import BulkReportCard from './BulkReportCard'
 import MarkdownRenderer from './MarkdownRenderer'
@@ -180,7 +182,9 @@ export function ChatMessage({
 
   // Agent Message
   const result = message.result || {}
-  const proposals = result.proposals || (result.current_proposal_id ? [result] : [])
+  const proposals = result.task_type === 'missing_category'
+    ? []
+    : (result.proposals || (result.current_proposal_id ? [result] : []))
   const hasInlineProposal =
     (result.requires_merchant_approval && message.taskId) ||
     proposals.length > 0
@@ -636,6 +640,14 @@ export function ChatMessage({
                     </Box>
                   )
                 })()}
+
+                {result.task_type === 'missing_alt_text' && (
+                  <AltTextProposalCard result={result} onSendMessage={onSendMessage} />
+                )}
+
+                {result.task_type === 'missing_category' && (
+                  <CategoryProposalCard result={result} onSendMessage={onSendMessage} />
+                )}
 
                 {/* Multi-Product / Job Batch Progress Indicator & Next 10 Products Control */}
                 {(result.job_id || (Array.isArray(result.batches) && result.batches.length > 0) || (result.description_candidates && result.description_candidates.length > 1)) && (() => {

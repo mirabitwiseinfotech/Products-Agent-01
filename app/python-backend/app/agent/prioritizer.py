@@ -168,10 +168,20 @@ def prioritize_products_for_target_fields(
 
         if "media" in requested:
             img_field = fields.get("images") or fields.get("image") or fields.get("media")
-            if img_field and img_field.get("status") == "issue":
-                matched_issue = True
-                reasons.append(img_field.get("issue") or "Media needs improvement.")
-            elif product.get("has_images") is False or product.get("images_missing") is True:
+            img_value = img_field.get("value") if img_field else None
+            # "Missing image" means no image at all. Missing alt text is a separate issue
+            # and must never put a product that already has images into image generation.
+            zero_images = (
+                product.get("has_images") is False
+                or product.get("images_missing") is True
+                or (
+                    product.get("has_images") is None
+                    and product.get("images_missing") is None
+                    and isinstance(img_value, dict)
+                    and img_value.get("image_count") == 0
+                )
+            )
+            if zero_images:
                 matched_issue = True
                 reasons.append("Product has no images.")
 

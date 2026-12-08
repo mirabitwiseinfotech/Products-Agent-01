@@ -46,6 +46,8 @@ export {
 
 function getFieldIcon(field) {
   const f = typeof field === 'string' ? field.toLowerCase() : ''
+  if (f.includes('category')) return <Layers size={14} />
+  if (f.includes('alt')) return <ImageIcon size={14} />
   if (f.includes('image') || f.includes('media')) return <ImageIcon size={14} />
   if (f.includes('seo')) return <Search size={14} />
   if (f.includes('tag')) return <Tag size={14} />
@@ -55,6 +57,9 @@ function getFieldIcon(field) {
 
 function getFieldLabel(field) {
   const f = typeof field === 'string' ? field.toLowerCase() : ''
+  if (f.includes('category')) return 'Category'
+  if (f.includes('alt')) return 'Alt text'
+  if (f.includes('producttype') || f.includes('product_type')) return 'Product type'
   if (f.includes('image') || f.includes('media')) return 'Media'
   if (f.includes('seo')) return 'SEO'
   if (f.includes('tag')) return 'Tags'
@@ -352,6 +357,18 @@ export function PendingProposalsPanel({
                 : 'description')
 
             const imgUrl = resolveImageUrl(proposal)
+            // Show the fields the proposal really changes (proposed_updates) before
+            // falling back to generic labels such as improvement_type.
+            const fieldBadges = (() => {
+              const u = proposal.proposed_updates
+              const keys = u && typeof u === 'object' && !Array.isArray(u) ? Object.keys(u) : []
+              const out = []
+              for (const k of keys.length ? keys : [field]) {
+                const label = getFieldLabel(k)
+                if (!out.some((b) => b.label === label)) out.push({ key: k, label })
+              }
+              return out
+            })()
             const productTitle =
               (typeof proposal.product_title === 'string' && proposal.product_title.trim()) ||
               (typeof proposal.title === 'string' && proposal.title.trim()) ||
@@ -392,12 +409,14 @@ export function PendingProposalsPanel({
                           {productTitle}
                         </Text>
                         <InlineStack gap="100" blockAlign="center">
-                          <Badge tone="info">
-                            <InlineStack gap="100" blockAlign="center">
-                              {getFieldIcon(field)}
-                              <span>{getFieldLabel(field)}</span>
-                            </InlineStack>
-                          </Badge>
+                          {fieldBadges.map(({ key, label }) => (
+                            <Badge key={label} tone="info">
+                              <InlineStack gap="100" blockAlign="center">
+                                {getFieldIcon(key)}
+                                <span>{label}</span>
+                              </InlineStack>
+                            </Badge>
+                          ))}
                           <Badge tone="attention">Pending</Badge>
                         </InlineStack>
                       </BlockStack>

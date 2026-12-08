@@ -245,3 +245,154 @@ async def verify_category_proposal_route(proposal_id: str, context: StoreContext
         raise _http(exc)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+# ---- Bulk actions (additive: every item reuses the single-item logic) ----
+from pydantic import BaseModel as _BulkBase
+
+_BULK_MAX = 50
+_BULK_NOT_OK = {"failed", "verification_failed", "stale", "error"}
+
+
+class BulkProposalRequest(_BulkBase):
+    proposal_ids: list[str]
+    confirmed_ids: list[str] = []
+
+
+def _bulk_ids(request):
+    ids = list(dict.fromkeys(i for i in request.proposal_ids if i))
+    if not ids:
+        raise HTTPException(status_code=400, detail="No proposal ids were provided.")
+    if len(ids) > _BULK_MAX:
+        raise HTTPException(status_code=400, detail=f"At most {_BULK_MAX} proposals per request.")
+    return ids
+
+
+def _bulk_item(pid, out=None, exc=None):
+    if exc is not None:
+        return {"proposal_id": pid, "ok": False, "status": "error", "message": str(exc)}
+    status = out.get("status")
+    return {"proposal_id": pid, "ok": status not in _BULK_NOT_OK, "status": status,
+            "verified": out.get("verified"), "message": out.get("message")}
+
+
+def _bulk_summary(results):
+    ok = sum(1 for r in results if r["ok"])
+    return {"total": len(results), "succeeded": ok, "failed": len(results) - ok, "results": results}
+
+
+@router.post("/category-proposals/bulk-approve")
+async def bulk_approve_category_proposals_route(request: BulkProposalRequest, context: StoreContext = Depends(_WRITE)):
+    store = _store(context)
+    results = []
+    for pid in _bulk_ids(request):
+        try:
+            out = await apply_category_proposal(
+                context.shopify_client, store=store, application_id=context.application_id, proposal_id=pid,
+            )
+            results.append(_bulk_item(pid, out))
+        except Exception as exc:
+            results.append(_bulk_item(pid, exc=exc))
+    return _bulk_summary(results)
+
+
+@router.post("/category-proposals/bulk-reject")
+async def bulk_reject_category_proposals_route(request: BulkProposalRequest, context: StoreContext = Depends(_WRITE)):
+    store = _store(context)
+    results = []
+    for pid in _bulk_ids(request):
+        try:
+            results.append(_bulk_item(pid, reject_category_proposal(
+                store=store, application_id=context.application_id, proposal_id=pid)))
+        except Exception as exc:
+            results.append(_bulk_item(pid, exc=exc))
+    return _bulk_summary(results)
+
+
+@router.post("/value-proposals/bulk-approve")
+async def bulk_approve_value_proposals_route(request: BulkProposalRequest, context: StoreContext = Depends(_WRITE)):
+    store = _store(context)
+    confirmed = set(request.confirmed_ids)
+    results = []
+    for pid in _bulk_ids(request):
+        try:
+            approve_value_proposal(
+                store=store, application_id=context.application_id, proposal_id=pid,
+                confirmed=pid in confirmed,
+            )
+            out = await apply_value_proposal(
+                context.shopify_client, store=store, application_id=context.application_id, proposal_id=pid,
+            )
+            results.append(_bulk_item(pid, out))
+        except Exception as exc:
+            results.append(_bulk_item(pid, exc=exc))
+    return _bulk_summary(results)
+
+
+@router.post("/value-proposals/bulk-reject")
+async def bulk_reject_value_proposals_route(request: BulkProposalRequest, context: StoreContext = Depends(_WRITE)):
+    store = _store(context)
+    results = []
+    for pid in _bulk_ids(request):
+        try:
+            results.append(_bulk_item(pid, reject_value_proposal(
+                store=store, application_id=context.application_id, proposal_id=pid)))
+        except Exception as exc:
+            results.append(_bulk_item(pid, exc=exc))
+    return _bulk_summary(results)
+
+
+# ---- Alt text proposals for existing product images (additive) ----
+from app.metafield_enrichment import alt_text as _alt_text
+
+
+@router.post("/alt-text-proposals/bulk-approve")
+async def bulk_approve_alt_text_proposals_route(request: BulkProposalRequest, context: StoreContext = Depends(_WRITE)):
+    store = _store(context)
+    results = []
+    for pid in _bulk_ids(request):
+        try:
+            out = await _alt_text.apply_alt_text_proposal(
+                context.shopify_client, store=store, application_id=context.application_id, proposal_id=pid,
+            )
+            results.append(_bulk_item(pid, out))
+        except Exception as exc:
+            results.append(_bulk_item(pid, exc=exc))
+    return _bulk_summary(results)
+
+
+@router.post("/alt-text-proposals/bulk-reject")
+async def bulk_reject_alt_text_proposals_route(request: BulkProposalRequest, context: StoreContext = Depends(_WRITE)):
+    store = _store(context)
+    results = []
+    for pid in _bulk_ids(request):
+        try:
+            results.append(_bulk_item(pid, _alt_text.reject_alt_text_proposal(
+                store=store, application_id=context.application_id, proposal_id=pid)))
+        except Exception as exc:
+            results.append(_bulk_item(pid, exc=exc))
+    return _bulk_summary(results)
+
+
+@router.post("/alt-text-proposals/{proposal_id}/approve")
+async def approve_alt_text_proposal_route(proposal_id: str, context: StoreContext = Depends(_WRITE)):
+    try:
+        return await _alt_text.apply_alt_text_proposal(
+            context.shopify_client, store=_store(context), application_id=context.application_id, proposal_id=proposal_id,
+        )
+    except ValueError as exc:
+        raise _http(exc)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/alt-text-proposals/{proposal_id}/reject")
+async def reject_alt_text_proposal_route(proposal_id: str, context: StoreContext = Depends(_WRITE)):
+    try:
+        return _alt_text.reject_alt_text_proposal(
+            store=_store(context), application_id=context.application_id, proposal_id=proposal_id,
+        )
+    except ValueError as exc:
+        raise _http(exc)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))

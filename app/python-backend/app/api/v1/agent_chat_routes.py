@@ -35,6 +35,8 @@ from app.api.v1.agent_chat_helpers import (
     _call_async,
     _save_simple_chat_message,
     _answer_catalog_issue_request,
+    _answer_missing_category_request,
+    _answer_missing_alt_text_request,
     get_chat_symbol,
 )
 from app.schemas.agent import (
@@ -68,6 +70,8 @@ async def send_agent_message(
     save_simple_chat_message_fn = get_chat_symbol("_save_simple_chat_message", _save_simple_chat_message, globals())
     require_permission_fn = get_chat_symbol("require_permission", require_permission, globals())
     answer_catalog_issue_request_fn = get_chat_symbol("_answer_catalog_issue_request", _answer_catalog_issue_request, globals())
+    answer_missing_category_request_fn = get_chat_symbol("_answer_missing_category_request", _answer_missing_category_request, globals())
+    answer_missing_alt_text_request_fn = get_chat_symbol("_answer_missing_alt_text_request", _answer_missing_alt_text_request, globals())
     run_merchant_agent_fn = get_chat_symbol("run_merchant_agent", run_merchant_agent, globals())
 
     try:
@@ -158,6 +162,19 @@ async def send_agent_message(
                 require_permission_fn(context.connection, "audit:read")
 
             return await answer_catalog_issue_request_fn(
+                request.message,
+                conversation_id,
+                intent,
+                application_id,
+                shop_domain=shop_domain,
+                shopify_client=shopify_client,
+            )
+
+        if intent == "missing_category":
+            if context.connection and "permissions" in context.connection:
+                require_permission_fn(context.connection, "audit:read")
+
+            return await answer_missing_category_request_fn(
                 request.message,
                 conversation_id,
                 intent,

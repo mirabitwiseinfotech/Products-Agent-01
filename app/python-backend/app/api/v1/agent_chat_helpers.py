@@ -255,10 +255,489 @@ async def _answer_catalog_issue_request(
     }
 
 
+# Products whose category suggestion failed recently; skipped so they cannot block later batches.
+_CATEGORY_SKIP: dict = {}
+_CATEGORY_SKIP_SECONDS = 1800
+
+
+async def _answer_missing_category_request(
+    message: str,
+    conversation_id: str,
+    intent: str,
+    application_id: str,
+    shop_domain: str | None = None,
+    shopify_client: ShopifyClient | None = None,
+):
+    """Find live uncategorized products and propose Shopify taxonomy categories for approval."""
+    from app.core.config import settings
+    from app.metafield_enrichment.category import is_uncategorized, suggest_category
+    from app.metafield_enrichment.proposals import create_category_proposal, serialize
+    from app.schemas.shopify_connection import normalize_shop_domain
+
+    create_task_fn = get_chat_symbol("create_task", create_task, globals())
+    save_message_fn = get_chat_symbol("save_message", save_message, globals())
+    update_task_fn = get_chat_symbol("update_task", update_task, globals())
+
+    plan = {
+        "task_type": intent,
+        "scope": "all_products",
+        "product_id": None,
+        "goals": [
+            "Find products missing a Shopify product category or marked Uncategorized",
+            "Generate Shopify standard taxonomy category proposals for merchant approval",
+        ],
+        "requires_research": False,
+        "requires_merchant_approval": True,
+    }
+
+    task_id = _call(
+        create_task_fn,
+        merchant_message=message,
+        plan=plan,
+        conversation_id=conversation_id,
+        application_id=application_id,
+        shop_domain=shop_domain,
+    )
+
+    _call(
+        save_message_fn,
+        task_id,
+        "merchant",
+        message,
+        conversation_id=conversation_id,
+        application_id=application_id,
+        shop_domain=shop_domain,
+    )
+
+    _call(
+        update_task_fn,
+        task_id,
+        "auditing",
+        application_id=application_id,
+        shop_domain=shop_domain,
+    )
+
+    def save_scan_progress(progress):
+        _call(
+            update_task_fn,
+            task_id,
+            "auditing",
+            {
+                "task_type": intent,
+                "message": "Scanning live Shopify products for missing categories.",
+                "scan_progress": progress,
+                "shopify_updated": False,
+            },
+            application_id=application_id,
+            shop_domain=shop_domain,
+        )
+
+    try:
+        if shopify_client is None:
+            raise ValueError("No Shopify client is available for this store.")
+
+        scan_result = await _call_async(
+            shopify_client.scan_all_products,
+            progress_callback=save_scan_progress,
+        )
+        products = scan_result.get("products") if isinstance(scan_result, dict) else None
+        if not isinstance(products, list):
+            raise ValueError("The live Shopify scan did not return product rows.")
+
+        scan_metadata = scan_result.get("scan_metadata") or {}
+        scanned_count = int(scan_metadata.get("scanned_count") or len(products))
+        scan_complete = bool(scan_metadata.get("scan_complete", True))
+        store = normalize_shop_domain(shop_domain) if shop_domain else settings.SHOPIFY_STORE_DOMAIN
+
+        uncategorized_products = [
+            product for product in products
+            if isinstance(product, dict) and is_uncategorized(product.get("category"))
+        ]
+
+        import asyncio
+
+        _batch_limit = 10
+        _gate = asyncio.Semaphore(4)
+        existing_by_product = {}
+        try:
+            from app.metafield_enrichment.proposals import list_category_proposals
+            for d in list_category_proposals(store=store, application_id=application_id, status="pending", limit=500):
+                existing_by_product.setdefault(d.get("product_id"), d)
+        except Exception:
+            logger.exception("Could not load existing pending category proposals")
+
+        async def _suggest(prod):
+            async with _gate:
+                try:
+                    return await asyncio.wait_for(
+                        suggest_category(shopify_client, prod, prod.get("category")), timeout=45
+                    )
+                except Exception:
+                    logger.exception("Category suggestion failed for one product")
+                    return {"status": "error", "reason": "Category suggestion failed for this product."}
+
+        import time as _time
+
+        _now = _time.time()
+        _skip = _CATEGORY_SKIP.setdefault((store, application_id), {})
+        for _stale in [k for k, v in _skip.items() if v < _now]:
+            del _skip[_stale]
+        rejected_ids = set()
+        try:
+            for d in list_category_proposals(store=store, application_id=application_id, status="rejected", limit=500):
+                rejected_ids.add(d.get("product_id"))
+        except Exception:
+            logger.exception("Could not load rejected category proposals")
+
+        suggestions = {}
+        candidates = []
+        for prod in uncategorized_products:
+            pid_ = prod.get("id")
+            old = existing_by_product.get(pid_)
+            if old and isinstance(old.get("proposed"), dict):
+                suggestions[id(prod)] = {
+                    "status": "suggested", "category": old["proposed"],
+                    "confidence": old.get("confidence"), "reason": old.get("reason"),
+                }
+            elif pid_ in rejected_ids or pid_ in _skip:
+                suggestions[id(prod)] = {
+                    "status": "skipped",
+                    "reason": "Skipped: rejected before, or no suggestion was available.",
+                }
+            else:
+                candidates.append(prod)
+
+        prepared = 0
+        pos = 0
+        attempts = 0
+        while prepared < _batch_limit and pos < len(candidates) and attempts < 30:
+            chunk = candidates[pos: pos + (_batch_limit - prepared)]
+            pos += len(chunk)
+            attempts += len(chunk)
+            for prod, res in zip(chunk, await asyncio.gather(*[_suggest(p) for p in chunk])):
+                suggestions[id(prod)] = res
+                if res.get("status") == "suggested":
+                    prepared += 1
+                else:
+                    _skip[prod.get("id")] = _now + _CATEGORY_SKIP_SECONDS
+
+        items = []
+        stored_proposals = []
+        for product in uncategorized_products:
+            current_category = product.get("category")
+            suggestion = suggestions.get(id(product)) or {
+                "status": "not_requested",
+                "reason": "Not processed yet; ask again for the next batch.",
+            }
+            proposed_category = None
+            proposal_id = None
+            if suggestion.get("status") == "suggested":
+                proposed_category = suggestion.get("category")
+                doc = create_category_proposal(
+                    store=store,
+                    application_id=application_id,
+                    product_id=product.get("id"),
+                    product_title=product.get("title"),
+                    current_category=current_category,
+                    suggestion=suggestion,
+                )
+                serialized = serialize(doc)
+                proposal_id = serialized.get("proposal_id")
+                stored_proposals.append(serialized)
+
+            items.append({
+                "product_id": product.get("id"),
+                "title": product.get("title"),
+                "current_category": current_category,
+                "suggestion_status": suggestion.get("status"),
+                "proposed_category": proposed_category,
+                "confidence": suggestion.get("confidence"),
+                "reason": suggestion.get("reason"),
+                "proposal_id": proposal_id,
+                "requires_approval": True,
+            })
+
+        if not uncategorized_products:
+            reply = (
+                f"I inspected {scanned_count} live Shopify products and found no products "
+                "missing a Shopify product category or marked Uncategorized."
+            )
+        else:
+            reply = (
+                f"I found {len(uncategorized_products)} uncategorized or missing-category "
+                f"product(s) out of {scanned_count} inspected, and prepared {len(stored_proposals)} "
+                "Shopify category proposal(s) for your approval. No Shopify changes have been applied."
+                + (
+                    f" {sum(1 for i in items if i['suggestion_status'] == 'not_requested')} more are waiting; ask again to prepare the next batch."
+                    if any(i["suggestion_status"] == "not_requested" for i in items) else ""
+                )
+            )
+
+        result = {
+            "task_type": intent,
+            "title": "Products Missing Shopify Category",
+            "message": reply,
+            "uncategorized_count": len(uncategorized_products),
+            "proposed_count": len(stored_proposals),
+            "total_inspected": scanned_count,
+            "scanned_count": scanned_count,
+            "total_count": scan_metadata.get("total_count"),
+            "pages_fetched": scan_metadata.get("pages_fetched"),
+            "progress_percent": scan_metadata.get("progress_percent"),
+            "pagination_complete": scan_metadata.get("pagination_complete"),
+            "scan_complete": scan_complete,
+            "scan_error": scan_metadata.get("scan_error"),
+            "scan_error_type": scan_metadata.get("scan_error_type"),
+            "scan_warnings": scan_metadata.get("scan_warnings") or [],
+            "products": items,
+            "proposals": stored_proposals,
+            "shopify_updated": False,
+            "approval_required": bool(stored_proposals),
+            "requires_approval": True,
+        }
+
+        _call(
+            update_task_fn,
+            task_id,
+            "completed",
+            result,
+            application_id=application_id,
+            shop_domain=shop_domain,
+        )
+        response_status = "completed" if scan_complete else "partial"
+
+    except PyMongoError:
+        logger.exception("Category proposals could not be saved to MongoDB")
+        reply = (
+            "The live Shopify scan completed, but category proposals could not be saved to MongoDB."
+        )
+        result = {
+            "task_type": intent,
+            "message": reply,
+            "error_code": "category_proposal_persistence_failed",
+            "shopify_updated": False,
+        }
+        _call(
+            update_task_fn,
+            task_id,
+            "failed",
+            result,
+            application_id=application_id,
+            shop_domain=shop_domain,
+        )
+        response_status = "failed"
+
+    except (RuntimeError, ValueError, ShopifyProductScanError):
+        logger.exception("Missing category request failed")
+        reply = (
+            "I couldn't complete the live Shopify missing-category request. "
+            "Check the backend logs and try again."
+        )
+        result = {
+            "task_type": intent,
+            "message": reply,
+            "error_code": "missing_category_scan_unavailable",
+            "shopify_updated": False,
+        }
+        _call(
+            update_task_fn,
+            task_id,
+            "failed",
+            result,
+            application_id=application_id,
+            shop_domain=shop_domain,
+        )
+        response_status = "failed"
+
+    _call(
+        save_message_fn,
+        task_id,
+        "agent",
+        reply,
+        conversation_id=conversation_id,
+        data=result,
+        application_id=application_id,
+        shop_domain=shop_domain,
+    )
+
+    return {
+        "task_id": task_id,
+        "conversation_id": conversation_id,
+        "status": response_status,
+        "plan": plan,
+        "result": result,
+    }
+
+
+async def _answer_missing_alt_text_request(
+    message: str,
+    conversation_id: str,
+    intent: str,
+    application_id: str,
+    shop_domain: str | None = None,
+    shopify_client: ShopifyClient | None = None,
+):
+    """Find live product images without alt text and propose alt text for merchant approval."""
+    from app.core.config import settings
+    from app.metafield_enrichment.alt_text import prepare_alt_text_batch
+    from app.schemas.shopify_connection import normalize_shop_domain
+
+    create_task_fn = get_chat_symbol("create_task", create_task, globals())
+    save_message_fn = get_chat_symbol("save_message", save_message, globals())
+    update_task_fn = get_chat_symbol("update_task", update_task, globals())
+
+    plan = {
+        "task_type": intent,
+        "scope": "all_products",
+        "product_id": None,
+        "goals": [
+            "Find product images that have no alt text",
+            "Propose alt text for merchant approval and apply it to the existing images only after approval",
+        ],
+        "requires_research": False,
+        "requires_merchant_approval": True,
+    }
+
+    task_id = _call(
+        create_task_fn,
+        merchant_message=message,
+        plan=plan,
+        conversation_id=conversation_id,
+        application_id=application_id,
+        shop_domain=shop_domain,
+    )
+    _call(
+        save_message_fn,
+        task_id,
+        "merchant",
+        message,
+        conversation_id=conversation_id,
+        application_id=application_id,
+        shop_domain=shop_domain,
+    )
+    _call(
+        update_task_fn,
+        task_id,
+        "auditing",
+        application_id=application_id,
+        shop_domain=shop_domain,
+    )
+
+    response_status = "completed"
+    try:
+        if shopify_client is None:
+            raise ValueError("No Shopify client is available for this store.")
+        store = normalize_shop_domain(shop_domain) if shop_domain else settings.SHOPIFY_STORE_DOMAIN
+        batch = await prepare_alt_text_batch(
+            shopify_client,
+            store=store,
+            application_id=application_id,
+            batch_limit=10,
+        )
+        alt_proposals = batch.get("proposals") or []
+        pending = [p for p in alt_proposals if p.get("status") == "pending"]
+        missing_products = int(batch.get("missing_products") or 0)
+        scanned = int(batch.get("total_inspected") or 0)
+        waiting = int(batch.get("waiting") or 0)
+        failed_count = int(batch.get("failed_count") or 0)
+        rejected_count = int(batch.get("rejected_count") or 0)
+
+        if missing_products == 0:
+            reply = (
+                f"I inspected {scanned} live Shopify products and every product image "
+                "already has alt text."
+            )
+        else:
+            reply = (
+                f"I found {missing_products} product(s) with images that have no alt text, out of "
+                f"{scanned} inspected, and prepared {len(pending)} alt text proposal(s) for your approval. "
+                "Alt text is added to the existing images only. No new images are generated and "
+                "nothing has been changed in Shopify."
+            )
+            if waiting:
+                reply += f" {waiting} more are waiting for the next batch."
+            if failed_count:
+                reply += f" {failed_count} earlier update(s) failed and can be retried."
+            if rejected_count:
+                reply += f" {rejected_count} product(s) rejected before are skipped."
+
+        result = {
+            "task_type": intent,
+            "title": "Products With Images Missing Alt Text",
+            "message": reply,
+            "missing_products": missing_products,
+            "total_inspected": scanned,
+            "scan_complete": bool(batch.get("scan_complete")),
+            "waiting": waiting,
+            "failed_count": failed_count,
+            "rejected_count": rejected_count,
+            "alt_proposals": alt_proposals,
+            "shopify_updated": False,
+            "requires_approval": True,
+        }
+        _call(
+            update_task_fn,
+            task_id,
+            "completed",
+            result,
+            application_id=application_id,
+            shop_domain=shop_domain,
+        )
+        response_status = "completed" if batch.get("scan_complete") else "partial"
+
+    except PyMongoError:
+        logger.exception("Alt text proposals could not be saved to MongoDB")
+        reply = "The live Shopify scan completed, but alt text proposals could not be saved to MongoDB."
+        result = {
+            "task_type": intent,
+            "message": reply,
+            "error_code": "alt_text_proposal_persistence_failed",
+            "shopify_updated": False,
+        }
+        _call(update_task_fn, task_id, "failed", result, application_id=application_id, shop_domain=shop_domain)
+        response_status = "failed"
+
+    except Exception:
+        logger.exception("Missing alt text request failed")
+        reply = (
+            "I couldn't complete the live Shopify alt text request. "
+            "Check the backend logs and try again."
+        )
+        result = {
+            "task_type": intent,
+            "message": reply,
+            "error_code": "alt_text_scan_unavailable",
+            "shopify_updated": False,
+        }
+        _call(update_task_fn, task_id, "failed", result, application_id=application_id, shop_domain=shop_domain)
+        response_status = "failed"
+
+    _call(
+        save_message_fn,
+        task_id,
+        "agent",
+        reply,
+        conversation_id=conversation_id,
+        data=result,
+        application_id=application_id,
+        shop_domain=shop_domain,
+    )
+
+    return {
+        "task_id": task_id,
+        "conversation_id": conversation_id,
+        "status": response_status,
+        "plan": plan,
+        "result": result,
+    }
+
+
 __all__ = [
+    "_answer_missing_alt_text_request",
     "get_chat_symbol",
     "_call",
     "_call_async",
     "_save_simple_chat_message",
     "_answer_catalog_issue_request",
+    "_answer_missing_category_request",
 ]

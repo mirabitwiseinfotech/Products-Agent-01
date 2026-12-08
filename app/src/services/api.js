@@ -151,6 +151,58 @@ export const createDescriptionProposal = async (productId) =>
 export const listProposals = async (params = {}) =>
   request('GET', '/agent/proposals', { params })
 
+// Category proposals (Shopify standard taxonomy) live in the metafield enrichment API.
+export const listCategoryProposals = async (params = {}) =>
+  request('GET', '/agent/metafields/category-proposals', { params })
+
+// Tells every open view (chat cards, Pending panel) that proposals changed.
+export function emitProposalsChanged(detail = {}) {
+  if (typeof window === 'undefined') return
+  try {
+    window.dispatchEvent(new CustomEvent('pga:proposals-changed', { detail }))
+  } catch {
+    // Syncing views is best effort and must never break an approval.
+  }
+}
+
+export const approveCategoryProposal = async (proposalId, categoryId) => {
+  const res = await request(
+    'POST',
+    `/agent/metafields/category-proposals/${encodeURIComponent(proposalId)}/approve`,
+    { data: categoryId ? { category_id: categoryId } : {} }
+  )
+  const bad = res?.verified === false || ['failed', 'verification_failed'].includes(res?.status)
+  emitProposalsChanged({ ids: [proposalId], status: bad ? 'failed' : 'verified' })
+  return res
+}
+
+export const rejectCategoryProposal = async (proposalId) => {
+  const res = await request(
+    'POST',
+    `/agent/metafields/category-proposals/${encodeURIComponent(proposalId)}/reject`
+  )
+  emitProposalsChanged({ ids: [proposalId], status: 'rejected' })
+  return res
+}
+
+export const bulkApproveCategoryProposals = async (proposalIds) => {
+  const res = await request('POST', '/agent/metafields/category-proposals/bulk-approve', {
+    data: { proposal_ids: proposalIds },
+  })
+  const ok = (res?.results || []).filter((r) => r.ok).map((r) => r.proposal_id)
+  emitProposalsChanged({ ids: ok, status: 'verified' })
+  return res
+}
+
+export const bulkRejectCategoryProposals = async (proposalIds) => {
+  const res = await request('POST', '/agent/metafields/category-proposals/bulk-reject', {
+    data: { proposal_ids: proposalIds },
+  })
+  const ok = (res?.results || []).filter((r) => r.ok).map((r) => r.proposal_id)
+  emitProposalsChanged({ ids: ok, status: 'rejected' })
+  return res
+}
+
 export const getDescriptionProposal = async (proposalId) =>
   request('GET', `/agent/proposals/${encodeURIComponent(proposalId)}`)
 
@@ -360,3 +412,21 @@ export const generateProductImage = async (prompt, productId, productTitle = '')
     },
   })
 }
+
+
+// Alt text proposals for existing product images (existing alt text is never overwritten).
+export const approveAltTextProposal = async (proposalId) =>
+  request('POST', `/agent/metafields/alt-text-proposals/${encodeURIComponent(proposalId)}/approve`)
+
+export const rejectAltTextProposal = async (proposalId) =>
+  request('POST', `/agent/metafields/alt-text-proposals/${encodeURIComponent(proposalId)}/reject`)
+
+export const bulkApproveAltTextProposals = async (proposalIds) =>
+  request('POST', '/agent/metafields/alt-text-proposals/bulk-approve', {
+    data: { proposal_ids: proposalIds },
+  })
+
+export const bulkRejectAltTextProposals = async (proposalIds) =>
+  request('POST', '/agent/metafields/alt-text-proposals/bulk-reject', {
+    data: { proposal_ids: proposalIds },
+  })

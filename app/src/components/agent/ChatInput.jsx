@@ -129,6 +129,18 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
   const handleSend = () => {
     if (loading || disabled) return
 
+    if (fields === 'categories' || fields === 'alttext') {
+      const typed = message.trim()
+      onSendMessage(
+        typed ||
+          (fields === 'categories'
+            ? 'Which products are missing categories.'
+            : 'Which products are missing alt text.')
+      )
+      setMessage('')
+      return
+    }
+
     const target_fields = getTargetFieldsArray(fields)
     const scopeBackend = getScopeBackend(scope)
     const product_ids = selectedProducts.map((p) => p.id)
@@ -241,12 +253,13 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
         : scope === 'incomplete' ? 'Incomplete products'
           : 'Selected products'
   const fieldsLabel =
-    { all: 'All fields', description: 'Description', seo: 'SEO', images: 'Images', title: 'Title', tags: 'Tags' }[fields] ||
+    { all: 'All fields', description: 'Description', seo: 'SEO', images: 'Images', title: 'Title', tags: 'Tags', categories: 'Categories', alttext: 'Alt text' }[fields] ||
     'All fields'
 
   const handleScopeChange = (value) => {
     setScope(value)
     setSearchQuery('')
+    if (value !== 'all' && (fields === 'categories' || fields === 'alttext')) setFields('all')
     if (value === 'all') {
       setSelectedProducts([])
       if (fields === 'images') setFields('all')
@@ -434,6 +447,8 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
                       { label: 'Images', value: 'images', disabled: scope === 'all' },
                       { label: 'Title', value: 'title' },
                       { label: 'Tags', value: 'tags' },
+                      { label: 'Categories', value: 'categories', disabled: scope !== 'all' },
+                      { label: 'Alt text', value: 'alttext', disabled: scope !== 'all' },
                     ]}
                     value={fields}
                     onChange={setFields}
