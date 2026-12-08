@@ -21,6 +21,8 @@ query DashboardProducts($first: Int!, $after: String) {
       updatedAt
       seo { title description }
       mediaCount { count }
+      category { id name fullName }
+      media(first: 20) { nodes { mediaContentType alt } }
       featuredMedia { preview { image { url } } }
     }
   }
@@ -70,8 +72,8 @@ class ShopifyGraphQL:
     async def fetch_products(self) -> list[dict[str, Any]]:
         products: list[dict[str, Any]] = []
         after = None
-        for _ in range(config.MAX_PRODUCT_PAGES):
-            data = await self.query(PRODUCTS_QUERY, {"first": 250, "after": after})
+        for _ in range(config.MAX_PRODUCT_PAGES * 10):
+            data = await self.query(PRODUCTS_QUERY, {"first": 25, "after": after})
             block = data["products"]
             for n in block["nodes"]:
                 if n.get("status") == "ARCHIVED":
@@ -87,6 +89,11 @@ class ShopifyGraphQL:
                     "seo_description": seo.get("description") or "",
                     "media_count": (n.get("mediaCount") or {}).get("count", 0),
                     "image_url": image,
+                    "category": n.get("category"),
+                    "missing_alt_images": sum(
+                        1 for m in ((n.get("media") or {}).get("nodes") or [])
+                        if m.get("mediaContentType") == "IMAGE" and not (m.get("alt") or "").strip()
+                    ),
                     "status": n.get("status"),
                     "updated_at": n.get("updatedAt"),
                 })

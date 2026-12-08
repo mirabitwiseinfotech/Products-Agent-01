@@ -1,6 +1,9 @@
 import { Badge, BlockStack, Box, Card, DataTable, InlineStack, ProgressBar, Text, Thumbnail } from "@shopify/polaris";
 import { AppIcon, AREA_ICONS, Icons } from "./AppIcon";
 import { fmtDateTime, fmtDelta } from "../lib/format";
+import { FolderTree, ImageOff } from "lucide-react";
+
+const EXTRA_ICONS = { missing_alt_text: ImageOff, missing_category: FolderTree };
 
 function Title({ icon, children }) {
   return (
@@ -11,7 +14,7 @@ function Title({ icon, children }) {
   );
 }
 
-const PROGRESS_TONE = { missing_description: "primary", missing_images: "success", weak_seo: "highlight", missing_tags: "critical", poor_title: "primary" };
+const PROGRESS_TONE = { missing_description: "primary", missing_images: "success", weak_seo: "highlight", missing_tags: "critical", poor_title: "primary", missing_alt_text: "highlight", missing_category: "critical" };
 
 export function ImprovementAreasCard({ areas }) {
   return (
@@ -22,7 +25,7 @@ export function ImprovementAreasCard({ areas }) {
           <BlockStack key={a.key} gap="100">
             <InlineStack align="space-between" blockAlign="center">
               <InlineStack gap="200" blockAlign="center">
-                <AppIcon icon={AREA_ICONS[a.key]} tone="magic" size={16} />
+                <AppIcon icon={EXTRA_ICONS[a.key] || AREA_ICONS[a.key]} tone="magic" size={16} />
                 <Text as="span">{a.label}</Text>
               </InlineStack>
               <Text as="span" fontWeight="semibold">{a.pct}%</Text>

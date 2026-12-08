@@ -40,6 +40,17 @@ def _band(length: int, low: int, high: int, weight: int) -> int:
     return round(weight * 0.5)
 
 
+def _missing_category(p: dict[str, Any]) -> bool:
+    if "category" not in p:
+        return False
+    try:  # same rule as the chat agent
+        from app.metafield_enrichment.category import is_uncategorized
+        return bool(is_uncategorized(p.get("category")))
+    except ImportError:
+        category = p.get("category") or {}
+        return (category.get("name") or "Uncategorized") == "Uncategorized"
+
+
 def score_product(p: dict[str, Any]) -> dict[str, Any]:
     title = _clean(p.get("title"))
     desc = _clean(p.get("description"))
@@ -67,6 +78,8 @@ def score_product(p: dict[str, Any]) -> dict[str, Any]:
         "weak_seo": not seo_ok,
         "missing_tags": not tags,
         "poor_title": not title_ok,
+        "missing_alt_text": int(p.get("missing_alt_images") or 0) > 0,
+        "missing_category": _missing_category(p),
     }
     return {"score": sum(parts.values()), "parts": parts, "issues": issues}
 
@@ -77,6 +90,8 @@ AREA_LABELS = [
     ("weak_seo", "Weak SEO"),
     ("missing_tags", "Missing Tags"),
     ("poor_title", "Poor Titles"),
+    ("missing_alt_text", "Missing Alt Text"),
+    ("missing_category", "Missing Categories"),
 ]
 
 

@@ -64,7 +64,11 @@ def build_snapshot(
 ) -> dict[str, Any]:
     scored = score_all(products)
     total = len(scored)
-    improved = sum(1 for p in scored if p["score"] >= config.IMPROVED_THRESHOLD)
+    improved = sum(
+        1 for p in scored
+        if p["score"] >= config.IMPROVED_THRESHOLD
+        and not (p["issues"]["missing_alt_text"] or p["issues"]["missing_category"])
+    )
     remaining = total - improved
     avg_score = round(sum(p["score"] for p in scored) / total, 1) if total else 0.0
     today = _day(now)
@@ -127,7 +131,7 @@ def build_snapshot(
                   "pct": min(round(100 * used / limit), 100) if limit else 0, "plan_name": plan_name, "unit": "credits"},
         "trend": {"labels": labels, "store": [s["avg_score"] for s in series],
                   "benchmark": bench_vals if has_bench else None, "threshold": config.IMPROVED_THRESHOLD},
-        "areas": improvement_areas(_scoped(scored, now, range_days)),
+        "areas": improvement_areas(scored),
         "activity": activity[:6] if activity else derive_activity(products),
         "activity_source": "agent" if activity else "shopify",
         "top_products": top_products,
