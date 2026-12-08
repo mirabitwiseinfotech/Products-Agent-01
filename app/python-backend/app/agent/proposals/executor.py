@@ -14,6 +14,7 @@ Responsibilities:
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -481,6 +482,13 @@ async def approve_description_proposal(
                 "mutation_graphql_errors": mutation_graphql_errors,
             }
 
+        verified_score = None
+        try:
+            from app.agent.proposals.score_stages import compute_verified_score
+            verified_score = compute_verified_score(saved_product, proposal)
+        except Exception:
+            logging.getLogger("uvicorn.error").exception("Verified SEO score failed")
+
         saved = proposal_collection.update_one(
             {
                 **proposal_filter,
@@ -493,6 +501,7 @@ async def approve_description_proposal(
                     "updated_product": saved_product,
                     "verified_at": datetime.now(timezone.utc),
                     "verification_result": "matched",
+                    "verified_score": verified_score,
                     "field_results": _compare_approved_fields(
                         saved_product,
                         proposed_updates,
@@ -529,6 +538,7 @@ async def approve_description_proposal(
             "lifecycle_status": "verified",
             "verified": True,
             "updated_fields": list(proposed_updates.keys()),
+            "verified_score": verified_score,
             "product": saved_product,
             "mutation_response": mutation_response,
             "mutation_user_errors": mutation_user_errors,

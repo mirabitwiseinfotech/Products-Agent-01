@@ -103,6 +103,8 @@ def build_product_identity_profile(
     vendor = str(product.get("vendor") or "").strip()
     product_type = str(product.get("productType") or "").strip()
     category = str(((product.get("category") or {}).get("fullName") or "")).strip()
+    if category.casefold() == "uncategorized":
+        category = ""  # Shopify placeholder, not a real category
     tags = [str(t).strip() for t in (product.get("tags") or []) if str(t).strip()]
 
     title_surf = _english_tokens(title)

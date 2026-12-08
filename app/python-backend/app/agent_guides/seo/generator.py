@@ -8,6 +8,7 @@ modifying descriptionHtml.
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -556,6 +557,10 @@ class SeoGenerator:
         validation_warnings.extend(identity_check["warnings"])
 
         if validation_errors:
+            logging.getLogger("uvicorn.error").warning(
+                "SEO validation failed for %r: %s | title=%r | meta=%r",
+                title, validation_errors, candidate_title, candidate_desc,
+            )
             return {
                 "field": "seo",
                 "status": "validation_failed",
