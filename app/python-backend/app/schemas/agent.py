@@ -12,6 +12,7 @@ class ProposalActionRequest(BaseModel):
     product_id: str = Field(min_length=1, max_length=200)
     proposal_version: int = Field(ge=1)
     approved_fields: dict
+    confirm_identity_change: bool = False
 
 
 class ChatRequest(BaseModel):
@@ -36,6 +37,7 @@ class AgentConfirmationRequest(BaseModel):
     proposal_id: str | None = None
     proposal_ids: list[str] | None = None
     conversation_id: str | None = None
+    confirm_identity_change: bool = False
 
     @model_validator(mode="after")
     def validate_task_or_proposal(self):

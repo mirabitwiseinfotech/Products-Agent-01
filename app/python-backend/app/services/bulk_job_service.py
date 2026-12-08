@@ -1050,6 +1050,20 @@ class BulkJobService:
             is_read_only = bool(prop.get("is_read_only")) or (imp_type == "image")
             proposed_updates = prop.get("proposed_updates") or {}
 
+            requires_sep = bool(
+                prop.get("requires_separate_approval")
+                or (prop.get("seo_metadata") or {}).get("requires_separate_approval")
+            )
+            if requires_sep:
+                skipped_results.append({
+                    "proposal_id": prop_id,
+                    "product_id": prod_id,
+                    "product_title": prod_title,
+                    "status": "skipped",
+                    "reason": "requires_separate_approval",
+                })
+                continue
+
             # Check if proposal has proposed updates or is read-only image prompt
             if is_read_only or not proposed_updates:
                 skipped_results.append({

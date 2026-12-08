@@ -14,6 +14,13 @@ from typing import Any
 from app.agent.gemini_client import generate_gemini_text
 from app.agent.recommender import parse_ai_json
 from app.agent_guides.seo.analyzer import SeoAnalyzer
+from app.agent_guides.seo.qualifiers import (
+    _token_stems,
+    build_product_identity_profile,
+    check_qualifiers_in_text,
+    detect_product_name_synonym_replacement,
+    extract_identity_profile_with_ai,
+)
 
 _PLACEHOLDER_TOKENS = {"tbd", "n/a", "na", "none", "null", "placeholder", "test product", "sample product", "todo"}
 
@@ -95,6 +102,7 @@ def validate_seo_proposal(
     needs_description: bool,
     primary_keyword: str,
     facts_corpus: str = "",
+    identity_profile: dict[str, Any] | None = None,
 ) -> tuple[bool, list[str]]:
     """
     Phase 5 SEO validation:
@@ -138,6 +146,17 @@ def validate_seo_proposal(
     for claim in _UNSUPPORTED_COMMERCIAL_CLAIMS:
         if claim in combined_l and claim not in corpus_l:
             errors.append(f"Unsupported claim '{claim}' is not verified in Shopify product data.")
+
+    if identity_profile is not None and identity_profile.get("supported_language", True) and needs_title and seo_title:
+        qual_check = check_qualifiers_in_text(seo_title, identity_profile, field_name="seo_title")
+        errors.extend(qual_check["errors"])
+        head_stem = identity_profile.get("head_noun_stem") or ""
+        class_stems = identity_profile.get("class_stems") or set()
+        title_stems = _token_stems(seo_title)
+        if head_stem and head_stem not in title_stems and not (title_stems & class_stems):
+            errors.append(
+                f"Product head noun '{identity_profile.get('head_noun_term')}' was replaced or omitted from seo_title."
+            )
 
     if not errors and primary_keyword:
         if not _contains_primary_keyword(combined, primary_keyword):
@@ -230,7 +249,14 @@ class SeoGenerator:
                 "reason": f"Keyword research failed ({type(exc).__name__}).",
             }
 
-        selection = select_keywords_for_product(product, raw_research)
+        identity_profile = build_product_identity_profile(
+            product,
+            collections=raw_research.get("collections") or [],
+        )
+        if identity_profile.get("supported_language", True) and identity_profile.get("uncertain"):
+            identity_profile = await extract_identity_profile_with_ai(product, identity_profile)
+
+        selection = select_keywords_for_product(product, raw_research, identity_profile=identity_profile)
 
         own_text = f"{title} {vendor}".casefold()
         retailers = [
@@ -340,6 +366,12 @@ class SeoGenerator:
             ][:6]
         else:
             seo_context["researched_keywords"] = []
+
+        seo_context["required_qualifiers"] = [
+            q["term"] for q in (identity_profile.get("required_qualifiers") or []) if q.get("hard")
+        ][:3]
+        seo_context["evidence_completeness"] = identity_profile.get("evidence_completeness")
+        seo_context["uncertain"] = bool(identity_profile.get("uncertain"))
 
         metafields = _extract_verified_metafields(product)
         if metafields:
@@ -475,6 +507,7 @@ class SeoGenerator:
                 needs_description=desc_eval["needs_improvement"],
                 primary_keyword=primary_kw,
                 facts_corpus=facts_corpus,
+                identity_profile=identity_profile,
             )
             if is_valid:
                 if seo_mode != "trending":
@@ -505,6 +538,22 @@ class SeoGenerator:
             result, candidate_title, candidate_desc = best["result"], best["title"], best["desc"]
             primary_kw, related_kws = best["primary"], best["related"]
             validation_errors = []
+
+        validation_warnings: list[str] = []
+        if not identity_profile.get("supported_language", True):
+            validation_warnings.append("unsupported_language")
+        elif identity_profile.get("uncertain"):
+            validation_warnings.append("classification_uncertain")
+        if title_eval["needs_improvement"] and candidate_title:
+            soft_check = check_qualifiers_in_text(candidate_title, identity_profile, field_name="seo_title")
+            validation_warnings.extend(soft_check["warnings"])
+
+        identity_check = detect_product_name_synonym_replacement(
+            candidate_title or "",
+            identity_profile,
+        )
+        requires_separate_approval = bool(identity_check["requires_separate_approval"])
+        validation_warnings.extend(identity_check["warnings"])
 
         if validation_errors:
             return {
@@ -678,6 +727,7 @@ class SeoGenerator:
             "evidence_summary": evidence_summary,
             "verified_attributes": verified_attributes,
             "missing_recommended_attributes": verified_attributes.get("missing_recommended_attributes") or [],
+            "rejected_keywords": selection.get("rejected_keywords") or [],
         }
 
         seo_score = None
@@ -738,6 +788,14 @@ class SeoGenerator:
             "evidence_summary": evidence_summary,
             "verified_attributes": verified_attributes,
             "missing_recommended_attributes": verified_attributes.get("missing_recommended_attributes") or [],
+            "identity_qualifiers": [
+                {"term": q["term"], "signals": list(q["signals"]), "hard": bool(q["hard"])}
+                for q in (identity_profile.get("required_qualifiers") or [])
+            ],
+            "evidence_completeness": identity_profile.get("evidence_completeness"),
+            "uncertain": bool(identity_profile.get("uncertain")),
+            "requires_separate_approval": requires_separate_approval,
+            "validation_warnings": validation_warnings,
         }
 
         return {
@@ -748,6 +806,10 @@ class SeoGenerator:
             "seo_metadata": {**seo_meta, "seo_score": seo_score, "seo_mode": seo_mode},
             "keyword_research": keyword_research_payload,
             "is_updated": is_updated,
+            "evidence_completeness": identity_profile.get("evidence_completeness"),
+            "uncertain": bool(identity_profile.get("uncertain")),
+            "requires_separate_approval": requires_separate_approval,
+            "validation_warnings": validation_warnings,
             "current_values": {
                 "seo_title": title_eval["current_value"],
                 "seo_description": desc_eval["current_value"],

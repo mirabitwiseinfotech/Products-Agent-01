@@ -512,6 +512,7 @@ async def approve_proposal(
                 shopify_client=context.shopify_client,
                 shop_domain=context.shop_domain,
                 application_id=context.application_id,
+                confirm_identity_change=bool(request and request.confirm_identity_change),
                 **action_ctx,
             )
         else:
@@ -520,6 +521,7 @@ async def approve_proposal(
                 shopify_client=context.shopify_client,
                 shop_domain=context.shop_domain,
                 application_id=context.application_id,
+                confirm_identity_change=bool(request and request.confirm_identity_change),
             )
         try:
             from app.agent.proposals.image_apply import apply_generated_image_for_proposal

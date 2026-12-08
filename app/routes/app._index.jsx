@@ -448,14 +448,14 @@ export default function AgentChatPage() {
     }
   };
 
-  const handleConfirmTask = async (taskId, approved, proposalId = null, proposalIds = null) => {
+  const handleConfirmTask = async (taskId, approved, proposalId = null, proposalIds = null, confirmIdentityChange = false) => {
     if (confirming) return;
     setConfirming(true);
     setError(null);
 
     let autoContinue = null;
     try {
-      const data = await confirmAgentTask(taskId, approved, proposalId, proposalIds);
+      const data = await confirmAgentTask(taskId, approved, proposalId, proposalIds, confirmIdentityChange);
       const targetIds = new Set(
         [
           ...(proposalId ? [String(proposalId)] : []),
@@ -483,10 +483,16 @@ export default function AgentChatPage() {
         ? (singleVerified ? "approved" : (data?.result?.approval_status || "failed"))
         : "declined";
 
+      const skippedFlagged = (bulkResult.skipped_proposals || bulkResult.skipped || [])
+        .filter((s) => s?.reason === "requires_separate_approval");
+      const baseContent = data?.response || data?.message || (approved ? "Proposal decision recorded." : "Proposal rejected.");
+      const skippedNote = skippedFlagged.length > 0
+        ? ` Skipped ${skippedFlagged.length} proposal(s) requiring separate identity confirmation.`
+        : "";
       const confirmMsg = {
         id: `confirm_${Date.now()}`,
         role: "agent",
-        content: data?.response || data?.message || (approved ? "Proposal decision recorded." : "Proposal rejected."),
+        content: `${baseContent}${skippedNote}`,
         result: data?.result || data || null,
         taskId: data?.task_id || taskId || null,
         status: data?.status || null,
@@ -742,11 +748,16 @@ export default function AgentChatPage() {
 
     let approvedCount = 0;
     let failedCount = 0;
+    let skippedFlaggedCount = 0;
     const approvedIds = [];
 
     for (const prop of proposalsToApprove) {
       const pid = prop._id || prop.proposal_id || prop.id;
       if (!pid) continue;
+      if (prop.requires_separate_approval || prop.seo_metadata?.requires_separate_approval) {
+        skippedFlaggedCount++;
+        continue;
+      }
       try {
         const actionContext = {
           product_id: prop.product_id,
@@ -772,7 +783,7 @@ export default function AgentChatPage() {
     const bulkMsg = {
       id: `bulk_approve_${Date.now()}`,
       role: "agent",
-      content: `Bulk push completed: ${approvedCount} proposal(s) pushed to live Shopify store.${failedCount > 0 ? ` ${failedCount} proposal(s) failed or require attention.` : ''}`,
+      content: `Bulk push completed: ${approvedCount} proposal(s) pushed to live Shopify store.${skippedFlaggedCount > 0 ? ` ${skippedFlaggedCount} flagged proposal(s) skipped (require separate confirmation).` : ''}${failedCount > 0 ? ` ${failedCount} proposal(s) failed or require attention.` : ''}`,
       timestamp: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, bulkMsg]);

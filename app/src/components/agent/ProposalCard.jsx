@@ -6,6 +6,7 @@ import {
   Box,
   Button,
   Card,
+  Checkbox,
   Divider,
   InlineGrid,
   InlineStack,
@@ -28,6 +29,7 @@ export function ProposalCard({
   const generatedImageUrl = generatedImage?.image_url || null
   const [genPreviewUrl, setGenPreviewUrl] = useState(null)
   const [genPreviewError, setGenPreviewError] = useState(null)
+  const [identityConfirmed, setIdentityConfirmed] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -835,36 +837,64 @@ export function ProposalCard({
           )}
 
           {/* Action Gate */}
-          {isPending && onConfirm && (
-            <>
-              <Divider />
-              <InlineStack align="space-between" blockAlign="center" wrap>
-                <Text variant="bodyXs" tone="subdued">
-                  Safety Gate: Changes are only committed to Shopify if you approve.
-                </Text>
-                <InlineStack gap="200" wrap>
-                  <Button
-                    variant="primary"
-                    tone="success"
-                    onClick={() => onConfirm(taskId || proposal.task_id, true, proposal.proposal_id)}
-                    loading={confirming}
-                    disabled={confirming || blockApprove}
-                  >
-                    {proposal.improvement_type === 'combined' || generatedImage
-                      ? 'Approve & Apply All to Shopify'
-                      : 'Approve & Apply to Shopify'}
-                  </Button>
-                  <Button
-                    tone="critical"
-                    onClick={() => onConfirm(taskId || proposal.task_id, false, proposal.proposal_id)}
-                    disabled={confirming}
-                  >
-                    Reject Proposal
-                  </Button>
+          {isPending && onConfirm && (() => {
+            const requiresSeparateApproval = Boolean(
+              proposal.requires_separate_approval ||
+              proposal.seo_metadata?.requires_separate_approval
+            )
+            const validationWarnings = Array.isArray(proposal.validation_warnings)
+              ? proposal.validation_warnings
+              : (Array.isArray(proposal.seo_metadata?.validation_warnings)
+                  ? proposal.seo_metadata.validation_warnings
+                  : [])
+            const identityBlocked = requiresSeparateApproval && !identityConfirmed
+            return (
+              <>
+                <Divider />
+                {requiresSeparateApproval && (
+                  <Banner tone="warning" title="Explicit confirmation required">
+                    <BlockStack gap="200">
+                      <Text variant="bodySm" as="p">
+                        {validationWarnings.length > 0
+                          ? validationWarnings.join(' ')
+                          : 'This SEO proposal changes product title/identity tokens and requires separate confirmation.'}
+                      </Text>
+                      <Checkbox
+                        label="I confirm this SEO update accurately represents the product."
+                        checked={identityConfirmed}
+                        onChange={setIdentityConfirmed}
+                      />
+                    </BlockStack>
+                  </Banner>
+                )}
+                <InlineStack align="space-between" blockAlign="center" wrap>
+                  <Text variant="bodyXs" tone="subdued">
+                    Safety Gate: Changes are only committed to Shopify if you approve.
+                  </Text>
+                  <InlineStack gap="200" wrap>
+                    <Button
+                      variant="primary"
+                      tone="success"
+                      onClick={() => onConfirm(taskId || proposal.task_id, true, proposal.proposal_id, null, identityConfirmed)}
+                      loading={confirming}
+                      disabled={confirming || blockApprove || identityBlocked}
+                    >
+                      {proposal.improvement_type === 'combined' || generatedImage
+                        ? 'Approve & Apply All to Shopify'
+                        : 'Approve & Apply to Shopify'}
+                    </Button>
+                    <Button
+                      tone="critical"
+                      onClick={() => onConfirm(taskId || proposal.task_id, false, proposal.proposal_id)}
+                      disabled={confirming}
+                    >
+                      Reject Proposal
+                    </Button>
+                  </InlineStack>
                 </InlineStack>
-              </InlineStack>
-            </>
-          )}
+              </>
+            )
+          })()}
 
           
 {isVerified && (

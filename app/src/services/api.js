@@ -272,7 +272,13 @@ export const listStoreConversations = async (limit = 20) =>
 export const listStoreTasks = async (limit = 20) =>
   request('GET', '/agent-chat/tasks', { params: { limit } })
 
-export const confirmAgentTask = async (taskId, approved, proposalId = null, proposalIds = null) => {
+export const confirmAgentTask = async (
+  taskId,
+  approved,
+  proposalId = null,
+  proposalIds = null,
+  confirmIdentityChange = false,
+) => {
   const payload = { approved }
   if (taskId && taskId !== 'null' && taskId !== 'undefined') {
     payload.task_id = taskId
@@ -282,6 +288,9 @@ export const confirmAgentTask = async (taskId, approved, proposalId = null, prop
   }
   if (Array.isArray(proposalIds) && proposalIds.length > 0) {
     payload.proposal_ids = proposalIds
+  }
+  if (confirmIdentityChange) {
+    payload.confirm_identity_change = true
   }
   return request('POST', '/agent-chat/confirm', { data: payload })
 }

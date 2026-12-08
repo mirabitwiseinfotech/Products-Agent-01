@@ -17,6 +17,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.agent_guides.seo.qualifiers import (
+    build_product_identity_profile,
+    check_keyword_class_conflict,
+)
 from app.services.keyword_research_service import (
     STATUS_SHOPIFY_ONLY,
     STATUS_UNAVAILABLE,
@@ -92,6 +96,7 @@ def select_keywords_for_product(
     *,
     max_supporting: int = 4,
     max_long_tail: int = 3,
+    identity_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Score, filter, and select primary, supporting, and long-tail keywords from
@@ -102,17 +107,18 @@ def select_keywords_for_product(
     category = str(((product.get("category") or {}).get("fullName") or "")).strip()
     tags = [str(t).strip() for t in (product.get("tags") or []) if str(t).strip()]
     collections = (research_result or {}).get("collections") or []
-    desc_text = re.sub(r"<[^>]*>", " ", str(product.get("descriptionHtml") or ""))
 
+    profile = identity_profile or build_product_identity_profile(product, collections=collections)
     title_tokens = _tokenize(title)
     identity_tokens = (
         title_tokens
+        | set(profile.get("class_tokens") or set())
         | _tokenize(product_type)
         | _tokenize(category)
         | _tokenize(" ".join(tags))
         | _tokenize(" ".join(str(c) for c in collections))
     )
-    corpus_tokens = identity_tokens | _tokenize(desc_text)
+    corpus_tokens = identity_tokens | set(profile.get("allowed_tokens") or set())
 
     if not research_result or not research_result.get("available") or not research_result.get("keyword_ideas"):
         raw_status = (research_result or {}).get("research_status") or (research_result or {}).get("status")
@@ -134,11 +140,14 @@ def select_keywords_for_product(
             "long_tail_keywords": [],
             "intent_summary": {},
             "selected_keywords_with_evidence": [],
+            "rejected_keywords": [],
+            "evidence_completeness": profile.get("evidence_completeness"),
             "selection_rationale": "External trend and autocomplete research was unavailable; grounded strictly in Shopify product facts.",
         }
 
     scored_candidates: list[dict[str, Any]] = []
     seen_norm: set[str] = set()
+    rejected_keywords: list[dict[str, str]] = []
 
     for idea in research_result.get("keyword_ideas") or []:
         kw = str(idea.get("keyword") or "").strip()
@@ -155,7 +164,13 @@ def select_keywords_for_product(
 
         # Product relevance gate: require overlap with core product title/identity tokens
         # and reject obvious off-topic or non-commercial modifiers not in the product record.
-        if kw_tokens & (_NON_PRODUCT_INTENT_TOKENS - corpus_tokens):
+        off_topic = kw_tokens & (_NON_PRODUCT_INTENT_TOKENS - corpus_tokens)
+        if off_topic:
+            rejected_keywords.append({"keyword": kw, "reason": f"off_topic:{','.join(sorted(off_topic))}"})
+            continue
+        class_conflict = check_keyword_class_conflict(kw, profile)
+        if class_conflict:
+            rejected_keywords.append({"keyword": kw, "reason": class_conflict})
             continue
 
         title_overlap = len(kw_tokens & title_tokens)
@@ -315,5 +330,7 @@ def select_keywords_for_product(
         "intent_summary": intent_summary,
         "intent_distribution": intent_distribution,
         "selected_keywords_with_evidence": selected_all,
+        "rejected_keywords": rejected_keywords,
+        "evidence_completeness": profile.get("evidence_completeness"),
         "selection_rationale": rationale,
     }

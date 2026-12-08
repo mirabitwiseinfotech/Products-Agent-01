@@ -46,6 +46,7 @@ async def approve_description_proposal(
     approved_fields: dict | None = None,
     application_id: str | None = None,
     shop_domain: str | None = None,
+    confirm_identity_change: bool = False,
 ) -> dict[str, Any]:
     try:
         object_id = ObjectId(proposal_id)
@@ -90,6 +91,13 @@ async def approve_description_proposal(
     lifecycle_status = proposal_lifecycle_status(proposal)
     if proposal_status in {"rejected", "declined"} or lifecycle_status in {"rejected", "declined"}:
         raise ValueError("This proposal has already been rejected and cannot be approved.")
+
+    requires_sep = bool(
+        proposal.get("requires_separate_approval")
+        or (proposal.get("seo_metadata") or {}).get("requires_separate_approval")
+    )
+    if requires_sep and not confirm_identity_change:
+        raise ValueError("This proposal modifies product identity/keywords and requires explicit confirmation.")
 
     claimed_from_status = proposal_status
     claimed_from_lifecycle = lifecycle_status
@@ -608,6 +616,7 @@ def reject_description_proposal(
     approved_fields: dict | None = None,
     application_id: str | None = None,
     shop_domain: str | None = None,
+    confirm_identity_change: bool = False,
 ) -> dict[str, Any]:
     try:
         object_id = ObjectId(proposal_id)

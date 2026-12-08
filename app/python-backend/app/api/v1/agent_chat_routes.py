@@ -290,6 +290,7 @@ async def confirm_agent_task(
             shopify_client=context.shopify_client,
             proposal_id=request.proposal_id,
             proposal_ids=request.proposal_ids,
+            confirm_identity_change=request.confirm_identity_change,
         )
         if isinstance(response, dict) and response.get("conversation_id"):
             conv_id = response["conversation_id"]

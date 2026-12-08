@@ -1489,6 +1489,8 @@ async def prepare_description_proposal(
         "quality_guidance": _evaluate_quality_guidance(product, evidence),
         "seo_metadata": seo_metadata or {},
         "keyword_research": keyword_research or {},
+        "requires_separate_approval": bool((seo_metadata or {}).get("requires_separate_approval")),
+        "validation_warnings": (seo_metadata or {}).get("validation_warnings") or [],
         "approval_status": "prompt_generated" if is_image_only else "pending",
         "lifecycle_status": "prompt_generated" if is_image_only else "pending",
     }

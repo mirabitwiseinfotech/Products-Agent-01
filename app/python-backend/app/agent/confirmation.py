@@ -43,6 +43,7 @@ async def confirm_merchant_task(
     shopify_client=None,
     proposal_id: str | None = None,
     proposal_ids: list[str] | None = None,
+    confirm_identity_change: bool = False,
 ):
     """
     Start or decline the research stage for a catalog improvement task.
@@ -166,6 +167,7 @@ async def confirm_merchant_task(
                 shopify_client=client,
                 shop_domain=task_store,
                 application_id=application_id,
+                confirm_identity_change=confirm_identity_change,
             )
             try:
                 from app.agent.proposals.image_apply import apply_generated_image_for_proposal
@@ -618,6 +620,7 @@ async def confirm_merchant_task(
             shopify_client=client,
             shop_domain=task_store,
             application_id=application_id,
+            confirm_identity_change=confirm_identity_change,
         )
 
         _img_apply = None
