@@ -139,6 +139,7 @@ export function ChatMessage({
   onViewReport,
   onBulkReport,
   onDeleteMessage,
+  supersededIds,
 }) {
   const [approvedPage, setApprovedPage] = useState(1)
 
@@ -786,11 +787,13 @@ export function ChatMessage({
                   return (
                     <ProposalCard
                       key={prop.proposal_id || idx}
+                      superseded={Boolean(supersededIds && supersededIds.has(String(prop.proposal_id)))}
                       onRegenerateTrending={onSendMessage ? (p) => {
                         const pid = p.product_id ? String(p.product_id).split('/').pop() : ''
-                        onSendMessage(
-                          `Regenerate SEO for ${p.product_title} using trending keywords`,
-                          pid ? { scope: 'specific_product', product_ids: [pid] } : undefined
+                        return onSendMessage(`Regenerate SEO for ${p.product_title} using trending keywords`,
+                          pid
+                            ? { scope: 'specific_product', product_ids: [pid], silent: true, replaceProposalId: String(p.proposal_id || '') }
+                            : { silent: true, replaceProposalId: String(p.proposal_id || '') }
                         )
                       } : undefined}
                       proposal={prop}

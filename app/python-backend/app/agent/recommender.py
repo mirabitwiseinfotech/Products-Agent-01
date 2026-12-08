@@ -1308,11 +1308,13 @@ async def prepare_description_proposal(
                 _cur_html = current_values.get("descriptionHtml") or ""
                 _before = sum(i["earned"] for i in _description_items(_cur_html, _pk))
                 _desc_state["before"] = round(_before, 1)
+                from app.agent_guides.seo.score import _has_phrase as _has_pk_phrase
+                _cur_has_pk = bool(_pk) and _has_pk_phrase(re.sub(r"<[^>]*>", " ", _cur_html), _pk)
                 if not _pk:
                     _desc_state["reason"] = "No researched primary keyword was available, so the description was left unchanged."
                 elif evidence.get("validation_status") == "insufficient_evidence":
                     _desc_state["reason"] = "Not enough verified product evidence to draft a description; existing description kept."
-                elif _before >= _SEO_DESCRIPTION_PASS_POINTS:
+                elif _before >= _SEO_DESCRIPTION_PASS_POINTS and _cur_has_pk:
                     _desc_state["reason"] = "Existing description already passes the description checks; left unchanged."
                 else:
                     from app.agent_guides.description.rich_writer import generate_rich_description

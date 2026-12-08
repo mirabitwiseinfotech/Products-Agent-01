@@ -49,6 +49,36 @@ const WELCOME_PROMPT_CARDS = [
   },
 ]
 
+const isSilentRegenPrompt = (m) =>
+  m?.role === 'merchant' &&
+  /^Regenerate SEO for .+ using trending keywords$/i.test(String(m?.content || '').trim())
+
+const normProductId = (v) => (v ? String(v).split('/').pop() : '')
+
+// A pending SEO card is "superseded" when a later, non-rejected SEO card exists for the same product.
+function computeSupersededIds(messages) {
+  const entries = []
+  ;(messages || []).forEach((m) => {
+    const list = Array.isArray(m?.result?.proposals) ? m.result.proposals : []
+    list.forEach((p) => {
+      const id = String(p?.proposal_id || p?.id || '')
+      if (!id || !p?.proposed_updates?.seo) return
+      const state = String(p?.lifecycle_status || p?.status || p?.approval_status || '').toLowerCase()
+      entries.push({
+        id,
+        product: normProductId(p.product_id),
+        dead: ['declined', 'rejected', 'failed', 'verification_failed'].includes(state),
+      })
+    })
+  })
+  const out = new Set()
+  entries.forEach((e, i) => {
+    if (!e.product) return
+    if (entries.slice(i + 1).some((n) => n.product === e.product && n.id !== e.id && !n.dead)) out.add(e.id)
+  })
+  return out
+}
+
 export function AgentChat({
   messages = [],
   onSendMessage,
@@ -71,6 +101,7 @@ export function AgentChat({
 }) {
   const messagesRef = useRef(null)
   const [loadingStageIndex, setLoadingStageIndex] = useState(0)
+  const supersededIds = computeSupersededIds(messages)
 
   useEffect(() => {
     if (!loading) {
@@ -211,7 +242,7 @@ export function AgentChat({
           </Card>
         ) : (
           <BlockStack gap="400">
-            {messages.map((msg, idx) => (
+            {messages.filter((m) => !isSilentRegenPrompt(m)).map((msg, idx) => (
               <ChatMessage
                 key={msg.id || idx}
                 message={msg}
@@ -224,6 +255,7 @@ export function AgentChat({
                 onViewReport={onViewReport}
                 onBulkReport={onBulkReport}
                 onDeleteMessage={onDeleteMessage}
+                supersededIds={supersededIds}
               />
             ))}
 

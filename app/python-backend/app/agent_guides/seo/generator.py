@@ -404,6 +404,11 @@ class SeoGenerator:
         related_kws: list[str] = []
 
         max_attempts = 3 if seo_mode == "trending" else 2
+
+        def _kw_in_text(text: str, kw: str) -> bool:
+            words = re.findall(r"[a-z0-9]+", str(kw).casefold())
+            have = set(re.findall(r"[a-z0-9]+", str(text).casefold()))
+            return bool(words) and all(w in have for w in words)
         best: dict[str, Any] | None = None
         score_issues: list[str] = []
         target_primary = selection.get("primary_keyword") or ""
@@ -425,7 +430,7 @@ class SeoGenerator:
                     f"- Primary keyword: '{target_primary}'. Use this exact phrase at the start of the title "
                     "and once in the meta description.\n"
                     # natural_rule
-                    f"- Where it reads naturally, use words from one or two of these: {', '.join(target_support)}.\n"
+                    f"- Meta description: include at least two of these researched keywords, as the full phrase or with all of its words, in natural sentences and only where true for the product: {', '.join(target_support) or 'none available (skip this rule)'}.\n"
                     "- Write for a shopper: describe the product using verified facts. Never list search phrases "
                     "one after another, and use the full primary keyword only once in the description.\n"
                     "- The title must be a complete phrase, not ending in a cut-off or repeated product name.\n"
@@ -525,15 +530,18 @@ class SeoGenerator:
                     primary_keyword=primary_kw,
                     supporting_keywords=related_kws,
                 )
-                if best is None or scored["score"] > best["score"]:
+                _cov = len([k for k in target_support if _kw_in_text(f"{candidate_title or ''} {candidate_desc or ''}", k)])
+                if best is None or (_cov, scored["score"]) > (best.get("cov", 0), best["score"]):
                     best = {
-                        "score": scored["score"], "result": result,
+                        "score": scored["score"], "cov": _cov, "result": result,
                         "title": candidate_title, "desc": candidate_desc,
                         "primary": primary_kw, "related": list(related_kws),
                     }
-                if scored["score"] >= 90:
+                if scored["score"] >= 90 and _cov >= min(2, len(target_support)):
                     break
-                score_issues = scored["issues"]
+                score_issues = list(scored["issues"])
+                if _cov < min(2, len(target_support)):
+                    score_issues.append("meta description must include at least two researched keywords: " + ", ".join(target_support))
 
         if best:
             result, candidate_title, candidate_desc = best["result"], best["title"], best["desc"]

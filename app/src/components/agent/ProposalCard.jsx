@@ -16,14 +16,15 @@ import {
   Thumbnail,
 } from '@shopify/polaris'
 import { Check, X } from 'lucide-react'
-import { fetchGeneratedProductImage } from '../../services/api'
+import { fetchGeneratedProductImage, getDescriptionProposal } from '../../services/api'
 
-export function ProposalCard({
+function ProposalCardInner({
   proposal,
   taskId,
   onConfirm,
   confirming = false,
   onRegenerateTrending,
+  superseded = false,
 }) {
   const generatedImage = proposal?.generated_image || null
   const generatedImageUrl = generatedImage?.image_url || null
@@ -96,6 +97,7 @@ export function ProposalCard({
     (approval === 'approved' || lifecycle === 'approved' || lifecycle === 'applying')
 
   const isPending = !isVerified && !isApplied && !isFailed && !isDeclined && !isApprovedOnly
+  const canAct = isPending && !superseded
 
   let statusLabel = 'Proposal ready — awaiting approval'
   let statusTone = 'warning'
@@ -621,7 +623,7 @@ export function ProposalCard({
                   </Text>
                 )}
 
-                {isPending && onRegenerateTrending && (trendingScore === null || trendingScore < 90) && (
+                {canAct && onRegenerateTrending && (trendingScore === null || trendingScore < 90) && (
                   <InlineStack align="start">
                     <Button onClick={() => onRegenerateTrending(proposal)} disabled={confirming}>
                       {trendingScore === null ? 'Improve SEO using trending keywords' : 'Try again for 90+'}
@@ -836,8 +838,15 @@ export function ProposalCard({
             </Box>
           )}
 
+          {superseded && isPending && (
+            <Banner tone="info">
+              <Text variant="bodySm" as="p">
+                This SEO version was replaced by a newer one below. Use the newest card to apply to Shopify.
+              </Text>
+            </Banner>
+          )}
           {/* Action Gate */}
-          {isPending && onConfirm && (() => {
+          {canAct && onConfirm && (() => {
             const requiresSeparateApproval = Boolean(
               proposal.requires_separate_approval ||
               proposal.seo_metadata?.requires_separate_approval
@@ -940,6 +949,72 @@ export function ProposalCard({
         </BlockStack>
       </Card>
     </Box>
+  )
+}
+
+export function ProposalCard(props) {
+  const { proposal, onRegenerateTrending, confirming = false } = props
+  const [savedVerifiedScore, setSavedVerifiedScore] = useState(null)
+  const [regenerating, setRegenerating] = useState(false)
+
+  const lc = (proposal?.lifecycle_status || '').toLowerCase()
+  const st = (proposal?.status || '').toLowerCase()
+  const looksVerified =
+    lc === 'verified' || st === 'verified' || Boolean(proposal?.verified) || Boolean(proposal?.verified_at)
+  const lookupId = looksVerified && !proposal?.verified_score ? proposal?.proposal_id : null
+
+  useEffect(() => {
+    let active = true
+    let timer = null
+    setSavedVerifiedScore(null)
+    if (!lookupId) return undefined
+    const delays = [0, 1500, 4000, 9000]
+    const attempt = (i) => {
+      getDescriptionProposal(lookupId)
+        .then((res) => {
+          const saved = res?.proposal || res || {}
+          let score = saved.verified_score || saved.seo_metadata?.verified_score || null
+          if (score && !score.label && typeof score.score === 'number') {
+            score = { ...score, label: `${score.score}/100` }
+          }
+          if (!active) return
+          if (score) setSavedVerifiedScore(score)
+          else if (i + 1 < delays.length) timer = setTimeout(() => attempt(i + 1), delays[i + 1])
+        })
+        .catch(() => {
+          if (active && i + 1 < delays.length) timer = setTimeout(() => attempt(i + 1), delays[i + 1])
+        })
+    }
+    attempt(0)
+    return () => {
+      active = false
+      if (timer) clearTimeout(timer)
+    }
+  }, [lookupId])
+
+  const mergedProposal =
+    proposal && !proposal.verified_score && savedVerifiedScore
+      ? { ...proposal, verified_score: savedVerifiedScore }
+      : proposal
+
+  const handleRegenerate = onRegenerateTrending
+    ? async (p) => {
+        setRegenerating(true)
+        try {
+          await onRegenerateTrending(p)
+        } finally {
+          setRegenerating(false)
+        }
+      }
+    : undefined
+
+  return (
+    <ProposalCardInner
+      {...props}
+      proposal={mergedProposal}
+      confirming={confirming || regenerating}
+      onRegenerateTrending={handleRegenerate}
+    />
   )
 }
 

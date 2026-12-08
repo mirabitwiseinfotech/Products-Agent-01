@@ -349,7 +349,7 @@ export default function AgentChatPage() {
       content: text.trim(),
       timestamp: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, userMsg]);
+    if (!options?.silent) setMessages((prev) => [...prev, userMsg]);
     setLoading(true);
 
     try {
@@ -375,7 +375,42 @@ export default function AgentChatPage() {
         status: data?.status || data?.result?.status || null,
         timestamp: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, agentMsg]);
+      const resultObj = data?.result || data || null;
+      const replaceId = options?.replaceProposalId ? String(options.replaceProposalId) : "";
+      const idOfProp = (p) => String(p?.proposal_id || p?.id || "");
+      const productOf = (p) => (p?.product_id ? String(p.product_id).split("/").pop() : "");
+      let oldProp = null;
+      if (replaceId) {
+        for (const m of messages) {
+          const hit = Array.isArray(m?.result?.proposals)
+            ? m.result.proposals.find((p) => idOfProp(p) === replaceId)
+            : null;
+          if (hit) { oldProp = hit; break; }
+        }
+      }
+      const newProposals = Array.isArray(resultObj?.proposals) ? resultObj.proposals : [];
+      const replacement = oldProp
+        ? newProposals.find(
+            (p) =>
+              idOfProp(p) !== replaceId &&
+              p?.proposed_updates?.seo &&
+              productOf(p) === productOf(oldProp)
+          )
+        : null;
+      if (replacement) {
+        setMessages((prev) =>
+          prev.map((m) => {
+            const list = m?.result?.proposals;
+            if (!Array.isArray(list) || !list.some((p) => idOfProp(p) === replaceId)) return m;
+            return {
+              ...m,
+              result: { ...m.result, proposals: list.map((p) => (idOfProp(p) === replaceId ? replacement : p)) },
+            };
+          })
+        );
+      } else {
+        setMessages((prev) => [...prev, agentMsg]);
+      }
       loadConversations();
       loadProposals();
     } catch (err) {
