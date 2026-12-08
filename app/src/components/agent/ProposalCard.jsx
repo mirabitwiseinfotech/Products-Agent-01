@@ -954,48 +954,85 @@ function ProposalCardInner({
 
 export function ProposalCard(props) {
   const { proposal, onRegenerateTrending, confirming = false } = props
-  const [savedVerifiedScore, setSavedVerifiedScore] = useState(null)
+  const [saved, setSaved] = useState(null)
   const [regenerating, setRegenerating] = useState(false)
 
+  const proposalId = proposal?.proposal_id || null
   const lc = (proposal?.lifecycle_status || '').toLowerCase()
   const st = (proposal?.status || '').toLowerCase()
+  const ap = (proposal?.approval_status || '').toLowerCase()
   const looksVerified =
     lc === 'verified' || st === 'verified' || Boolean(proposal?.verified) || Boolean(proposal?.verified_at)
-  const lookupId = looksVerified && !proposal?.verified_score ? proposal?.proposal_id : null
+  const looksFailed = ['verification_failed', 'failed'].includes(lc) || ['verification_failed', 'failed'].includes(st)
+  const looksInFlight =
+    !looksVerified &&
+    !looksFailed &&
+    (ap === 'approved' || ['approved', 'applying', 'applied', 'mutation_completed'].includes(lc) || st === 'applied')
+
+  let mode = ''
+  if (looksVerified && !proposal?.verified_score) mode = 'score'
+  else if (looksFailed) mode = 'failed'
+  else if (looksInFlight) mode = 'inflight'
+  const lookupId = mode ? proposalId : null
 
   useEffect(() => {
     let active = true
     let timer = null
-    setSavedVerifiedScore(null)
+    setSaved(null)
     if (!lookupId) return undefined
-    const delays = [0, 1500, 4000, 9000]
+    const delays = mode === 'failed' ? [0] : mode === 'inflight' ? [0, 2000, 5000, 10000] : [0, 1500, 4000, 9000]
     const attempt = (i) => {
+      const retry = () => {
+        if (active && i + 1 < delays.length) timer = setTimeout(() => attempt(i + 1), delays[i + 1])
+      }
       getDescriptionProposal(lookupId)
         .then((res) => {
-          const saved = res?.proposal || res || {}
-          let score = saved.verified_score || saved.seo_metadata?.verified_score || null
+          if (!active) return
+          const rec = res?.proposal || res || {}
+          const recState = String(rec.lifecycle_status || rec.status || '').toLowerCase()
+          const verified = recState === 'verified' || rec.verification_result === 'matched' || Boolean(rec.verified_at)
+          let score = rec.verified_score || rec.seo_metadata?.verified_score || null
           if (score && !score.label && typeof score.score === 'number') {
             score = { ...score, label: `${score.score}/100` }
           }
-          if (!active) return
-          if (score) setSavedVerifiedScore(score)
-          else if (i + 1 < delays.length) timer = setTimeout(() => attempt(i + 1), delays[i + 1])
+          if (verified || score) {
+            setSaved({
+              verified,
+              score,
+              verified_at: rec.verified_at || null,
+              verification_result: rec.verification_result || null,
+            })
+          }
+          const done = mode === 'score' ? Boolean(score) : verified
+          if (!done) retry()
         })
-        .catch(() => {
-          if (active && i + 1 < delays.length) timer = setTimeout(() => attempt(i + 1), delays[i + 1])
-        })
+        .catch(retry)
     }
     attempt(0)
     return () => {
       active = false
       if (timer) clearTimeout(timer)
     }
-  }, [lookupId])
+  }, [lookupId, mode])
 
-  const mergedProposal =
-    proposal && !proposal.verified_score && savedVerifiedScore
-      ? { ...proposal, verified_score: savedVerifiedScore }
-      : proposal
+  let mergedProposal = proposal
+  if (proposal && saved) {
+    const takeScore = saved.score && !proposal.verified_score && (looksVerified || saved.verified)
+    const takeVerified = saved.verified && !looksVerified
+    mergedProposal = {
+      ...proposal,
+      ...(takeScore ? { verified_score: saved.score } : {}),
+      ...(takeVerified
+        ? {
+            lifecycle_status: 'verified',
+            status: 'verified',
+            verified: true,
+            verified_at: saved.verified_at || proposal.verified_at || new Date().toISOString(),
+            verification_result: saved.verification_result || 'matched',
+          }
+        : {}),
+    }
+  }
 
   const handleRegenerate = onRegenerateTrending
     ? async (p) => {
