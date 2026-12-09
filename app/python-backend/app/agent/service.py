@@ -173,7 +173,7 @@ async def create_shopify_facts_proposal_for_task(
             product_data=product_data,
         )
 
-    return await _create_shopify_facts_proposal(
+    proposal = await _create_shopify_facts_proposal(
         product_id,
         shopify_client=client,
         proposal_collection=proposal_collection,
@@ -188,6 +188,19 @@ async def create_shopify_facts_proposal_for_task(
         message=message,
         product_data=product_data,
     )
+
+    # Fix All / Improve All: add category and alt text to the same proposal
+    from app.agent.unified_extras import attach_unified_extras, should_attach
+
+    if should_attach(improvement_type, message):
+        proposal = await attach_unified_extras(
+            proposal,
+            client=client,
+            store=store,
+            application_id=application_id,
+            proposal_collection=proposal_collection,
+        )
+    return proposal
 
 
 async def verify_proposal_update(proposal_id: str, *, shopify_client=None, shop_domain=None):

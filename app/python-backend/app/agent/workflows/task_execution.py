@@ -470,6 +470,9 @@ async def execute_planned_task(
                                     "shopify_admin_url": proposal.get("shopify_admin_url"),
                                     "image_analysis": proposal.get("image_analysis"),
                                     "generated_image": proposal.get("generated_image"),
+                                    "category_proposal": proposal.get("category_proposal"),
+                                    "alt_text_proposals": proposal.get("alt_text_proposals") or [],
+                                    "extras_notes": proposal.get("extras_notes") or [],
                                 }
                                 if (
                                     imp_type == "combined"

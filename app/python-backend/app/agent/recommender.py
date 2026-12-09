@@ -1247,8 +1247,19 @@ async def prepare_description_proposal(
                 if seo_res.get("keyword_research"):
                     keyword_research = seo_res["keyword_research"]
             except Exception:
+                import logging as _logging_seo
+                _logging_seo.getLogger("uvicorn.error").exception("SEO generation failed for product %s", product.get("id"))
                 if fields_to_change == {"seo"}:
                     raise
+        if "seo" in fields_to_change and not seo_updates:
+            # Combined requests must say why SEO is missing, never drop it silently
+            _seo_missing = suggestions.get("missing_information")
+            if not isinstance(_seo_missing, list):
+                _seo_missing = []
+                suggestions["missing_information"] = _seo_missing
+            _seo_note = "SEO title and meta description could not be generated for this product; use Improve SEO to retry."
+            if _seo_note not in _seo_missing:
+                _seo_missing.append(_seo_note)
         if seo_updates:
             final_seo_check = validate_seo_and_title_fields(
                 product,

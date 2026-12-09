@@ -917,6 +917,63 @@ function ProposalCardInner({
             </Box>
           )}
 
+          {/* 6. Unified Fix All extras: Shopify category and image alt text (applied by the same approval) */}
+          {(proposal.category_proposal?.proposed?.fullName || (proposal.alt_text_proposals || []).length > 0) && (
+            <Box background="bg-surface-secondary" padding="200" borderRadius="100">
+              <BlockStack gap="200">
+                {proposal.category_proposal?.proposed?.fullName && (
+                  <BlockStack gap="100">
+                    <InlineStack align="space-between" blockAlign="center" wrap>
+                      <Text variant="headingXs" as="h4">Product Category</Text>
+                      <Badge tone={proposal.extras_result?.category?.verified ? 'success' : 'attention'}>
+                        {proposal.extras_result?.category?.verified ? 'Verified on Shopify' : 'Pending Approval'}
+                      </Badge>
+                    </InlineStack>
+                    <InlineGrid columns={{ xs: 1, md: 2 }} gap="200">
+                      <Text variant="bodySm" as="p" tone="subdued">
+                        <strong>Current:</strong> {proposal.category_proposal.current?.fullName || 'Uncategorized'}
+                      </Text>
+                      <Text variant="bodySm" as="p">
+                        <strong>Proposed:</strong> {proposal.category_proposal.proposed.fullName}
+                      </Text>
+                    </InlineGrid>
+                    {proposal.category_proposal.reason && (
+                      <Text variant="bodyXs" as="p" tone="subdued">
+                        <strong>Reason:</strong> {proposal.category_proposal.reason}
+                      </Text>
+                    )}
+                  </BlockStack>
+                )}
+                {(proposal.alt_text_proposals || []).map((altProposal) => (
+                  <BlockStack gap="100" key={altProposal.proposal_id}>
+                    <InlineStack align="space-between" blockAlign="center" wrap>
+                      <Text variant="headingXs" as="h4">Image Alt Text</Text>
+                      <Badge tone={(proposal.extras_result?.alt_text || []).some((r) => r.verified) ? 'success' : 'attention'}>
+                        {(proposal.extras_result?.alt_text || []).some((r) => r.verified) ? 'Verified on Shopify' : 'Pending Approval'}
+                      </Badge>
+                    </InlineStack>
+                    {(altProposal.images || []).slice(0, 3).map((img, idx) => (
+                      <Text key={img.media_id || idx} variant="bodySm" as="p">
+                        <strong>Image {idx + 1}:</strong> {img.proposed_alt}
+                      </Text>
+                    ))}
+                    {(altProposal.images || []).length > 3 && (
+                      <Text variant="bodyXs" as="p" tone="subdued">
+                        {`+${altProposal.images.length - 3} more image(s)`}
+                      </Text>
+                    )}
+                  </BlockStack>
+                ))}
+              </BlockStack>
+            </Box>
+          )}
+
+          {(proposal.extras_notes || []).length > 0 && isPending && (
+            <Banner tone="info">
+              <Text variant="bodySm" as="p">{proposal.extras_notes.join(' ')}</Text>
+            </Banner>
+          )}
+
           {superseded && isPending && (
             <Banner tone="info">
               <Text variant="bodySm" as="p">
@@ -967,7 +1024,7 @@ function ProposalCardInner({
                       loading={confirming}
                       disabled={confirming || blockApprove || identityBlocked}
                     >
-                      {proposal.improvement_type === 'combined' || generatedImage
+                      {proposal.improvement_type === 'combined' || generatedImage || proposal.category_proposal || (proposal.alt_text_proposals || []).length > 0
                         ? 'Approve & Apply All to Shopify'
                         : 'Approve & Apply to Shopify'}
                     </Button>

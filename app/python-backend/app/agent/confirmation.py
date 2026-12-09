@@ -186,6 +186,19 @@ async def confirm_merchant_task(
             except Exception:
                 pass
 
+            # Unified Fix All: same approval also applies the linked category and alt text
+            _extras_text = ""
+            try:
+                from app.agent.unified_extras import apply_extras_for_proposal_id, summarize_extras
+                _extras = await apply_extras_for_proposal_id(
+                    target_proposal_id, client=client, store=task_store, application_id=application_id
+                )
+                if _extras and isinstance(approval_result, dict):
+                    approval_result = {**approval_result, "extras_result": _extras}
+                    _extras_text = summarize_extras(_extras)
+            except Exception:
+                pass
+
             product_title = approval_result.get("product_title") or prop_doc.get("product_title") or "Product"
             return {
                 "task_id": None,
@@ -195,6 +208,7 @@ async def confirm_merchant_task(
                     "message": (
                         f"Proposal for {product_title} has been approved and applied to Shopify. "
                         "The changes were verified on live Shopify."
+                        + (f"\n\n{_extras_text}" if _extras_text else "")
                     ),
                     "proposal_id": target_proposal_id,
                     "proposal_status": "approved",
@@ -652,6 +666,19 @@ async def confirm_merchant_task(
         except Exception:
             _comp = {}
 
+        # Unified Fix All: same approval also applies the linked category and alt text
+        _extras = None
+        _extras_text = ""
+        try:
+            from app.agent.unified_extras import apply_extras_for_proposal_id, summarize_extras
+            _extras = await apply_extras_for_proposal_id(
+                target_proposal_id, client=client, store=task_store, application_id=application_id
+            )
+            if _extras:
+                _extras_text = summarize_extras(_extras)
+        except Exception:
+            _extras = None
+
         product_title = (
             task_res.get("current_product_title")
             or approval_result.get("product_title")
@@ -671,6 +698,7 @@ async def confirm_merchant_task(
                         "lifecycle_status": "verified",
                         "status": "verified",
                         "verified": True,
+                        **({"extras_result": _extras} if _extras else {}),
                     })
                 else:
                     updated_proposals.append(prop)
@@ -685,6 +713,7 @@ async def confirm_merchant_task(
             "message": (
                 f"Proposal for {product_title} has been approved and applied to Shopify. "
                 "The changes were verified on live Shopify."
+                + (f"\n\n{_extras_text}" if _extras_text else "")
             ),
             "proposal_id": target_proposal_id,
             "proposal_status": "approved",

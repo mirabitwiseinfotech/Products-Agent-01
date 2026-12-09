@@ -592,6 +592,35 @@ async def handle_pending_proposal(
                     gen_img["status"] = "failed"
                     updated_result["image_approval_error"] = str(img_apply_exc)
 
+            # Unified Fix All: the same approval also applies the linked category and
+            # alt text proposals; each is verified by its own Shopify read-back.
+            extras_text = ""
+            if (
+                isinstance(target_prop, dict)
+                and (target_prop.get("category_proposal") or target_prop.get("alt_text_proposals"))
+                and shopify_client is not None
+                and shop_domain
+            ):
+                try:
+                    from app.agent.unified_extras import apply_unified_extras, summarize_extras
+                    from app.schemas.shopify_connection import normalize_shop_domain
+
+                    try:
+                        _extras_store = normalize_shop_domain(shop_domain)
+                    except ValueError:
+                        _extras_store = str(shop_domain).strip().lower()
+                    extras_results = await apply_unified_extras(
+                        target_prop,
+                        client=shopify_client,
+                        store=_extras_store,
+                        application_id=application_id,
+                    )
+                    updated_result["extras_apply_results"] = extras_results
+                    extras_text = summarize_extras(extras_results)
+                except Exception as extras_exc:
+                    updated_result["extras_apply_error"] = str(extras_exc)
+                    extras_text = "Category and alt text could not be applied: " + str(extras_exc)
+
             claimed = transition_fn(
                 task_id=task_id,
                 expected_status="awaiting_proposal_approval",
@@ -619,6 +648,8 @@ async def handle_pending_proposal(
                 updated_result,
                 proposal_id,
             )
+            if extras_text:
+                verified_message = f"{verified_message}\n\n{extras_text}"
             return save_response_fn(
                 task_id,
                 conversation_id,
