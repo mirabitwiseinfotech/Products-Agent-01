@@ -14,6 +14,7 @@ from . import config
 from .auth import SHOP_RE, AuthError, verify_session_token
 from .service import DashboardService, to_csv
 from .shopify_graphql import ShopifyGraphQL
+from .shopify_graphql_refresh import ShopifyGraphQLAutoRefresh
 from .store import MongoStore
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -26,7 +27,7 @@ def _client_for(shop: str) -> ShopifyGraphQL:
     token = _store.access_token(shop) or config.DEV_ADMIN_TOKEN
     if not token:
         raise HTTPException(404, f"No access token stored for {shop}")
-    return ShopifyGraphQL(shop, token, _http)
+    return ShopifyGraphQLAutoRefresh(shop, token, _http)
 
 
 async def _products(shop: str):
