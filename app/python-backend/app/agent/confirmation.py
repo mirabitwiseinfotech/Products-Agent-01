@@ -178,6 +178,13 @@ async def confirm_merchant_task(
                     approval_result = {**approval_result, "image_result": _img_apply}
             except Exception:
                 pass
+            try:
+                from app.agent.proposals.companions import apply_companions
+                _comp = await apply_companions(target_proposal_id, client=client, store=task_store, application_id=application_id)
+                if _comp and isinstance(approval_result, dict):
+                    approval_result = {**approval_result, **_comp}
+            except Exception:
+                pass
 
             product_title = approval_result.get("product_title") or prop_doc.get("product_title") or "Product"
             return {
@@ -315,6 +322,13 @@ async def confirm_merchant_task(
                             else:
                                 _p.pop("generated_image_error", None)
                             updated_proposals[_i] = _p
+                        try:
+                            from app.agent.proposals.companions import apply_companions
+                            _comp = await apply_companions(_pid, client=_img_client, store=task_store, application_id=application_id)
+                            if _comp:
+                                updated_proposals[_i] = {**updated_proposals[_i], **_comp}
+                        except Exception:
+                            pass
                 except Exception:
                     pass
 
@@ -631,6 +645,12 @@ async def confirm_merchant_task(
             )
         except Exception:
             _img_apply = None
+        _comp = {}
+        try:
+            from app.agent.proposals.companions import apply_companions
+            _comp = await apply_companions(target_proposal_id, client=client, store=task_store, application_id=application_id) or {}
+        except Exception:
+            _comp = {}
 
         product_title = (
             task_res.get("current_product_title")
@@ -646,6 +666,7 @@ async def confirm_merchant_task(
                         **prop,
                         "generated_image": _img_apply if isinstance(_img_apply, dict) and _img_apply.get("image_id") else prop.get("generated_image"),
                         "generated_image_error": (_img_apply.get("upload_error") if isinstance(_img_apply, dict) and _img_apply.get("image_id") else prop.get("generated_image_error")),
+                        **_comp,
                         "approval_status": "approved",
                         "lifecycle_status": "verified",
                         "status": "verified",
@@ -841,6 +862,22 @@ async def confirm_merchant_task(
             message=merchant_message,
         )
 
+        # Companion proposals (category, alt text): created only for the combined Fix All request.
+        _companions = {}
+        try:
+            from app.agent.proposals.companions import prepare_companions
+            _companions = await prepare_companions(
+                proposal,
+                product_id=product_id,
+                client=client,
+                store=task_store,
+                application_id=application_id,
+                improvement_type=improvement_type,
+                target_fields=target_fields,
+            )
+        except Exception:
+            _companions = {}
+
         proposal_summary = {
             "proposal_id": proposal.get("proposal_id"),
             "product_id": proposal.get("product_id"),
@@ -858,6 +895,7 @@ async def confirm_merchant_task(
             "seo_metadata": proposal.get("seo_metadata", {}),
             "keyword_research": proposal.get("keyword_research", {}),
             "audit": proposal.get("audit", {}),
+            "companion_proposals": _companions,
         }
 
         has_updates = bool(proposal.get("proposed_updates"))

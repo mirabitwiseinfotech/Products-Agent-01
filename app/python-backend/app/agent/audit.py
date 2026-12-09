@@ -303,6 +303,24 @@ def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
     if alt_status != "Complete":
         confirmed_issues.append(fields["image_alt_text"])
 
+    # Shopify category: shown on the card only. Not added to confirmed_issues,
+    # is_complete or readiness_score. Skipped when the product query did not fetch it.
+    if "category" in product:
+        from app.metafield_enrichment.category import is_uncategorized
+
+        _cat = product.get("category")
+        _cat_missing = is_uncategorized(_cat)
+        _cat_name = "" if _cat_missing else str((_cat or {}).get("fullName") or (_cat or {}).get("name") or "")
+        fields["category"] = {
+            "field": "category",
+            "display_name": "Category",
+            "status": "Missing" if _cat_missing else "Complete",
+            "is_issue": _cat_missing,
+            "issue_description": "Product has no category (Uncategorized)." if _cat_missing else "Complete",
+            "action": "Assign a Shopify standard category." if _cat_missing else None,
+            "value": _cat_name,
+        }
+
     # Consolidated Columns for the Bulk Markdown Table
     # Title column: OK / Missing / Weak
     col_title = "OK" if t_status == "Complete" else t_status

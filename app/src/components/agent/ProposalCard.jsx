@@ -792,6 +792,85 @@ function ProposalCardInner({
             </Box>
           )}
 
+          {/* 4b. Companion proposals (category, alt text) and keyword use */}
+          {(() => {
+            const comp = proposal.companion_proposals || {}
+            const catPlan = comp.category || null
+            const altPlan = comp.alt_text || null
+            const catRes = proposal.category_result || null
+            const altRes = proposal.alt_text_result || null
+            const resultBadge = (r, pendingLabel) => {
+              if (!r) return <Badge tone="info">{pendingLabel}</Badge>
+              const st = String(r.status || '').toLowerCase()
+              if (r.verified === true || st === 'verified') return <Badge tone="success">Verified in Shopify</Badge>
+              if (st === 'failed' || st === 'verification_failed') return <Badge tone="critical">Failed</Badge>
+              return <Badge tone="attention">Needs verification</Badge>
+            }
+            const kwText = (k) => (typeof k === 'string' ? k : (k && (k.keyword || k.term || k.name)) || '')
+            const kws = [...new Set([primaryKeyword, ...supportingKeywords].map((k) => String(kwText(k)).trim().toLowerCase()).filter(Boolean))]
+            const descText = updates.descriptionHtml ? String(stripHtml(updates.descriptionHtml)).toLowerCase() : ''
+            const tagList = Array.isArray(updates.tags) ? updates.tags.map((t) => String(t).toLowerCase()) : []
+            const showKw = kws.length > 0 && (Boolean(descText) || tagList.length > 0)
+            if (!catPlan && !altPlan && !showKw) return null
+            const inDesc = kws.filter((k) => descText.includes(k)).length
+            const inTags = kws.filter((k) => tagList.some((t) => t.includes(k))).length
+            return (
+              <BlockStack gap="200">
+                {catPlan && (
+                  <Box background="bg-surface-secondary" padding="200" borderRadius="100">
+                    <BlockStack gap="100">
+                      <InlineStack gap="200" blockAlign="center" wrap>
+                        <Text variant="bodySm" as="span">
+                          <strong>Category:</strong> {`${catPlan.current || 'Uncategorized'} to ${catPlan.proposed || ''}`}
+                        </Text>
+                        {resultBadge(catRes, 'Applied with approval')}
+                      </InlineStack>
+                      {catPlan.reason && (
+                        <Text variant="bodyXs" as="p" tone="subdued">
+                          <strong>Reason:</strong> {catPlan.reason}
+                        </Text>
+                      )}
+                      {catRes && catRes.verified !== true && catRes.message && (
+                        <Text variant="bodyXs" as="p" tone="subdued">{catRes.message}</Text>
+                      )}
+                    </BlockStack>
+                  </Box>
+                )}
+                {altPlan && (
+                  <Box background="bg-surface-secondary" padding="200" borderRadius="100">
+                    <BlockStack gap="100">
+                      <InlineStack gap="200" blockAlign="center" wrap>
+                        <Text variant="bodySm" as="span">
+                          <strong>Image alt text:</strong> {`${altPlan.image_count || 0} image(s) without alt text`}
+                        </Text>
+                        {resultBadge(altRes, 'Applied with approval')}
+                      </InlineStack>
+                      {(altPlan.images || []).slice(0, 3).map((img, i) => (
+                        <Text key={i} variant="bodyXs" as="p" tone="subdued">{`Proposed: ${img.proposed_alt}`}</Text>
+                      ))}
+                      {altRes && altRes.verified !== true && altRes.message && (
+                        <Text variant="bodyXs" as="p" tone="subdued">{altRes.message}</Text>
+                      )}
+                    </BlockStack>
+                  </Box>
+                )}
+                {showKw && (
+                  <Box background="bg-surface-secondary" padding="200" borderRadius="100">
+                    <InlineStack gap="300" blockAlign="center" wrap>
+                      <Text variant="bodySm" as="span"><strong>Keyword use:</strong></Text>
+                      {descText && (
+                        <Badge tone={inDesc > 0 ? 'success' : 'attention'}>{`Description: ${inDesc} of ${kws.length}`}</Badge>
+                      )}
+                      {tagList.length > 0 && (
+                        <Badge tone={inTags > 0 ? 'success' : 'attention'}>{`Tags: ${inTags} of ${kws.length}`}</Badge>
+                      )}
+                    </InlineStack>
+                  </Box>
+                )}
+              </BlockStack>
+            )
+          })()}
+
           {/* 5. Generated Product Image Preview (for combined Improve All Catalog Fields) */}
           {(generatedImage || proposal.generated_image_error) && (
             <Box background="bg-surface-secondary" padding="200" borderRadius="100">

@@ -328,6 +328,7 @@ function IndividualReportView({ data, onSendMessage }) {
     { key: 'seo_title', label: 'SEO Title' },
     { key: 'seo_description', label: 'SEO Meta Description' },
     { key: 'tags', label: 'Product Tags' },
+    { key: 'category', label: 'Product Category' },
     { key: 'images', label: 'Product Images' },
     { key: 'image_alt_text', label: 'Image Alt Text' },
   ]
@@ -379,6 +380,33 @@ function IndividualReportView({ data, onSendMessage }) {
       </InlineStack>,
     ]
   })
+
+  // Fix All Issues: the normal combined request, then the existing category / alt-text requests when needed
+  const isIssueField = (f) =>
+    !!f && (f.is_issue === true || /critical|missing|issue|weak/i.test(String(f.status || '')))
+  const knownCategory = String(audit.category || data.category || '').trim()
+  const sendCategory =
+    fields.category !== undefined
+      ? isIssueField(fields.category)
+      : !(knownCategory && !/uncategor/i.test(knownCategory))
+  const sendAltText = isIssueField(fields.image_alt_text) && !isIssueField(fields.images)
+
+  const handleFixAllIssues = async () => {
+    if (!onSendMessage) return
+    const pid = /^\d+$/.test(String(rawId)) ? String(rawId) : ''
+    const opts = pid ? { scope: 'specific_product', product_ids: [pid] } : undefined
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    await Promise.resolve(onSendMessage(`Fix all issues for ${productTitle}`))
+    if (!opts) return
+    if (sendCategory) {
+      await pause(600)
+      await Promise.resolve(onSendMessage(`Fix missing category for ${productTitle}`, opts))
+    }
+    if (sendAltText) {
+      await pause(600)
+      await Promise.resolve(onSendMessage(`Improve missing alt text for ${productTitle}`, opts))
+    }
+  }
 
   return (
     <Card>
@@ -446,7 +474,7 @@ function IndividualReportView({ data, onSendMessage }) {
           <InlineStack gap="200" wrap>
             <Button
               icon={<PlusIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Fix all issues for ${productTitle}`)}
+              onClick={handleFixAllIssues}
             >
               Fix All Issues
             </Button>
