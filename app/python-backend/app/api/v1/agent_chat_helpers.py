@@ -447,16 +447,25 @@ async def _answer_missing_category_request(
             proposal_id = None
             if suggestion.get("status") == "suggested":
                 proposed_category = suggestion.get("category")
-                doc = create_category_proposal(
-                    store=store,
-                    application_id=application_id,
-                    product_id=product.get("id"),
-                    product_title=product.get("title"),
-                    current_category=current_category,
-                    suggestion=suggestion,
-                )
+                doc = None
+                try:
+                    from app.metafield_enrichment.proposals import list_category_proposals as _list_cat
+                    _num = str(product.get('id') or '').split('/')[-1]
+                    doc = next((d for d in _list_cat(store=store, application_id=application_id, status='pending', limit=200) if str(d.get('product_id') or '').split('/')[-1] == _num), None)
+                except Exception:
+                    doc = None
+                if doc is None:
+                    doc = create_category_proposal(
+                        store=store,
+                        application_id=application_id,
+                        product_id=product.get("id"),
+                        product_title=product.get("title"),
+                        current_category=current_category,
+                        suggestion=suggestion,
+                    )
                 serialized = serialize(doc)
                 proposal_id = serialized.get("proposal_id")
+                proposed_category = serialized.get('proposed') or proposed_category
                 stored_proposals.append(serialized)
 
             items.append({
