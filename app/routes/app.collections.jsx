@@ -49,7 +49,7 @@ export default function CollectionsRoute() {
   if (data.error) {
     return (
       <AppProvider i18n={enTranslations}>
-        <Page title="Collections">
+        <Page fullWidth title="Collections">
           <Banner tone="critical" title="Could not load collections">{data.error}</Banner>
         </Page>
       </AppProvider>
@@ -73,6 +73,7 @@ export default function CollectionsRoute() {
   return (
     <AppProvider i18n={enTranslations}>
       <Page
+        fullWidth
         title="Collections"
         subtitle={`Manage Shopify collections, SEO readiness, and AI-assisted product improvements (${data.summary.total} total)`}
         secondaryActions={[{ content: "Refresh", onAction: () => revalidator.revalidate(), loading }]}
