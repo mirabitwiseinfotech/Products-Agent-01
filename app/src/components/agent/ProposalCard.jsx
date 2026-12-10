@@ -469,6 +469,7 @@ function ProposalCardInner({
                         : (isVerified ? 'Verified: not scored' : 'Verified: pending')}
                     </Badge>
                     {seoMeta.seo_mode === 'trending' && <Badge tone="info">Research-enhanced SEO</Badge>}
+                    {seoMeta.seo_mode === 'standard' && <Badge>Standard SEO</Badge>}
                   </InlineStack>
                 </InlineStack>
                 <ProgressBar progress={seoScore.after.score} size="small" tone={scoreTone(seoScore.after.score)} />

@@ -1,5 +1,7 @@
 """HTTP request schemas for the commerce readiness agent."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -29,6 +31,7 @@ class AgentMessageRequest(BaseModel):
     scope: str | None = None
     product_ids: list[str] | None = None
     target_fields: list[str] | None = None
+    seo_mode: Literal["standard", "trending"] | None = None
 
 
 class AgentConfirmationRequest(BaseModel):

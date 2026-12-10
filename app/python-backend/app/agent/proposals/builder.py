@@ -78,6 +78,7 @@ async def create_description_proposal(
     improvement_type: str | None = None,
     target_fields: list[str] | None = None,
     message: str | None = None,
+    seo_mode: str | None = None,
 ) -> dict[str, Any]:
     """
     Research the exact Shopify product, validate available evidence,
@@ -173,6 +174,7 @@ async def create_description_proposal(
                 improvement_type=improvement_type,
                 target_fields=target_fields,
                 message=message,
+                seo_mode=seo_mode,
             )
         except TypeError:
             proposal = await prepare_description_proposal(
@@ -286,6 +288,7 @@ async def create_shopify_facts_proposal(
     target_fields: list[str] | None = None,
     message: str | None = None,
     product_data: dict | None = None,
+    seo_mode: str | None = None,
 ) -> dict[str, Any]:
     """Prepare safe metadata-only changes without invoking external research."""
     # Reuse freshly retrieved product data within the same request only if it is a complete product record
@@ -348,6 +351,7 @@ async def create_shopify_facts_proposal(
             target_fields=target_fields,
             message=message,
             shop_domain=resolved_store,
+            seo_mode=seo_mode,
         )
     except TypeError:
         try:

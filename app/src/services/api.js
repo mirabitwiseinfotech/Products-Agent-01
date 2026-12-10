@@ -224,6 +224,7 @@ export const sendAgentMessage = async (message, conversationId = null, options =
   if (options.scope) payload.scope = options.scope
   if (options.product_ids && options.product_ids.length > 0) payload.product_ids = options.product_ids
   if (options.target_fields && options.target_fields.length > 0) payload.target_fields = options.target_fields
+  if (options.seo_mode === 'standard' || options.seo_mode === 'trending') payload.seo_mode = options.seo_mode
 
   return request('POST', '/agent-chat/message', { data: payload })
 }

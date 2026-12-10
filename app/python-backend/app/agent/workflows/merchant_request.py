@@ -129,6 +129,7 @@ async def run_merchant_request(
     search_products_by_name_fn,
     transition_task_fn,
     create_shopify_facts_proposal_fn,
+    seo_mode: str | None = None,
     **kwargs,
 ):
     """
@@ -437,6 +438,8 @@ async def run_merchant_request(
             task_id = None
             if create_task_fn:
                 import inspect
+                if seo_mode:  # seo-mode-flow
+                    selection_plan["seo_mode"] = seo_mode
                 created = create_task_fn(
                     message,
                     selection_plan,
@@ -756,6 +759,8 @@ async def run_merchant_request(
             "requires_research": False,
             "requires_merchant_approval": True,
         }
+        if seo_mode:  # seo-mode-flow
+            plan["seo_mode"] = seo_mode
         task_id = create_task_fn(
             message,
             plan,
@@ -1594,6 +1599,8 @@ async def run_merchant_request(
                 for candidate in match.get("matches", [])
             ]
             plan["product_selection_action"] = plan.get("task_type")
+            if seo_mode:  # seo-mode-flow
+                plan["seo_mode"] = seo_mode
             task_id = create_task_fn(message, plan, conversation_id=conversation_id)
             supersede_stale_research_task_fn(conversation_id, task_id)
             reply = "I found multiple Shopify products matching that name. Please choose one:\n" + "\n".join(
@@ -1814,6 +1821,8 @@ async def run_merchant_request(
             ],
             "product_selection_action": plan.get("task_type") or "inspect_product",
         }
+        if seo_mode:  # seo-mode-flow
+            selection_plan["seo_mode"] = seo_mode
         selection_task_id = create_task_fn(
             message,
             selection_plan,
@@ -1912,6 +1921,8 @@ async def run_merchant_request(
     # 4. Create task
     # --------------------------------------------------
 
+    if seo_mode:  # seo-mode-flow
+        plan["seo_mode"] = seo_mode
     task_id = create_task_fn(
         message,
         plan,

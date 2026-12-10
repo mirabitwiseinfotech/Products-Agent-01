@@ -115,6 +115,7 @@ async def create_description_proposal(
     improvement_type: str | None = None,
     target_fields: list[str] | None = None,
     message: str | None = None,
+    seo_mode: str | None = None,
 ):
     client, store = _resolve_client_and_store(shopify_client, shop_domain)
     return await _create_description_proposal(
@@ -131,6 +132,7 @@ async def create_description_proposal(
         improvement_type=improvement_type,
         target_fields=target_fields,
         message=message,
+        seo_mode=seo_mode,
     )
 
 
@@ -155,6 +157,7 @@ async def create_shopify_facts_proposal_for_task(
     target_fields: list[str] | None = None,
     message: str | None = None,
     product_data: dict | None = None,
+    seo_mode: str | None = None,
 ):
     client, store = _resolve_client_and_store(shopify_client, shop_domain)
 
@@ -187,6 +190,7 @@ async def create_shopify_facts_proposal_for_task(
         target_fields=target_fields,
         message=message,
         product_data=product_data,
+        seo_mode=seo_mode,
     )
 
     # Fix All / Improve All: add category and alt text to the same proposal

@@ -119,6 +119,7 @@ async def process_next_product(
                 product_id,
                 improvement_type=imp_type,
                 target_fields=tgt_fields,
+                **({"seo_mode": task_plan.get("seo_mode")} if task_plan.get("seo_mode") else {}),
             )
         except TypeError:
             proposal = await create_description_proposal_fn(product_id)

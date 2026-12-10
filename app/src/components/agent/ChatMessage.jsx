@@ -545,7 +545,7 @@ export function ChatMessage({
                         } else if (actionType === 'improve_all_issues' || actionType === 'all') {
                           onSendMessage(`Improve all issues for ${title}`)
                         } else if (actionType === 'seo') {
-                          onSendMessage(`Improve SEO for ${title}`)
+                          onSendMessage(`Improve SEO for ${title}`, { seo_mode: 'standard' })
                         } else if (actionType === 'image') {
                           onSendMessage(`Improve image for ${title}`)
                         } else if (actionType === 'generate_image') {
@@ -792,8 +792,8 @@ export function ChatMessage({
                         const pid = p.product_id ? String(p.product_id).split('/').pop() : ''
                         return onSendMessage(`${(p.improvement_type === 'combined' || p.category_proposal || (p.alt_text_proposals || []).length > 0) ? 'Improve all issues' : 'Regenerate SEO'} for ${p.product_title}${mode === 'keywords' ? ' using researched keywords' : ' using trending keywords'}`,
                           pid
-                            ? { scope: 'specific_product', product_ids: [pid], silent: true, replaceProposalId: String(p.proposal_id || '') }
-                            : { silent: true, replaceProposalId: String(p.proposal_id || '') }
+                            ? { scope: 'specific_product', product_ids: [pid], silent: true, replaceProposalId: String(p.proposal_id || ''), seo_mode: mode === 'keywords' ? 'standard' : 'trending' }
+                            : { silent: true, replaceProposalId: String(p.proposal_id || ''), seo_mode: mode === 'keywords' ? 'standard' : 'trending' }
                         )
                       } : undefined}
                       proposal={prop}

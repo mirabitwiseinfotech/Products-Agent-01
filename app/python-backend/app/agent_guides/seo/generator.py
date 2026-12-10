@@ -188,6 +188,7 @@ class SeoGenerator:
             seo_mode = "trending" if (
                 message and re.search(r"\btrend(?:ing|s)?\s+keywords?\b|\bkeyword\s+research\b", message, re.IGNORECASE)
             ) else "standard"
+        _kw_cap, _kw_min = (5, 4) if seo_mode == "trending" else (3, 2)
         eval_res = analysis["evaluation"]
         title_eval = eval_res["title_evaluation"]
         desc_eval = eval_res["description_evaluation"]
@@ -228,7 +229,7 @@ class SeoGenerator:
         )
         from app.services.keyword_selection_service import select_keywords_for_product
 
-        force_refresh = force_refresh_research or bool(  # unified-patch2
+        force_refresh = force_refresh_research or seo_mode == "trending" or bool(  # unified-patch2
             message and re.search(r"\b(refresh|fresh|re-?research|latest)\b", message, re.IGNORECASE)
         )
         try:
@@ -257,7 +258,10 @@ class SeoGenerator:
         if identity_profile.get("supported_language", True) and identity_profile.get("uncertain"):
             identity_profile = await extract_identity_profile_with_ai(product, identity_profile)
 
-        selection = select_keywords_for_product(product, raw_research, identity_profile=identity_profile)
+        selection = select_keywords_for_product(
+            product, raw_research, identity_profile=identity_profile,
+            max_supporting=5 if seo_mode == "trending" else 4,
+        )
 
         own_text = f"{title} {vendor}".casefold()
         retailers = [
@@ -417,7 +421,7 @@ class SeoGenerator:
         target_support = [
             k for k in (selection.get("supporting_keywords") or [])
             if k.casefold() != target_primary.casefold()
-        ][:4]
+        ][:_kw_cap]
 
         for attempt in range(max_attempts):
             attempt_ctx = dict(seo_context)
@@ -425,6 +429,10 @@ class SeoGenerator:
                 attempt_ctx["previous_validation_errors"] = validation_errors
 
             prompt = build_seo_instructions(attempt_ctx)
+            prompt += (
+                f"\n\nSupporting keywords: return {_kw_min} to {_kw_cap} in related_keywords, only from the "
+                "researched keywords when they are supplied. Return fewer if fewer are relevant, and never invent any.\n"
+            )
             if seo_mode == "trending":
                 prompt += (
                     "\n\nQUALITY TARGET (keep the same JSON format):\n"
@@ -474,17 +482,17 @@ class SeoGenerator:
                     if str(rk).strip().casefold() in supplied_kw_map
                     and supplied_kw_map[str(rk).strip().casefold()].casefold() != primary_kw.casefold()
                 ]
-                if len(filtered_related) < 2:
+                if len(filtered_related) < _kw_min:
                     for fallback_kw in (selection.get("supporting_keywords") or []) + (selection.get("long_tail_keywords") or []):
                         if fallback_kw.casefold() != primary_kw.casefold() and fallback_kw not in filtered_related:
                             filtered_related.append(fallback_kw)
-                        if len(filtered_related) >= 4:
+                        if len(filtered_related) >= _kw_cap:
                             break
-                related_kws = list(dict.fromkeys(filtered_related))[:4]
+                related_kws = list(dict.fromkeys(filtered_related))[:_kw_cap]
             else:
                 primary_kw = str(result.get("primary_keyword") or "").strip() or (title.lower() if title else "")
                 raw_rel = result.get("related_keywords") if isinstance(result.get("related_keywords"), list) else []
-                related_kws = [str(k).strip() for k in raw_rel if str(k).strip() and str(k).strip().casefold() != primary_kw.casefold()][:4]
+                related_kws = [str(k).strip() for k in raw_rel if str(k).strip() and str(k).strip().casefold() != primary_kw.casefold()][:_kw_cap]
 
             raw_title = (result.get("seo_title_suggestion") or "").strip().strip('"\'')
             if raw_title and len(raw_title) < 30 and vendor and vendor.lower() not in raw_title.lower():
@@ -612,6 +620,7 @@ class SeoGenerator:
                 title, validation_errors, candidate_title, candidate_desc,
             )
             _kr_fail_extra = {  # unified-patch4: keep the researched keywords even when validation fails
+                "seo_mode": seo_mode,
                 "research_freshness": selection.get("research_freshness") or "Fallback",
                 "is_cached": bool(selection.get("is_cached")),
                 "primary_keyword": target_primary or primary_kw,
@@ -768,6 +777,7 @@ class SeoGenerator:
         ][:4]
 
         keyword_research_payload = {
+            "seo_mode": seo_mode,
             "research_available": selection["research_available"],
             "research_status": selection["research_status"],
             "research_freshness": selection.get("research_freshness") or "Fallback",
@@ -822,6 +832,7 @@ class SeoGenerator:
         except Exception:
             seo_score = None
         seo_meta = {
+            "seo_mode": seo_mode,
             "primary_keyword": primary_kw,
             "related_keywords": related_kws,
             "supporting_keywords": related_kws,

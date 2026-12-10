@@ -424,6 +424,8 @@ async def execute_planned_task(
                                 }
                                 if candidate.get("product"):
                                     proposal_kwargs["product_data"] = candidate["product"]
+                                if plan.get("seo_mode"):
+                                    proposal_kwargs["seo_mode"] = plan["seo_mode"]
                                 try:
                                     proposal = await create_shopify_facts_proposal_fn(
                                         candidate["product_id"],

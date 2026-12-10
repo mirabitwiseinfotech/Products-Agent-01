@@ -889,6 +889,7 @@ async def confirm_merchant_task(
             improvement_type=improvement_type,
             target_fields=target_fields,
             message=merchant_message,
+            **({"seo_mode": task_plan.get("seo_mode")} if task_plan.get("seo_mode") else {}),
         )
 
         # Companion proposals (category, alt text): created only for the combined Fix All request.
@@ -991,6 +992,7 @@ async def confirm_merchant_task(
                 improvement_type=improvement_type,
                 target_fields=target_fields,
                 message=merchant_message,
+                **({"seo_mode": task_plan.get("seo_mode")} if task_plan.get("seo_mode") else {}),
             )
             fallback_summary = {
                 "proposal_id": fallback_prop.get("proposal_id"),
@@ -1132,6 +1134,7 @@ async def process_next_product(
             improvement_type=kwargs.get("improvement_type") or task_plan.get("improvement_type"),
             target_fields=kwargs.get("target_fields") or task_plan.get("target_fields"),
             message=kwargs.get("message") or task.get("merchant_message"),
+            **({"seo_mode": task_plan.get("seo_mode")} if task_plan.get("seo_mode") else {}),
         )
 
     return await _process_next_product(

@@ -81,7 +81,7 @@ class TitleSuggester:
         )
         _kr = keyword_research if isinstance(keyword_research, dict) else {}
         _pk = str(_kr.get('primary_keyword') or '').strip()
-        _sk = [str(k).strip() for k in (_kr.get('supporting_keywords') or []) if str(k).strip()][:4]
+        _sk = [str(k).strip() for k in (_kr.get('supporting_keywords') or []) if str(k).strip()][:5]
         if _pk:
             prompt += (
                 '\n\nResearched search keywords for this product (already researched; reuse them): '

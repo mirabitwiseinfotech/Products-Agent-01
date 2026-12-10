@@ -510,19 +510,19 @@ function IndividualReportView({ data, onSendMessage }) {
             </Button>
             <Button
               icon={<LinkIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve SEO for ${productTitle}`)}
+              onClick={() => onSendMessage && onSendMessage(`Improve SEO for ${productTitle}`, { seo_mode: 'standard' })}
             >
               Improve SEO
             </Button>
             <Button
               icon={<LinkIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using researched keywords`)}
+              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using researched keywords`, { seo_mode: 'standard' })}
             >
               Improve SEO Using Keywords
             </Button>
             <Button
               icon={<LinkIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using trending keywords`)}
+              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using trending keywords`, { seo_mode: 'trending' })}
             >
               Improve SEO Using Trending Keywords
             </Button>

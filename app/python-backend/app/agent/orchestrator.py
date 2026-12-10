@@ -456,6 +456,7 @@ async def run_merchant_agent(
     scope: str | None = None,
     product_ids: list[str] | None = None,
     target_fields: list[str] | None = None,
+    seo_mode: str | None = None,
 ):
     # Conservative learning: record explicit merchant preference statements into store memory
     if application_id and shop_domain and message:
@@ -571,4 +572,5 @@ async def run_merchant_agent(
             application_id=application_id,
             **kwargs,
         ),
+        **({"seo_mode": seo_mode} if seo_mode else {}),
     )

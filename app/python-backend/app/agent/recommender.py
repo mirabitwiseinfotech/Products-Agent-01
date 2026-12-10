@@ -843,6 +843,7 @@ async def prepare_description_proposal(
     target_fields: list[str] | None = None,
     message: str | None = None,
     shop_domain: str | None = None,
+    seo_mode: str | None = None,
 ) -> dict:
     """
     Prepare a product proposal using validated evidence and specific target fields.
@@ -1189,10 +1190,14 @@ async def prepare_description_proposal(
     keyword_research = {}
     if "seo" in fields_to_change:
         import re as _re_seo
-        seo_trending = bool(
-            message
-            and _re_seo.search(r"\btrend(?:ing|s)?\s+keywords?\b|\bkeyword\s+research\b", message, _re_seo.IGNORECASE)
-        )
+        _explicit_mode = (seo_mode or "").strip().lower()
+        if _explicit_mode in ("standard", "trending"):
+            seo_trending = _explicit_mode == "trending"
+        else:
+            seo_trending = bool(
+                message
+                and _re_seo.search(r"\btrend(?:ing|s)?\s+keywords?\b|\bkeyword\s+research\b", message, _re_seo.IGNORECASE)
+            )
         seo_updates = {}
         _seo_fail_reason = None  # unified-patch4
         _kw_mode = bool(
@@ -1236,6 +1241,7 @@ async def prepare_description_proposal(
                     active_rules=active_rules,
                     message=combined_msg,
                     shop_domain=effective_store,
+                    **({"seo_mode": _explicit_mode} if _explicit_mode in ("standard", "trending") else {}),
                 )
                 if seo_res.get("is_updated") and seo_res.get("proposed_updates"):
                     guide_updates = seo_res["proposed_updates"]
@@ -1306,7 +1312,7 @@ async def prepare_description_proposal(
                 seo_metadata = {
                     **(seo_metadata or {}),
                     "seo_score": _score,
-                    "seo_mode": "trending" if seo_trending else "standard",
+                    "seo_mode": _explicit_mode if _explicit_mode in ("standard", "trending") else ("trending" if seo_trending else "standard"),
                 }
             except Exception:
                 pass

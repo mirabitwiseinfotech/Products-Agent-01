@@ -241,6 +241,7 @@ async def send_agent_message(
                 },
             }
 
+        _extra = {"seo_mode": request.seo_mode} if getattr(request, "seo_mode", None) else {}
         return await _call_async(
             run_merchant_agent_fn,
             request.message,
@@ -252,6 +253,7 @@ async def send_agent_message(
             scope=request.scope,
             product_ids=request.product_ids,
             target_fields=request.target_fields,
+            **_extra,
         )
 
     except ValueError as exc:
