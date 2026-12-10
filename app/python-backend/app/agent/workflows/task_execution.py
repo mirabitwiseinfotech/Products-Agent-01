@@ -483,6 +483,7 @@ async def execute_planned_task(
                                     try:
                                         from app.services.merchant_image_generator.service import (
                                             generate_and_store_product_image,
+                                            build_alt_text_from_summary,  # option-b
                                         )
                                         from app.db.mongodb import proposal_collection
 
@@ -514,7 +515,7 @@ async def execute_planned_task(
                                             "product_title": proposal_summary.get("product_title") or "Product",
                                             "status": img_res.get("status", "generated_pending_merchant_approval"),
                                             "shopify_uploaded": False,
-                                            "alt_text": proposal_summary.get("alt_text"),
+                                            "alt_text": proposal_summary.get("alt_text") or build_alt_text_from_summary(proposal_summary),
                                         }
                                         proposal_summary["generated_image"] = gen_img
                                         if proposal_summary.get("proposal_id"):

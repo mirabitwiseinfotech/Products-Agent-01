@@ -1183,6 +1183,7 @@ async def prepare_description_proposal(
                 if note not in missing_info_list:
                     missing_info_list.append(note)
 
+    _kw_mode = False  # unified-patch3
     # 2. SEO improvement
     seo_metadata = {}
     keyword_research = {}
@@ -1193,6 +1194,11 @@ async def prepare_description_proposal(
             and _re_seo.search(r"\btrend(?:ing|s)?\s+keywords?\b|\bkeyword\s+research\b", message, _re_seo.IGNORECASE)
         )
         seo_updates = {}
+        _seo_fail_reason = None  # unified-patch4
+        _kw_mode = bool(
+            (message and _re_seo.search(r"\bresearched\s+keywords?\b", message, _re_seo.IGNORECASE))
+            or effective_improvement in {"combined", "all", "improve_all", "improve_all_issues"}
+        )  # unified-patch3
         validated_sugg = validate_seo_and_title_fields(
             product,
             seo_title=suggestions.get("seo_title_suggestion"),
@@ -1215,7 +1221,7 @@ async def prepare_description_proposal(
                 else f"Reuses existing verified details ({len(seo_description)} chars) within optimal search length."
             )
         if (
-            (seo_trending or not seo_updates or "title" not in seo_updates or "description" not in seo_updates)
+            (seo_trending or _kw_mode or not seo_updates or "title" not in seo_updates or "description" not in seo_updates)
             and "seo" in fields_to_change
             and evidence.get("validation_status") != "insufficient_evidence"
         ):
@@ -1235,7 +1241,7 @@ async def prepare_description_proposal(
                     guide_updates = seo_res["proposed_updates"]
                     guide_seo = guide_updates.get("seo") or {}
                     for k, v in guide_seo.items():
-                        if seo_trending or k not in seo_updates:
+                        if seo_trending or _kw_mode or k not in seo_updates:
                             seo_updates[k] = v
                     if guide_updates.get("descriptionHtml") and "descriptionHtml" in fields_to_change and "descriptionHtml" not in proposed_updates:
                         proposed_updates["descriptionHtml"] = guide_updates["descriptionHtml"]
@@ -1244,6 +1250,8 @@ async def prepare_description_proposal(
                     field_reasons.update(seo_res.get("field_reasons", {}))
                 if seo_res.get("seo_metadata"):
                     seo_metadata = seo_res["seo_metadata"]
+                if seo_res.get("validation_failed"):  # unified-patch4
+                    _seo_fail_reason = seo_res.get("reason")
                 if seo_res.get("keyword_research"):
                     keyword_research = seo_res["keyword_research"]
             except Exception:
@@ -1257,7 +1265,7 @@ async def prepare_description_proposal(
             if not isinstance(_seo_missing, list):
                 _seo_missing = []
                 suggestions["missing_information"] = _seo_missing
-            _seo_note = "SEO title and meta description could not be generated for this product; use Improve SEO to retry."
+            _seo_note = "SEO title and meta description could not be generated for this product; use Improve SEO to retry." + (" Reason: " + str(_seo_fail_reason) if _seo_fail_reason else "")  # unified-patch4
             if _seo_note not in _seo_missing:
                 _seo_missing.append(_seo_note)
         if seo_updates:
@@ -1360,6 +1368,33 @@ async def prepare_description_proposal(
                 _desc_state["reason"] = "Description step failed (%s); existing description kept." % type(_desc_exc).__name__
             seo_metadata = {**(seo_metadata or {}), "description_status": _desc_state}
 
+    # 2c. Researched keywords: a drafted description must use the researched primary keyword  # unified-patch3
+    if _kw_mode and isinstance(keyword_research, dict) and keyword_research.get("primary_keyword") and "descriptionHtml" in proposed_updates:
+        try:
+            from app.agent_guides.description.rich_writer import generate_rich_description as _grd_kw
+            from app.agent_guides.seo.score import _has_phrase as _has_kw_phrase
+
+            _pk3 = str(keyword_research.get("primary_keyword") or "").strip()
+            _sk3 = [str(k) for k in (keyword_research.get("supporting_keywords") or []) if k][:5]
+            _txt3 = re.sub(r"<[^>]*>", " ", str(proposed_updates.get("descriptionHtml") or ""))
+            if _pk3 and not _has_kw_phrase(_txt3, _pk3) and evidence.get("validation_status") != "insufficient_evidence":
+                _new3 = await _grd_kw(
+                    product,
+                    message=message,
+                    store_profile=store_profile,
+                    active_rules=active_rules,
+                    target_keywords=[_pk3, *_sk3],
+                    facts_only=_SEO_DESCRIPTION_FACTS_ONLY,
+                )
+                _new3_txt = re.sub(r"<[^>]*>", " ", str(_new3 or ""))
+                if _new3 and _has_kw_phrase(_new3_txt, _pk3) and is_meaningful_description_improvement(current_values.get("descriptionHtml") or "", _new3_txt):
+                    proposed_updates["descriptionHtml"] = _new3
+                    field_reasons["descriptionHtml"] = "Redrafted to use the researched primary keyword naturally." + (
+                        " Uses only the Shopify product record." if _SEO_DESCRIPTION_FACTS_ONLY
+                        else " Uses the Shopify product record plus general product knowledge; please review before approving."
+                    )
+        except Exception:
+            pass
     # 3. Tags & Product Type improvement
     if "tags" in fields_to_change:
         raw_tags = suggestions.get("tags_suggestion") or []
@@ -1368,6 +1403,17 @@ async def prepare_description_proposal(
             store_profile=store_profile,
             raw_suggested_tags=raw_tags,
         )
+        # Keep the keyword-researched tags from the SEO step instead of overwriting them
+        _guide_tags = proposed_updates.get('tags')
+        if isinstance(_guide_tags, list) and _guide_tags:
+            combined_tags = list(combined_tags)
+            _have = {str(t).strip().lower() for t in combined_tags}
+            for _t in _guide_tags:
+                _ts = str(_t).strip()
+                if _ts and _ts.lower() not in _have:
+                    combined_tags.append(_ts)
+                    _have.add(_ts.lower())
+            combined_tags = combined_tags[:12]
         if sorted(combined_tags) != sorted(current_tags):
             proposed_updates["tags"] = combined_tags
             field_reasons["tags"] = "Enriched tags based on verified Shopify product category, type, and store vocabulary."
@@ -1385,6 +1431,7 @@ async def prepare_description_proposal(
             product,
             evidence=evidence,
             store_profile=store_profile,
+            keyword_research=keyword_research if isinstance(keyword_research, dict) else None,  # unified-patch2
         )
         if title_res.get("is_updated") and title_res.get("proposed_value"):
             proposed_updates["title"] = title_res["proposed_value"]

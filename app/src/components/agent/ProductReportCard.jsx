@@ -391,6 +391,11 @@ function IndividualReportView({ data, onSendMessage }) {
       ? isIssueField(fields.category)
       : !(knownCategory && !/uncategor/i.test(knownCategory))
   const sendAltText = isIssueField(fields.image_alt_text) && !isIssueField(fields.images)
+  // The combined Fix All proposal already carries category and alt text; the separate
+  // requests are only needed when no other field needs fixing (no main proposal exists then).
+  const hasOtherIssues = orderedFields
+    .filter(({ key }) => key !== 'category' && key !== 'image_alt_text')
+    .some(({ key }) => isIssueField(fields[key]))
 
   const handleFixAllIssues = async () => {
     if (!onSendMessage) return
@@ -399,11 +404,11 @@ function IndividualReportView({ data, onSendMessage }) {
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     await Promise.resolve(onSendMessage(`Fix all issues for ${productTitle}`))
     if (!opts) return
-    if (sendCategory) {
+    if (sendCategory && !hasOtherIssues) {
       await pause(600)
       await Promise.resolve(onSendMessage(`Fix missing category for ${productTitle}`, opts))
     }
-    if (sendAltText) {
+    if (sendAltText && !hasOtherIssues) {
       await pause(600)
       await Promise.resolve(onSendMessage(`Improve missing alt text for ${productTitle}`, opts))
     }
@@ -489,7 +494,7 @@ function IndividualReportView({ data, onSendMessage }) {
               icon={<ImageIcon />}
               onClick={() => onSendMessage && onSendMessage(`Generate actual product image for ${productTitle}`, altProductId ? { scope: 'specific_product', product_ids: [String(altProductId)] } : undefined)}
             >
-              Image
+              Generate Image
             </Button>
             <Button
               icon={<ImageIcon />}
@@ -498,10 +503,28 @@ function IndividualReportView({ data, onSendMessage }) {
               Add Alt Text
             </Button>
             <Button
+              icon={<FileTextIcon />}
+              onClick={() => onSendMessage && onSendMessage(`Fix missing category for ${productTitle}`, altProductId ? { scope: 'specific_product', product_ids: [String(altProductId)] } : undefined)}
+            >
+              Improve Category
+            </Button>
+            <Button
               icon={<LinkIcon />}
               onClick={() => onSendMessage && onSendMessage(`Improve SEO for ${productTitle}`)}
             >
               Improve SEO
+            </Button>
+            <Button
+              icon={<LinkIcon />}
+              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using researched keywords`)}
+            >
+              Improve SEO Using Keywords
+            </Button>
+            <Button
+              icon={<LinkIcon />}
+              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using trending keywords`)}
+            >
+              Improve SEO Using Trending Keywords
             </Button>
             <Button
               icon={<FileTextIcon />}

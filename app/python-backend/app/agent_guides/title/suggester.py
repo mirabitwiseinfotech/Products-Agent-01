@@ -26,6 +26,7 @@ class TitleSuggester:
         *,
         evidence: dict[str, Any] | None = None,
         store_profile: dict[str, Any] | None = None,
+        keyword_research: dict[str, Any] | None = None,  # unified-patch2
     ) -> dict[str, Any]:
         analysis = TitleAnalyzer.analyze(product)
         eval_res = analysis["evaluation"]
@@ -78,6 +79,16 @@ class TitleSuggester:
             issues=eval_res.get("issues"),
             extra_context=extra_context or None,
         )
+        _kr = keyword_research if isinstance(keyword_research, dict) else {}
+        _pk = str(_kr.get('primary_keyword') or '').strip()
+        _sk = [str(k).strip() for k in (_kr.get('supporting_keywords') or []) if str(k).strip()][:4]
+        if _pk:
+            prompt += (
+                '\n\nResearched search keywords for this product (already researched; reuse them): '
+                + 'primary: ' + _pk + ('; supporting: ' + ', '.join(_sk) if _sk else '') + '. '
+                + 'Include the primary keyword in the title only if it fits naturally and is supported by the product facts. '
+                + 'Do not stuff keywords, do not add unsupported claims, and keep the title concise.'
+            )
         raw = await generate_gemini_text(prompt)
         try:
             result = parse_ai_json(raw)

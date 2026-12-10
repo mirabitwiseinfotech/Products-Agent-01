@@ -624,7 +624,12 @@ function ProposalCardInner({
                 )}
 
                 {canAct && onRegenerateTrending && (trendingScore === null || trendingScore < 90) && (
-                  <InlineStack align="start">
+                  <InlineStack align="start" gap="200" wrap>
+                    {trendingScore === null && (
+                      <Button onClick={() => onRegenerateTrending(proposal, 'keywords')} disabled={confirming}>
+                        Improve SEO using keywords
+                      </Button>
+                    )}
                     <Button onClick={() => onRegenerateTrending(proposal)} disabled={confirming}>
                       {trendingScore === null ? 'Improve SEO using trending keywords' : 'Try again for 90+'}
                     </Button>
@@ -1171,10 +1176,10 @@ export function ProposalCard(props) {
   }
 
   const handleRegenerate = onRegenerateTrending
-    ? async (p) => {
+    ? async (p, mode) => {
         setRegenerating(true)
         try {
-          await onRegenerateTrending(p)
+          await onRegenerateTrending(p, mode)
         } finally {
           setRegenerating(false)
         }

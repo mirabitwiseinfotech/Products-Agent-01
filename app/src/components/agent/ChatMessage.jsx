@@ -788,9 +788,9 @@ export function ChatMessage({
                     <ProposalCard
                       key={prop.proposal_id || idx}
                       superseded={Boolean(supersededIds && supersededIds.has(String(prop.proposal_id)))}
-                      onRegenerateTrending={onSendMessage ? (p) => {
+                      onRegenerateTrending={onSendMessage ? (p, mode) => {
                         const pid = p.product_id ? String(p.product_id).split('/').pop() : ''
-                        return onSendMessage(`Regenerate SEO for ${p.product_title} using trending keywords`,
+                        return onSendMessage(`${(p.improvement_type === 'combined' || p.category_proposal || (p.alt_text_proposals || []).length > 0) ? 'Improve all issues' : 'Regenerate SEO'} for ${p.product_title}${mode === 'keywords' ? ' using researched keywords' : ' using trending keywords'}`,
                           pid
                             ? { scope: 'specific_product', product_ids: [pid], silent: true, replaceProposalId: String(p.proposal_id || '') }
                             : { silent: true, replaceProposalId: String(p.proposal_id || '') }

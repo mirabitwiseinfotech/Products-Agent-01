@@ -228,7 +228,7 @@ class SeoGenerator:
         )
         from app.services.keyword_selection_service import select_keywords_for_product
 
-        force_refresh = force_refresh_research or seo_mode == "trending" or bool(
+        force_refresh = force_refresh_research or bool(  # unified-patch2
             message and re.search(r"\b(refresh|fresh|re-?research|latest)\b", message, re.IGNORECASE)
         )
         try:
@@ -403,13 +403,15 @@ class SeoGenerator:
         primary_kw = selection.get("primary_keyword") or ""
         related_kws: list[str] = []
 
-        max_attempts = 3 if seo_mode == "trending" else 2
+        max_attempts = 3  # unified-patch4
 
         def _kw_in_text(text: str, kw: str) -> bool:
             words = re.findall(r"[a-z0-9]+", str(kw).casefold())
             have = set(re.findall(r"[a-z0-9]+", str(text).casefold()))
             return bool(words) and all(w in have for w in words)
         best: dict[str, Any] | None = None
+        _salv_title = None  # unified-patch4
+        _salv_desc = None
         score_issues: list[str] = []
         target_primary = selection.get("primary_keyword") or ""
         target_support = [
@@ -515,6 +517,38 @@ class SeoGenerator:
                 facts_corpus=facts_corpus,
                 identity_profile=identity_profile,
             )
+            if not is_valid:  # unified-patch4: keep any field that is valid on its own
+                try:
+                    if title_eval["needs_improvement"] and candidate_title and _salv_title is None:
+                        _ok_t, _ = validate_seo_proposal(
+                            seo_title=candidate_title,
+                            seo_description=None,
+                            current_title=title_eval["current_value"],
+                            current_description=desc_eval["current_value"],
+                            needs_title=True,
+                            needs_description=False,
+                            primary_keyword=primary_kw,
+                            facts_corpus=facts_corpus,
+                            identity_profile=identity_profile,
+                        )
+                        if _ok_t:
+                            _salv_title = candidate_title
+                    if desc_eval["needs_improvement"] and candidate_desc and _salv_desc is None:
+                        _ok_d, _ = validate_seo_proposal(
+                            seo_title=None,
+                            seo_description=candidate_desc,
+                            current_title=title_eval["current_value"],
+                            current_description=desc_eval["current_value"],
+                            needs_title=False,
+                            needs_description=True,
+                            primary_keyword=primary_kw,
+                            facts_corpus=facts_corpus,
+                            identity_profile=identity_profile,
+                        )
+                        if _ok_d:
+                            _salv_desc = candidate_desc
+                except Exception:
+                    pass
             if is_valid:
                 if seo_mode != "trending":
                     break
@@ -548,7 +582,15 @@ class SeoGenerator:
             primary_kw, related_kws = best["primary"], best["related"]
             validation_errors = []
 
+        _partial_note = None  # unified-patch4
+        if validation_errors and not best and (_salv_title or _salv_desc):
+            _partial_note = "; ".join(str(e) for e in validation_errors)
+            candidate_title = _salv_title
+            candidate_desc = _salv_desc
+            validation_errors = []
         validation_warnings: list[str] = []
+        if _partial_note:  # unified-patch4
+            validation_warnings.append("Part of the generated SEO text was not accepted and was left unchanged: " + _partial_note)
         if not identity_profile.get("supported_language", True):
             validation_warnings.append("unsupported_language")
         elif identity_profile.get("uncertain"):
@@ -569,6 +611,20 @@ class SeoGenerator:
                 "SEO validation failed for %r: %s | title=%r | meta=%r",
                 title, validation_errors, candidate_title, candidate_desc,
             )
+            _kr_fail_extra = {  # unified-patch4: keep the researched keywords even when validation fails
+                "research_freshness": selection.get("research_freshness") or "Fallback",
+                "is_cached": bool(selection.get("is_cached")),
+                "primary_keyword": target_primary or primary_kw,
+                "supporting_keywords": target_support or related_kws,
+                "commercial_supporting_keywords": selection.get("commercial_supporting_keywords") or [],
+                "informational_keywords": selection.get("informational_keywords") or [],
+                "long_tail_keywords": selection.get("long_tail_keywords") or [],
+                "commercial_keywords_available": bool(selection.get("commercial_keywords_available")),
+                "commercial_relevance_status": selection.get("commercial_relevance_status") or "Limited Commercial Evidence (Informational Only)",
+                "intent_summary": selection.get("intent_summary") or {},
+                "intent_distribution": selection.get("intent_distribution") or {},
+                "rejected_keywords": selection.get("rejected_keywords") or [],
+            }
             return {
                 "field": "seo",
                 "status": "validation_failed",
@@ -578,7 +634,7 @@ class SeoGenerator:
                 "validation_failed": True,
                 "validation_errors": validation_errors,
                 "reason": "Generated SEO failed validation: " + "; ".join(validation_errors),
-                "keyword_research": {
+                "keyword_research": {**_kr_fail_extra,
                     "research_available": selection["research_available"],
                     "research_status": selection["research_status"],
                     "research_reason": selection.get("research_reason"),
