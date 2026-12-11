@@ -96,7 +96,35 @@ export function MissingProductsCard({
 
   const handleBulkClick = () => {
     if (onSendMessage && !disabled) {
-      onSendMessage(bulkActionPrompt)
+      const productIds = products
+        .map((p) => {
+          const raw = p.numeric_product_id || p.numeric_id || p.product_id || p.id || ''
+          return String(raw).split('/').pop().trim()
+        })
+        .filter(Boolean)
+      const targetFieldsMap = {
+        alt_text: ['alt_text'],
+        missing_description: ['descriptionHtml'],
+        weak_description: ['descriptionHtml'],
+        description: ['descriptionHtml'],
+        seo: ['seo'],
+        image: ['media'],
+        tags: ['tags'],
+        title: ['title'],
+      }
+      const targetFields = targetFieldsMap[activeFilter]
+      const options = {}
+      if (productIds.length === 1) {
+        options.scope = 'specific_product'
+        options.product_ids = productIds
+      } else if (productIds.length > 1) {
+        options.scope = 'selected_products'
+        options.product_ids = productIds
+      }
+      if (targetFields) {
+        options.target_fields = targetFields
+      }
+      onSendMessage(bulkActionPrompt, Object.keys(options).length > 0 ? options : undefined)
     }
   }
 
