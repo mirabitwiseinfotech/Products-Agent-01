@@ -107,9 +107,13 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
         return ['title']
       case 'tags':
         return ['tags']
+      case 'categories':
+        return ['category']
+      case 'alttext':
+        return ['alt_text']
       case 'all':
       default:
-        return ['descriptionHtml', 'seo', 'media', 'tags']
+        return ['descriptionHtml', 'seo', 'media', 'title', 'tags', 'category', 'alt_text']
     }
   }
 
@@ -130,14 +134,54 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
     if (loading || disabled) return
 
     if (fields === 'categories' || fields === 'alttext') {
+      const target_fields = getTargetFieldsArray(fields)
+      const scopeBackend = getScopeBackend(scope)
+      const product_ids = selectedProducts.map((p) => p.id)
       const typed = message.trim()
-      onSendMessage(
-        typed ||
-          (fields === 'categories'
-            ? 'Which products are missing categories.'
-            : 'Which products are missing alt text.')
-      )
+      let text = typed
+
+      if (!text) {
+        if (scope === 'all') {
+          text =
+            fields === 'categories'
+              ? 'Which products are missing categories.'
+              : 'Which products are missing alt text.'
+        } else if (scope === 'one' && selectedProducts.length > 0) {
+          text =
+            fields === 'categories'
+              ? `Fix missing category for ${selectedProducts[0].title}`
+              : `Improve missing alt text for ${selectedProducts[0].title}`
+        } else if (scope === 'selected' && selectedProducts.length > 0) {
+          const names = selectedProducts.map((p) => p.title).join(', ')
+          text =
+            fields === 'categories'
+              ? `Fix missing categories for selected products: ${names}.`
+              : `Improve missing alt text for selected products: ${names}.`
+        } else {
+          return
+        }
+      }
+
+      if ((scope === 'selected' || scope === 'one') && selectedProducts.length > 0) {
+        onSendMessage(text, {
+          scope: scopeBackend,
+          product_ids,
+          target_fields,
+        })
+      } else {
+        onSendMessage(text, {
+          scope: scopeBackend,
+          target_fields,
+        })
+      }
+
       setMessage('')
+      if (selectedProducts.length > 0) {
+        setSelectedProducts([])
+        setScope('all')
+        setSearchQuery('')
+        setShowDropdown(false)
+      }
       return
     }
 
@@ -259,7 +303,6 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
   const handleScopeChange = (value) => {
     setScope(value)
     setSearchQuery('')
-    if (value !== 'all' && (fields === 'categories' || fields === 'alttext')) setFields('all')
     if (value === 'all') {
       setSelectedProducts([])
       if (fields === 'images') setFields('all')
@@ -447,8 +490,8 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
                       { label: 'Images', value: 'images', disabled: scope === 'all' },
                       { label: 'Title', value: 'title' },
                       { label: 'Tags', value: 'tags' },
-                      { label: 'Categories', value: 'categories', disabled: scope !== 'all' },
-                      { label: 'Alt text', value: 'alttext', disabled: scope !== 'all' },
+                      { label: 'Categories', value: 'categories' },
+                      { label: 'Alt text', value: 'alttext' },
                     ]}
                     value={fields}
                     onChange={setFields}

@@ -641,7 +641,13 @@ class BulkJobService:
                 }
 
                 existing_pending = proposal_collection.find_one(dup_query)
-                if existing_pending and (existing_pending.get("proposed_updates") or existing_pending.get("generation_prompt") or existing_pending.get("prompt")):
+                if existing_pending and (
+                    existing_pending.get("proposed_updates")
+                    or existing_pending.get("category_proposal")
+                    or existing_pending.get("alt_text_proposals")
+                    or existing_pending.get("generation_prompt")
+                    or existing_pending.get("prompt")
+                ):
                     p_id = str(existing_pending["_id"])
                     summary = {
                         "proposal_id": p_id,
@@ -675,6 +681,9 @@ class BulkJobService:
                         "image_analysis": existing_pending.get("image_analysis"),
                         "is_fallback": existing_pending.get("is_fallback", False),
                         "current_image_urls": existing_pending.get("current_image_urls") or existing_pending.get("current_values", {}).get("media", {}).get("urls", []),
+                        "category_proposal": existing_pending.get("category_proposal"),
+                        "alt_text_proposals": existing_pending.get("alt_text_proposals") or [],
+                        "extras_notes": existing_pending.get("extras_notes") or [],
                     }
                     if imp_type == "image":
                         try:
@@ -751,6 +760,9 @@ class BulkJobService:
                         "image_analysis": proposal.get("image_analysis"),
                         "is_fallback": proposal.get("is_fallback", False),
                         "current_image_urls": proposal.get("current_image_urls") or proposal.get("current_values", {}).get("media", {}).get("urls", []),
+                        "category_proposal": proposal.get("category_proposal"),
+                        "alt_text_proposals": proposal.get("alt_text_proposals") or [],
+                        "extras_notes": proposal.get("extras_notes") or [],
                     }
 
                     p_status = proposal.get("approval_status")
@@ -770,7 +782,11 @@ class BulkJobService:
                             proposal_summary["status"] = "failed"
                             proposal_summary["approval_status"] = "failed"
                             return ("failed", pid, proposal_summary)
-                    elif p_status == "pending" and proposal.get("proposed_updates"):
+                    elif p_status == "pending" and (
+                        proposal.get("proposed_updates")
+                        or proposal.get("category_proposal")
+                        or proposal.get("alt_text_proposals")
+                    ):
                         return ("completed", pid, proposal_summary)
                     elif p_status in {"already_good", "completed"} or proposal.get("is_already_good"):
                         return ("skipped", pid, proposal_summary)

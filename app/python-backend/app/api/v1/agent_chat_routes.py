@@ -92,13 +92,23 @@ async def send_agent_message(
 
         intent = classify_message_fn(request.message)
         _single_ids = None
-        import re as _re_single
-        _single_match = _re_single.match(
-            r"^\s*(fix missing category for|improve missing alt text for)\b", request.message or "", _re_single.I
-        )
-        if _single_match and getattr(request, "product_ids", None):
-            _single_ids = [str(p) for p in request.product_ids][:1]
-            intent = "missing_category" if _single_match.group(1).lower().startswith("fix") else "missing_alt_text"
+        _tgt_fields = getattr(request, "target_fields", None) or []
+        if _tgt_fields == ["category"]:
+            intent = "missing_category"
+            if getattr(request, "product_ids", None):
+                _single_ids = [str(p) for p in request.product_ids]
+        elif _tgt_fields == ["alt_text"]:
+            intent = "missing_alt_text"
+            if getattr(request, "product_ids", None):
+                _single_ids = [str(p) for p in request.product_ids]
+        else:
+            import re as _re_single
+            _single_match = _re_single.match(
+                r"^\s*(fix missing category for|improve missing alt text for)\b", request.message or "", _re_single.I
+            )
+            if _single_match and getattr(request, "product_ids", None):
+                _single_ids = [str(p) for p in request.product_ids][:1]
+                intent = "missing_category" if _single_match.group(1).lower().startswith("fix") else "missing_alt_text"
 
         if intent == "greeting":
             save_simple_chat_message_fn(

@@ -883,7 +883,7 @@ async def prepare_description_proposal(
     elif effective_improvement in {"description_and_seo", "description_seo"}:
         fields_to_change = {"descriptionHtml", "seo"}
     elif effective_improvement in {"combined", "all", "improve_all", "improve_all_issues"}:
-        fields_to_change = {"descriptionHtml", "seo", "tags", "title", "media"}
+        fields_to_change = set(target_fields) if target_fields else {"descriptionHtml", "seo", "tags", "title", "media"}
     elif not fields_to_change:
         msg_lower = (message or "").lower()
         if re.search(r"\b(all issues|all catalog fields|all fields|everything|improve all)\b", msg_lower):
@@ -1016,6 +1016,32 @@ async def prepare_description_proposal(
             already_good_explanations.append(
                 f"Product already has {current_tags_count} relevant tags."
             )
+
+    # Check Shopify standard category readiness when requested
+    if "category" in fields_to_change and not is_force_rewrite:
+        from app.metafield_enrichment.category import is_uncategorized
+        if "category" in product and not is_uncategorized(product.get("category")):
+            fields_to_change.discard("category")
+            already_good_explanations.append("Product already has a Shopify category.")
+
+    # Check image alt text readiness when requested
+    if "alt_text" in fields_to_change and not is_force_rewrite:
+        img_nodes = (product.get("images") or {}).get("nodes") or []
+        media_nodes = (product.get("media") or {}).get("nodes") or []
+        has_missing_alt = any(
+            isinstance(n, dict) and not str(n.get("altText") or "").strip()
+            for n in img_nodes
+        )
+        if not img_nodes and media_nodes:
+            has_missing_alt = any(
+                isinstance(n, dict)
+                and (n.get("image") or {}).get("url")
+                and not str(n.get("alt") or (n.get("image") or {}).get("altText") or "").strip()
+                for n in media_nodes
+            )
+        if not has_missing_alt:
+            fields_to_change.discard("alt_text")
+            already_good_explanations.append("All product images already have alt text.")
 
     if not fields_to_change:
         current_seo = product.get("seo") or {}
@@ -1468,7 +1494,8 @@ async def prepare_description_proposal(
             )
 
     is_image_only = effective_improvement == "image" or fields_to_change == {"media"}
-    if not proposed_updates and not is_image_only:
+    has_extras_only = bool(fields_to_change & {"category", "alt_text"}) and not (fields_to_change - {"category", "alt_text"})
+    if not proposed_updates and not is_image_only and not has_extras_only:
         raise ValueError(
             "No safe field changes can be prepared from the available verified information. "
             "Provide the missing product facts or approve external research."
@@ -1508,7 +1535,7 @@ async def prepare_description_proposal(
         "product_id": product["id"],
         "product_title": product.get("title"),
         "improvement_type": effective_improvement or "general",
-        "target_fields": ["media"] if is_image_only else list(proposed_updates.keys()),
+        "target_fields": ["media"] if is_image_only else (list(fields_to_change) if has_extras_only else list(proposed_updates.keys())),
         "current_values": current_values,
         "proposed_updates": proposed_updates,
         "before_and_after": before_and_after,

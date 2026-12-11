@@ -204,6 +204,24 @@ async def create_shopify_facts_proposal_for_task(
             application_id=application_id,
             proposal_collection=proposal_collection,
         )
+        if (
+            proposal.get("approval_status") == "pending"
+            and not proposal.get("proposed_updates")
+            and not proposal.get("category_proposal")
+            and not proposal.get("alt_text_proposals")
+        ):
+            proposal["approval_status"] = "already_good"
+            proposal["lifecycle_status"] = "completed"
+            proposal["is_already_good"] = True
+            if proposal.get("proposal_id"):
+                try:
+                    from bson import ObjectId
+                    proposal_collection.update_one(
+                        {"_id": ObjectId(proposal["proposal_id"])},
+                        {"$set": {"approval_status": "already_good", "lifecycle_status": "completed", "is_already_good": True}},
+                    )
+                except Exception:
+                    pass
     return proposal
 
 

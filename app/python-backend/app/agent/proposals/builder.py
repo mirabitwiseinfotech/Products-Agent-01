@@ -484,7 +484,10 @@ async def create_description_proposal(
         if upserted is not None:
             return upserted
 
-    if not proposal.get("proposed_updates"):
+    _has_extra_targets = bool(set(proposal.get("target_fields") or []) & {"category", "alt_text"})
+    if not proposal.get("proposed_updates") and not (
+        _has_extra_targets and proposal.get("approval_status") == "pending"
+    ):
         proposal["proposal_id"] = None
         if proposal.get("is_already_good"):
             proposal["approval_status"] = "already_good"
@@ -681,7 +684,10 @@ async def create_shopify_facts_proposal(
         if upserted is not None:
             return upserted
 
-    if not proposal.get("proposed_updates"):
+    _has_extra_targets = bool(set(proposal.get("target_fields") or []) & {"category", "alt_text"})
+    if not proposal.get("proposed_updates") and not (
+        _has_extra_targets and proposal.get("approval_status") == "pending"
+    ):
         proposal["proposal_id"] = None
         if proposal.get("is_already_good"):
             proposal["approval_status"] = "already_good"

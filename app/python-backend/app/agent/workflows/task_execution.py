@@ -529,7 +529,12 @@ async def execute_planned_task(
                                             )
                                     except Exception as img_exc:
                                         proposal_summary["generated_image_error"] = str(img_exc) or "Could not generate product image."
-                                if proposal.get("approval_status") == "pending" and proposal.get("proposed_updates"):
+                                _has_prop_changes = bool(
+                                    proposal.get("proposed_updates")
+                                    or proposal.get("category_proposal")
+                                    or proposal.get("alt_text_proposals")
+                                )
+                                if proposal.get("approval_status") == "pending" and _has_prop_changes:
                                     proposals_list.append(proposal_summary)
                                 elif proposal.get("improvement_type") == "image" or proposal.get("target_fields") == ["media"]:
                                     proposals_list.append(proposal_summary)
@@ -548,7 +553,11 @@ async def execute_planned_task(
                         if is_image_bulk:
                             prepared_count = sum(1 for p in proposals_list if p.get("generation_prompt") or p.get("prompt"))
                         else:
-                            prepared_count = sum(1 for p in proposals_list if p.get("proposed_updates") and p.get("approval_status") == "pending")
+                            prepared_count = sum(
+                                1 for p in proposals_list
+                                if (p.get("proposed_updates") or p.get("category_proposal") or p.get("alt_text_proposals"))
+                                and p.get("approval_status") == "pending"
+                            )
 
                     if plan.get("scope") == "specific_product":
                         prod_title = (proposals_list[0].get('product_title') if proposals_list else candidates[0]['product_title'])
@@ -589,7 +598,14 @@ async def execute_planned_task(
                             task_status = "awaiting_information"
                     else:
                         fields_desc = " and ".join(
-                            "Description" if f in {"descriptionHtml", "description"} else "SEO" if f == "seo" else "Title" if f == "title" else "Tags" if f == "tags" else "Image" if f in {"media", "image"} else f
+                            "Description" if f in {"descriptionHtml", "description"}
+                            else "SEO" if f == "seo"
+                            else "Title" if f == "title"
+                            else "Tags" if f == "tags"
+                            else "Image" if f in {"media", "image"}
+                            else "Categories" if f in {"category", "categories"}
+                            else "Alt text" if f in {"alt_text", "altText", "image_alt_text"}
+                            else f
                             for f in tgt_fields
                         )
                         is_image_bulk = imp_type == "image" or tgt_fields == ["media"]

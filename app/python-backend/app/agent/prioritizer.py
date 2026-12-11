@@ -207,6 +207,28 @@ def prioritize_products_for_target_fields(
                 matched_issue = True
                 reasons.append(tag_field.get("issue") or "Tags or product type need improvement.")
 
+        if "category" in requested:
+            cat_field = fields.get("category")
+            if cat_field and (cat_field.get("status") == "issue" or cat_field.get("is_issue") or not cat_field.get("value")):
+                matched_issue = True
+                reasons.append(cat_field.get("issue") or "Product category is missing.")
+            elif not cat_field and isinstance(product.get("product"), dict):
+                from app.metafield_enrichment.category import is_uncategorized
+                if is_uncategorized(product["product"].get("category")):
+                    matched_issue = True
+                    reasons.append("Product category is missing.")
+
+        if "alt_text" in requested:
+            img_field = fields.get("images") or fields.get("image") or fields.get("media")
+            img_value = img_field.get("value") if img_field else None
+            alt_field = fields.get("image_alt_text")
+            if isinstance(img_value, dict) and (img_value.get("missing_alt_text") or 0) > 0:
+                matched_issue = True
+                reasons.append("Product has images missing alt text.")
+            elif alt_field and (alt_field.get("is_issue") or (alt_field.get("missing_count") or 0) > 0):
+                matched_issue = True
+                reasons.append(alt_field.get("issue_description") or "Product has images missing alt text.")
+
         if matched_issue:
             candidates.append({
                 "product_id": product.get("product_id"),
