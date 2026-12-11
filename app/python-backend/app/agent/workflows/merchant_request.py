@@ -1588,11 +1588,9 @@ async def run_merchant_request(
             plan["product_id"] = product_ids[0]
             plan["selected_product_ids"] = [product_ids[0]]
             plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
-            plan["requires_research"] = False
         elif scope == "selected_products" and product_ids:
             plan["selected_product_ids"] = product_ids
             plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
-            plan["requires_research"] = False
 
     if target_fields:
         plan["target_fields"] = target_fields
@@ -1704,11 +1702,9 @@ async def run_merchant_request(
             plan["product_id"] = product_ids[0]
             plan["selected_product_ids"] = [product_ids[0]]
             plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
-            plan["requires_research"] = False
         elif scope == "selected_products" and product_ids:
             plan["selected_product_ids"] = product_ids
             plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
-            plan["requires_research"] = False
 
     if target_fields:
         plan["target_fields"] = target_fields
