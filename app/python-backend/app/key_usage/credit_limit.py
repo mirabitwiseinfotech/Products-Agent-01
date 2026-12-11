@@ -16,6 +16,10 @@ AI_PATHS = {
     "/api/v1/report/bulk",
     "/api/v1/merchant-images/generate",
     "/api/v1/collection-seo/propose",
+    "/api/v1/collection-seo/propose-v2",
+    "/api/v1/collection-seo/propose-v2/start",
+    "/api/v1/collection-seo/category-search-phrases",
+    "/api/v1/collection-seo/category-search-phrases/batch",
     "/api/v1/agent/chat",
     "/api/v1/agent/proposals",
 }
