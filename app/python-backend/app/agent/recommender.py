@@ -77,7 +77,7 @@ def clean_description(text: str) -> str:
 
 _SEO_IMPROVES_DESCRIPTION = True  # False: SEO proposals never draft a description
 _SEO_DESCRIPTION_FACTS_ONLY = False  # True: description drafts may use only Shopify facts
-_SEO_DESCRIPTION_PASS_POINTS = 16  # of 20: descriptions scoring at least this are left alone
+_SEO_DESCRIPTION_PASS_POINTS = 14  # of 17: descriptions scoring at least this are left alone
 
 
 def format_rich_description_html(text: str) -> str:
@@ -1226,8 +1226,7 @@ async def prepare_description_proposal(
                 else f"Reuses existing verified details ({len(seo_description)} chars) within optimal search length."
             )
         if (
-            (seo_trending or _kw_mode or not seo_updates or "title" not in seo_updates or "description" not in seo_updates)
-            and "seo" in fields_to_change
+            "seo" in fields_to_change
             and evidence.get("validation_status") != "insufficient_evidence"
         ):
             try:
@@ -1247,7 +1246,7 @@ async def prepare_description_proposal(
                     guide_updates = seo_res["proposed_updates"]
                     guide_seo = guide_updates.get("seo") or {}
                     for k, v in guide_seo.items():
-                        if seo_trending or _kw_mode or k not in seo_updates:
+                        if v:
                             seo_updates[k] = v
                     if guide_updates.get("descriptionHtml") and "descriptionHtml" in fields_to_change and "descriptionHtml" not in proposed_updates:
                         proposed_updates["descriptionHtml"] = guide_updates["descriptionHtml"]
@@ -1291,24 +1290,16 @@ async def prepare_description_proposal(
         if seo_updates:
             proposed_updates["seo"] = seo_updates
             try:
-                from app.agent_guides.seo.score import score_seo_pair
+                from app.agent_guides.seo.rubric import card_shape, evaluate_proposal_seo
 
                 _kr = keyword_research if isinstance(keyword_research, dict) else {}
-                _score = score_seo_pair(
-                    {
-                        "seo_title": current_values["seo_title"],
-                        "seo_description": current_values["seo_description"],
-                    },
-                    {
-                        "seo_title": seo_updates.get("title") or current_values["seo_title"],
-                        "seo_description": seo_updates.get("description") or current_values["seo_description"],
-                    },
-                    name=current_values["title"],
-                    brand=product.get("vendor") or "",
+                _rubric_eval = evaluate_proposal_seo(
+                    product,
+                    proposed_updates,
                     primary_keyword=_kr.get("primary_keyword") or "",
                     supporting_keywords=_kr.get("supporting_keywords") or [],
-                    kind="product",
                 )
+                _score = card_shape(_rubric_eval, product_id=product.get("id"))
                 seo_metadata = {
                     **(seo_metadata or {}),
                     "seo_score": _score,
@@ -1323,13 +1314,15 @@ async def prepare_description_proposal(
             and "descriptionHtml" not in fields_to_change
             and "descriptionHtml" not in proposed_updates
         ):
-            _desc_state = {"state": "retained", "reason": "", "max": 20}
+            _desc_state = {"state": "retained", "reason": "", "max": 17}
             try:
                 from app.agent_guides.seo.rubric import _description_items
 
                 _kr2 = keyword_research if isinstance(keyword_research, dict) else {}
                 _pk = str(_kr2.get("primary_keyword") or "").strip()
-                _sk = [str(k) for k in (_kr2.get("supporting_keywords") or []) if k][:5]
+                _eff_seo_mode = (seo_metadata or {}).get("seo_mode") or ("trending" if seo_trending else "standard")
+                _sk_cap = 4 if _eff_seo_mode == "trending" else 1
+                _sk = [str(k) for k in (_kr2.get("supporting_keywords") or []) if k][:_sk_cap]
                 _cur_html = current_values.get("descriptionHtml") or ""
                 _before = sum(i["earned"] for i in _description_items(_cur_html, _pk))
                 _desc_state["before"] = round(_before, 1)
@@ -1360,7 +1353,7 @@ async def prepare_description_proposal(
                         if _after > _before and is_meaningful_description_improvement(_cur_html, _plain_new):
                             proposed_updates["descriptionHtml"] = _new_html
                             field_reasons["descriptionHtml"] = (
-                                f"AI-drafted to use the researched keyword and raise the description score from {_before:g} to {_after:g} of 20. "
+                                f"AI-drafted to use the researched keyword and raise the description score from {_before:g} to {_after:g} of 17. "
                                 + (
                                     "Uses only the Shopify product record."
                                     if _SEO_DESCRIPTION_FACTS_ONLY
@@ -1420,6 +1413,16 @@ async def prepare_description_proposal(
                     combined_tags.append(_ts)
                     _have.add(_ts.lower())
             combined_tags = combined_tags[:12]
+        if "seo" in fields_to_change and isinstance(keyword_research, dict):
+            from app.agent_guides.seo.generator import _KEYWORD_RULES, _trim_tags_to_kw_limit
+            _tag_mode = "trending" if ((seo_metadata or {}).get("seo_mode") == "trending" or seo_trending) else "standard"
+            _tag_kws = [
+                str(k)
+                for k in [keyword_research.get("primary_keyword"), *(keyword_research.get("supporting_keywords") or [])]
+                if k
+            ]
+            if _tag_kws:
+                combined_tags = _trim_tags_to_kw_limit(combined_tags, _tag_kws, _KEYWORD_RULES[_tag_mode]["tags"][1])
         if sorted(combined_tags) != sorted(current_tags):
             proposed_updates["tags"] = combined_tags
             field_reasons["tags"] = "Enriched tags based on verified Shopify product category, type, and store vocabulary."

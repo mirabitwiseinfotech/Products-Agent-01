@@ -93,6 +93,108 @@ _UNSUPPORTED_COMMERCIAL_CLAIMS = (
 )
 
 
+_KEYWORD_RULES: dict[str, dict[str, tuple[int, int]]] = {
+    "standard": {
+        "seo_title": (2, 2),
+        "meta_description": (2, 3),
+        "description": (1, 2),
+        "tags": (2, 2),
+    },
+    "trending": {
+        "seo_title": (3, 3),
+        "meta_description": (3, 4),
+        "description": (4, 5),
+        "tags": (4, 5),
+    },
+}
+
+
+def _trim_tags_to_kw_limit(tags_list: list[str], target_kws: list[str], max_kw: int) -> list[str]:
+    """Keep tags without exceeding max_kw distinct matched target keywords."""
+    if not target_kws or max_kw <= 0:
+        return tags_list
+    kept: list[str] = []
+    matched_so_far: set[str] = set()
+    for tag in tags_list:
+        t = str(tag or "").strip()
+        if not t:
+            continue
+        t_hits = {k.casefold() for k in _matched_keywords(t, target_kws)}
+        if len(matched_so_far | t_hits) <= max_kw:
+            kept.append(t)
+            matched_so_far |= t_hits
+    return kept
+
+
+def _matched_keywords(text: str, keywords: list[str]) -> list[str]:
+    """Return unique keywords actually matched in text via phrase or token matching."""
+    from app.agent_guides.seo.rubric import _has_phrase, _has_tokens
+
+    matched: list[str] = []
+    seen: set[str] = set()
+    for kw in keywords:
+        k = str(kw or "").strip()
+        if not k or k.casefold() in seen:
+            continue
+        if _has_phrase(text, k) or _has_tokens(text, k):
+            matched.append(k)
+            seen.add(k.casefold())
+    return matched
+
+
+async def _regenerate_short_field(
+    field_key: str,
+    *,
+    product_title: str,
+    vendor: str,
+    current_value: str,
+    target_keywords: list[str],
+    min_kw: int,
+    max_kw: int,
+    facts_corpus: str,
+) -> Any:
+    """Regenerate a single SEO field once when real text matching is outside [min_kw, max_kw]."""
+    kw_list = ", ".join(target_keywords[:max_kw])
+    extra_kws = [k for k in target_keywords[max_kw:] if k]
+    omit_note = f" Do NOT include these extra keywords: {', '.join(extra_kws)}." if extra_kws else ""
+    count_phrase = f"exactly {min_kw}" if min_kw == max_kw else f"{min_kw} to {max_kw}"
+    if field_key == "seo_title_suggestion":
+        spec = (
+            f"Write ONE Shopify SEO title (30-60 characters) for '{product_title}' "
+            f"(brand: '{vendor or 'N/A'}') that naturally includes {count_phrase} "
+            f"of these exact keywords: {kw_list}.{omit_note} Return JSON: {{\"seo_title_suggestion\": \"...\"}}"
+        )
+    elif field_key == "seo_description_suggestion":
+        spec = (
+            f"Write ONE complete Shopify meta description (120-155 characters, ending with a period) "
+            f"for '{product_title}' (brand: '{vendor or 'N/A'}') that naturally includes {count_phrase} "
+            f"of these exact keywords: {kw_list}.{omit_note} Include an action verb (Shop, Buy, Discover). "
+            f"Return JSON: {{\"seo_description_suggestion\": \"...\"}}"
+        )
+    elif field_key == "product_description_suggestion":
+        spec = (
+            f"Rewrite this Shopify product description in clean HTML (<p>, <ul>, <li>) for '{product_title}' "
+            f"so it naturally includes {count_phrase} of these exact keywords: {kw_list}.{omit_note} "
+            f"Use ONLY verified facts: {facts_corpus[:700]}. "
+            f"Current draft: {current_value[:500]}. "
+            f"Return JSON: {{\"product_description_suggestion\": \"...\"}}"
+        )
+    else:
+        spec = (
+            f"Return {count_phrase} Shopify product tags for '{product_title}' "
+            f"that include {count_phrase} of these researched keywords: {kw_list}.{omit_note} "
+            f"Return JSON: {{\"suggested_tags\": [\"...\"]}}"
+        )
+    try:
+        raw = await generate_gemini_text(spec)
+        parsed = parse_ai_json(raw)
+        if isinstance(parsed, dict):
+            return parsed.get(field_key)
+    except Exception:
+        return None
+    return None
+
+
 def validate_seo_proposal(
     *,
     seo_title: str | None,
@@ -188,7 +290,7 @@ class SeoGenerator:
             seo_mode = "trending" if (
                 message and re.search(r"\btrend(?:ing|s)?\s+keywords?\b|\bkeyword\s+research\b", message, re.IGNORECASE)
             ) else "standard"
-        _kw_cap, _kw_min = (5, 4) if seo_mode == "trending" else (3, 2)
+        _kw_cap, _kw_min = (5, 4) if seo_mode == "trending" else (2, 1)
         eval_res = analysis["evaluation"]
         title_eval = eval_res["title_evaluation"]
         desc_eval = eval_res["description_evaluation"]
@@ -260,7 +362,7 @@ class SeoGenerator:
 
         selection = select_keywords_for_product(
             product, raw_research, identity_profile=identity_profile,
-            max_supporting=5 if seo_mode == "trending" else 4,
+            max_supporting=5 if seo_mode == "trending" else 2,
         )
 
         own_text = f"{title} {vendor}".casefold()
@@ -429,9 +531,16 @@ class SeoGenerator:
                 attempt_ctx["previous_validation_errors"] = validation_errors
 
             prompt = build_seo_instructions(attempt_ctx)
+            _rules = _KEYWORD_RULES["trending" if seo_mode == "trending" else "standard"]
+            _rule_targets = ", ".join(k for k in [target_primary, *target_support] if k)
             prompt += (
                 f"\n\nSupporting keywords: return {_kw_min} to {_kw_cap} in related_keywords, only from the "
                 "researched keywords when they are supplied. Return fewer if fewer are relevant, and never invent any.\n"
+                f"PER-FIELD KEYWORD TARGETS ({seo_mode} mode, from [{_rule_targets}]):\n"
+                f"- seo_title_suggestion: {_rules['seo_title'][0]}-{_rules['seo_title'][1]} keywords\n"
+                f"- seo_description_suggestion: {_rules['meta_description'][0]}-{_rules['meta_description'][1]} keywords\n"
+                f"- product_description_suggestion: {_rules['description'][0]}-{_rules['description'][1]} keywords\n"
+                f"- suggested_tags: {_rules['tags'][0]}-{_rules['tags'][1]} keywords\n"
             )
             if seo_mode == "trending":
                 prompt += (
@@ -560,30 +669,34 @@ class SeoGenerator:
             if is_valid:
                 if seo_mode != "trending":
                     break
-                from app.agent_guides.seo.score import score_seo
+                from app.agent_guides.seo.rubric import evaluate_proposal_seo
 
                 primary_kw = target_primary or primary_kw
                 related_kws = target_support or related_kws
-                scored = score_seo(
-                    candidate_title or "",
-                    candidate_desc or "",
-                    name=title,
-                    brand=vendor,
+                scored = evaluate_proposal_seo(
+                    product,
+                    {
+                        "seo": {
+                            "title": candidate_title or "",
+                            "description": candidate_desc or "",
+                        }
+                    },
                     primary_keyword=primary_kw,
                     supporting_keywords=related_kws,
+                    facts_corpus=facts_corpus,
                 )
-                _cov = len([k for k in target_support if _kw_in_text(f"{candidate_title or ''} {candidate_desc or ''}", k)])
+                _cov = len(_matched_keywords(f"{candidate_title or ''} {candidate_desc or ''}", target_support))
                 if best is None or (_cov, scored["score"]) > (best.get("cov", 0), best["score"]):
                     best = {
                         "score": scored["score"], "cov": _cov, "result": result,
                         "title": candidate_title, "desc": candidate_desc,
                         "primary": primary_kw, "related": list(related_kws),
                     }
-                if scored["score"] >= 90 and _cov >= min(2, len(target_support)):
+                if scored["score"] >= 90 and _cov >= min(3, len(target_support)):
                     break
                 score_issues = list(scored["issues"])
-                if _cov < min(2, len(target_support)):
-                    score_issues.append("meta description must include at least two researched keywords: " + ", ".join(target_support))
+                if _cov < min(3, len(target_support)):
+                    score_issues.append("meta description must include at least three researched keywords: " + ", ".join(target_support))
 
         if best:
             result, candidate_title, candidate_desc = best["result"], best["title"], best["desc"]
@@ -655,6 +768,83 @@ class SeoGenerator:
                 },
             }
 
+        # Validate per-field keyword counts by real text matching; regenerate or trim if outside [min, max]
+        _mode_rules = _KEYWORD_RULES["trending" if seo_mode == "trending" else "standard"]
+        _all_target_kws = [k for k in [primary_kw, *related_kws] if k]
+
+        def _within_improvement(old_cnt: int, new_cnt: int, kw_min: int, kw_max: int) -> bool:
+            eff_min = min(kw_min, len(_all_target_kws))
+            if eff_min <= new_cnt <= kw_max:
+                return True
+            if old_cnt < eff_min:
+                return new_cnt > old_cnt and new_cnt <= kw_max
+            if old_cnt > kw_max:
+                return eff_min <= new_cnt < old_cnt
+            return False
+
+        if _all_target_kws:
+            _t_min, _t_max = _mode_rules["seo_title"]
+            _t_cnt = len(_matched_keywords(candidate_title, _all_target_kws)) if candidate_title else 0
+            if title_eval["needs_improvement"] and candidate_title and (_t_cnt < min(_t_min, len(_all_target_kws)) or _t_cnt > _t_max):
+                _regen_t = await _regenerate_short_field(
+                    "seo_title_suggestion",
+                    product_title=title,
+                    vendor=vendor,
+                    current_value=candidate_title,
+                    target_keywords=_all_target_kws,
+                    min_kw=min(_t_min, len(_all_target_kws)),
+                    max_kw=_t_max,
+                    facts_corpus=facts_corpus,
+                )
+                if isinstance(_regen_t, str) and _regen_t.strip():
+                    _san_t = validate_seo_and_title_fields(product, seo_title=_regen_t.strip().strip('"\''), truncate_long_values=False)
+                    _cand_t = _san_t.get("seo_title")
+                    if _cand_t:
+                        _ok_t, _ = validate_seo_proposal(
+                            seo_title=_cand_t,
+                            seo_description=None,
+                            current_title=title_eval["current_value"],
+                            current_description=desc_eval["current_value"],
+                            needs_title=True,
+                            needs_description=False,
+                            primary_keyword=primary_kw,
+                            facts_corpus=facts_corpus,
+                            identity_profile=identity_profile,
+                        )
+                        if _ok_t and _within_improvement(_t_cnt, len(_matched_keywords(_cand_t, _all_target_kws)), _t_min, _t_max):
+                            candidate_title = _cand_t
+
+            _m_min, _m_max = _mode_rules["meta_description"]
+            _m_cnt = len(_matched_keywords(candidate_desc, _all_target_kws)) if candidate_desc else 0
+            if desc_eval["needs_improvement"] and candidate_desc and (_m_cnt < min(_m_min, len(_all_target_kws)) or _m_cnt > _m_max):
+                _regen_d = await _regenerate_short_field(
+                    "seo_description_suggestion",
+                    product_title=title,
+                    vendor=vendor,
+                    current_value=candidate_desc,
+                    target_keywords=_all_target_kws,
+                    min_kw=min(_m_min, len(_all_target_kws)),
+                    max_kw=_m_max,
+                    facts_corpus=facts_corpus,
+                )
+                if isinstance(_regen_d, str) and _regen_d.strip():
+                    _san_d = validate_seo_and_title_fields(product, seo_description=_regen_d.strip().strip('"\''), truncate_long_values=False)
+                    _cand_d = _san_d.get("seo_description")
+                    if _cand_d:
+                        _ok_d, _ = validate_seo_proposal(
+                            seo_title=None,
+                            seo_description=_cand_d,
+                            current_title=title_eval["current_value"],
+                            current_description=desc_eval["current_value"],
+                            needs_title=False,
+                            needs_description=True,
+                            primary_keyword=primary_kw,
+                            facts_corpus=facts_corpus,
+                            identity_profile=identity_profile,
+                        )
+                        if _ok_d and _within_improvement(_m_cnt, len(_matched_keywords(_cand_d, _all_target_kws)), _m_min, _m_max):
+                            candidate_desc = _cand_d
+
         proposed_seo: dict[str, str] = {}
         field_reasons: dict[str, str] = {}
         if title_eval["needs_improvement"] and candidate_title:
@@ -711,6 +901,25 @@ class SeoGenerator:
 
         # Optional enriched product description (only if valid, grounded, and meaningfully better)
         raw_prod_desc = str(result.get("product_description_suggestion") or "").strip()
+        if _all_target_kws:
+            _d_min, _d_max = _mode_rules["description"]
+            _plain_d_chk = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", raw_prod_desc)).strip()
+            _d_cnt = len(_matched_keywords(_plain_d_chk, _all_target_kws)) if _plain_d_chk else 0
+            if not _plain_d_chk or _d_cnt < min(_d_min, len(_all_target_kws)) or _d_cnt > _d_max:
+                _regen_pd = await _regenerate_short_field(
+                    "product_description_suggestion",
+                    product_title=title,
+                    vendor=vendor,
+                    current_value=raw_prod_desc or existing_desc,
+                    target_keywords=_all_target_kws,
+                    min_kw=min(_d_min, len(_all_target_kws)),
+                    max_kw=_d_max,
+                    facts_corpus=facts_corpus,
+                )
+                if isinstance(_regen_pd, str) and _regen_pd.strip():
+                    _regen_plain = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", _regen_pd)).strip()
+                    if _within_improvement(_d_cnt, len(_matched_keywords(_regen_plain, _all_target_kws)), _d_min, _d_max):
+                        raw_prod_desc = _regen_pd.strip()
         if raw_prod_desc and not _is_incomplete_sentence(re.sub(r"<[^>]*>", " ", raw_prod_desc).strip()):
             plain_prop_desc = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", raw_prod_desc)).strip()
             if (
@@ -727,13 +936,35 @@ class SeoGenerator:
 
         # Optional keyword-aligned tags
         raw_suggested_tags = result.get("suggested_tags") if isinstance(result.get("suggested_tags"), list) else []
-        if raw_suggested_tags or related_kws:
+        if raw_suggested_tags or related_kws or _all_target_kws:
             tag_candidates = [str(t).strip() for t in raw_suggested_tags if str(t).strip()]
+            if _all_target_kws:
+                _tag_min, _tag_max = _mode_rules["tags"]
+                _matched_tags = _matched_keywords(" ".join(tag_candidates), _all_target_kws)
+                if len(_matched_tags) < min(_tag_min, len(_all_target_kws)):
+                    _regen_tags = await _regenerate_short_field(
+                        "suggested_tags",
+                        product_title=title,
+                        vendor=vendor,
+                        current_value=", ".join(tag_candidates),
+                        target_keywords=_all_target_kws,
+                        min_kw=min(_tag_min, len(_all_target_kws)),
+                        max_kw=_tag_max,
+                        facts_corpus=facts_corpus,
+                    )
+                    if isinstance(_regen_tags, list) and _regen_tags:
+                        _cand_tags = [str(t).strip() for t in _regen_tags if str(t).strip()]
+                        if len(_matched_keywords(" ".join(_cand_tags), _all_target_kws)) >= len(_matched_tags):
+                            tag_candidates = _cand_tags
             aligned_tags = suggest_store_aligned_tags(
                 product,
                 store_profile=store_profile,
                 raw_suggested_tags=tag_candidates,
             )
+            if _all_target_kws:
+                _tag_min, _tag_max = _mode_rules["tags"]
+                if len(_matched_keywords(" ".join(aligned_tags), _all_target_kws)) > _tag_max:
+                    aligned_tags = _trim_tags_to_kw_limit(aligned_tags, _all_target_kws, _tag_max)
             if sorted(aligned_tags) != sorted(str(t) for t in tags):
                 proposed_updates_out["tags"] = aligned_tags
                 field_reasons["tags"] = "Suggested Shopify tags aligned with product attributes and researched keywords."
@@ -809,26 +1040,34 @@ class SeoGenerator:
             "rejected_keywords": selection.get("rejected_keywords") or [],
         }
 
+        from app.agent.proposals.score_stages import compute_keyword_counts
+
+        _keyword_counts = compute_keyword_counts(
+            product,
+            proposed_updates_out,
+            primary_keyword=primary_kw,
+            supporting_keywords=related_kws,
+        )
+        if seo_mode == "trending" and _keyword_counts and _keyword_counts.get("description", 0) < 4:
+            logging.getLogger(__name__).warning(
+                "Trending SEO description matched %d keywords (< 3 required by trending rule): product=%s matched=%s",
+                _keyword_counts.get("description", 0),
+                product.get("id") or title,
+                (_keyword_counts.get("matched_keywords") or {}).get("description"),
+            )
+
         seo_score = None
         try:
-            from app.agent_guides.seo.score import score_complete_seo
+            from app.agent_guides.seo.rubric import card_shape, evaluate_proposal_seo
 
-            seo_score = {"after": score_complete_seo(
-                proposed_seo.get("title") or title_eval["current_value"] or "",
-                proposed_seo.get("description") or desc_eval["current_value"] or "",
-                name=title,
-                brand=vendor,
+            _rubric_res = evaluate_proposal_seo(
+                product,
+                proposed_updates_out,
                 primary_keyword=primary_kw,
                 supporting_keywords=related_kws,
-                # the description that will be on the product after an SEO-only approval
-                description=str(product.get("descriptionHtml") or ""),
-                slug=suggested_handle,
-                has_images=bool((product.get("images") or {}).get("nodes")),
-                alt_text=image_seo.get("alt_text") or "",
-                highlights=product_highlights,
-                faqs=faqs,
-                facts=facts_corpus,
-            )}
+                facts_corpus=facts_corpus,
+            )
+            seo_score = card_shape(_rubric_res, product_id=product.get("id"))
         except Exception:
             seo_score = None
         seo_meta = {
@@ -876,6 +1115,7 @@ class SeoGenerator:
             "uncertain": bool(identity_profile.get("uncertain")),
             "requires_separate_approval": requires_separate_approval,
             "validation_warnings": validation_warnings,
+            "keyword_counts": _keyword_counts,
         }
 
         return {

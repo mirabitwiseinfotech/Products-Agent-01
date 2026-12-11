@@ -43,6 +43,7 @@ async def confirm_merchant_task(
     shopify_client=None,
     proposal_id: str | None = None,
     proposal_ids: list[str] | None = None,
+    proposal_version: int | None = None,
     confirm_identity_change: bool = False,
 ):
     """
@@ -648,6 +649,7 @@ async def confirm_merchant_task(
             shopify_client=client,
             shop_domain=task_store,
             application_id=application_id,
+            proposal_version=proposal_version,
             confirm_identity_change=confirm_identity_change,
         )
 
@@ -698,6 +700,10 @@ async def confirm_merchant_task(
                         "lifecycle_status": "verified",
                         "status": "verified",
                         "verified": True,
+                        **({"updated_product": approval_result["product"]} if approval_result.get("product") else {}),
+                        **({"field_results": approval_result["field_results"]} if approval_result.get("field_results") else {}),
+                        **({"verified_score": approval_result["verified_score"]} if approval_result.get("verified_score") else {}),
+                        **({"previous_score": approval_result["previous_score"]} if approval_result.get("previous_score") else {}),
                         **({"extras_result": _extras} if _extras else {}),
                     })
                 else:

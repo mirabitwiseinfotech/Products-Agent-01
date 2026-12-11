@@ -260,13 +260,28 @@ def select_keywords_for_product(
         else:
             informational_list.append(cand)
 
-    # Fallback supporting keywords only if no commercial supporting keywords exist
-    # (never fill supporting_keywords with trivia questions)
+    # Fill supporting keywords with commercial terms first, then long-tail / non-trivia
+    # product matches up to max_supporting so trending mode can reach 4-5 supporting keywords.
     supporting = list(commercial_supporting)
-    if not supporting:
-        for cand in informational_list:
-            if not cand["is_trivia_question"] and len(supporting) < max_supporting:
+    used_sup = {primary["keyword"], *(c["keyword"] for c in supporting)}
+    if len(supporting) < max_supporting:
+        for cand in remaining:
+            if (
+                cand["keyword"] not in used_sup
+                and not cand["is_trivia_question"]
+                and cand["word_count"] >= 3
+            ):
                 supporting.append(cand)
+                used_sup.add(cand["keyword"])
+                if len(supporting) >= max_supporting:
+                    break
+    if len(supporting) < max_supporting:
+        for cand in informational_list:
+            if cand["keyword"] not in used_sup and not cand["is_trivia_question"]:
+                supporting.append(cand)
+                used_sup.add(cand["keyword"])
+                if len(supporting) >= max_supporting:
+                    break
 
     if len(long_tail) < max_long_tail:
         used_lt = {primary["keyword"], *(c["keyword"] for c in supporting), *(c["keyword"] for c in long_tail)}

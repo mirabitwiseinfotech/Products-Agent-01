@@ -787,13 +787,13 @@ export function ChatMessage({
                   return (
                     <ProposalCard
                       key={prop.proposal_id || idx}
-                      superseded={Boolean(supersededIds && supersededIds.has(String(prop.proposal_id)))}
-                      onRegenerateTrending={onSendMessage ? (p, mode) => {
+                      superseded={Boolean(supersededIds && (supersededIds.has(`${String(message.id || '')}:${String(prop.proposal_id || prop.id || '')}`) || supersededIds.has(String(prop.proposal_id || prop.id || ''))))}
+                      onRegenerateTrending={onSendMessage ? (p) => {
                         const pid = p.product_id ? String(p.product_id).split('/').pop() : ''
-                        return onSendMessage(`${(p.improvement_type === 'combined' || p.category_proposal || (p.alt_text_proposals || []).length > 0) ? 'Improve all issues' : 'Regenerate SEO'} for ${p.product_title}${mode === 'keywords' ? ' using researched keywords' : ' using trending keywords'}`,
+                        return onSendMessage(`${(p.improvement_type === 'combined' || p.category_proposal || (p.alt_text_proposals || []).length > 0) ? 'Improve all issues' : 'Regenerate SEO'} for ${p.product_title} using trending keywords`,
                           pid
-                            ? { scope: 'specific_product', product_ids: [pid], silent: true, replaceProposalId: String(p.proposal_id || ''), seo_mode: mode === 'keywords' ? 'standard' : 'trending' }
-                            : { silent: true, replaceProposalId: String(p.proposal_id || ''), seo_mode: mode === 'keywords' ? 'standard' : 'trending' }
+                            ? { scope: 'specific_product', product_ids: [pid], silent: true, replaceProposalId: String(p.proposal_id || ''), seo_mode: 'trending' }
+                            : { silent: true, replaceProposalId: String(p.proposal_id || ''), seo_mode: 'trending' }
                         )
                       } : undefined}
                       proposal={prop}

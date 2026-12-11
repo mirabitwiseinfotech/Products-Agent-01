@@ -392,8 +392,7 @@ export default function AgentChatPage() {
       const replacement = oldProp
         ? newProposals.find(
             (p) =>
-              idOfProp(p) !== replaceId &&
-              p?.proposed_updates?.seo &&
+              (idOfProp(p) === replaceId || p?.proposed_updates?.seo) &&
               productOf(p) === productOf(oldProp)
           )
         : null;
@@ -483,14 +482,14 @@ export default function AgentChatPage() {
     }
   };
 
-  const handleConfirmTask = async (taskId, approved, proposalId = null, proposalIds = null, confirmIdentityChange = false) => {
+  const handleConfirmTask = async (taskId, approved, proposalId = null, proposalIds = null, confirmIdentityChange = false, proposalVersion = null) => {
     if (confirming) return;
     setConfirming(true);
     setError(null);
 
     let autoContinue = null;
     try {
-      const data = await confirmAgentTask(taskId, approved, proposalId, proposalIds, confirmIdentityChange);
+      const data = await confirmAgentTask(taskId, approved, proposalId, proposalIds, confirmIdentityChange, proposalVersion);
       const targetIds = new Set(
         [
           ...(proposalId ? [String(proposalId)] : []),

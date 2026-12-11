@@ -14,6 +14,7 @@ import {
   Spinner,
   Text,
   Thumbnail,
+  Tooltip,
 } from '@shopify/polaris'
 import { Check, X } from 'lucide-react'
 import { fetchGeneratedProductImage, getDescriptionProposal } from '../../services/api'
@@ -23,8 +24,10 @@ function ProposalCardInner({
   taskId,
   onConfirm,
   confirming = false,
+  regenerating = false,
   onRegenerateTrending,
   superseded = false,
+  staleNotice = null,
 }) {
   const generatedImage = proposal?.generated_image || null
   const generatedImageUrl = generatedImage?.image_url || null
@@ -149,6 +152,20 @@ function ProposalCardInner({
   const proposedSeo = updates.seo || {}
   const hasSeoTitle = Boolean(proposedSeo.title)
   const hasSeoDesc = Boolean(proposedSeo.description)
+  const updatedProduct = proposal.updated_product || {}
+  const fieldResults = proposal.field_results || {}
+  const liveSeoTitle =
+    (isVerified && (updatedProduct?.seo?.title || fieldResults?.seo_title?.actual)) ||
+    proposedSeo.title ||
+    ''
+  const liveSeoDesc =
+    (isVerified && (updatedProduct?.seo?.description || fieldResults?.seo_description?.actual)) ||
+    proposedSeo.description ||
+    ''
+  const liveDescriptionHtml =
+    (isVerified && (updatedProduct?.descriptionHtml || fieldResults?.descriptionHtml?.actual)) ||
+    updates.descriptionHtml ||
+    ''
   const seoMeta = proposal.seo_metadata || {}
   const kwResearch = proposal.keyword_research || {}
   const hasSeoResearch = Boolean(
@@ -287,6 +304,22 @@ function ProposalCardInner({
 
           <Divider />
 
+          {proposal.downgrade_message && (
+            <Banner tone="info">
+              <Text variant="bodySm" as="p">
+                {proposal.downgrade_message}
+              </Text>
+            </Banner>
+          )}
+
+          {staleNotice && (
+            <Banner tone="warning">
+              <Text variant="bodySm" as="p">
+                {staleNotice}
+              </Text>
+            </Banner>
+          )}
+
           {/* Missing info notice if any */}
           {missingInfo.length > 0 && (
             <Banner tone="info">
@@ -378,7 +411,9 @@ function ProposalCardInner({
                 <Box background="bg-surface-secondary" padding="300" borderRadius="200">
                   <BlockStack gap="100">
                     <Text variant="bodyXs" as="span" tone="subdued">
-                      Current SEO Title ({currentValues.seo_title?.length || 0} chars)
+                      {isVerified
+                        ? `Previous (before approval) (${currentValues.seo_title?.length || 0} chars)`
+                        : `Current SEO Title (${currentValues.seo_title?.length || 0} chars)`}
                     </Text>
                     <Text variant="bodySm" as="p" fontWeight="semibold">
                       {currentValues.seo_title || '(Empty — not set in Shopify)'}
@@ -389,12 +424,16 @@ function ProposalCardInner({
                 <Box background={hasSeoTitle ? 'bg-surface-success' : 'bg-surface-secondary'} padding="300" borderRadius="200">
                   <BlockStack gap="100">
                     <Text variant="bodyXs" as="span" tone={hasSeoTitle ? 'success' : 'subdued'}>
-                      {hasSeoTitle
-                        ? `Proposed SEO Title (${proposedSeo.title.length} chars)`
-                        : 'Proposed SEO Title (Unchanged)'}
+                      {isVerified
+                        ? (hasSeoTitle
+                            ? `Now live in Shopify (${liveSeoTitle.length} chars)`
+                            : 'Now live in Shopify (Unchanged)')
+                        : (hasSeoTitle
+                            ? `Proposed SEO Title (${proposedSeo.title.length} chars)`
+                            : 'Proposed SEO Title (Unchanged)')}
                     </Text>
                     <Text variant="bodySm" as="p" fontWeight="semibold" tone={hasSeoTitle ? 'base' : 'subdued'}>
-                      {hasSeoTitle ? proposedSeo.title : 'No change proposed (existing title retained)'}
+                      {hasSeoTitle ? (isVerified ? liveSeoTitle : proposedSeo.title) : 'No change proposed (existing title retained)'}
                     </Text>
                     {fieldReasons.seo_title && (
                       <Text variant="bodyXs" as="p" tone="subdued">
@@ -417,7 +456,9 @@ function ProposalCardInner({
                 <Box background="bg-surface-secondary" padding="300" borderRadius="200">
                   <BlockStack gap="100">
                     <Text variant="bodyXs" as="span" tone="subdued">
-                      Current Meta Description ({currentValues.seo_description?.length || 0} chars)
+                      {isVerified
+                        ? `Previous (before approval) (${currentValues.seo_description?.length || 0} chars)`
+                        : `Current Meta Description (${currentValues.seo_description?.length || 0} chars)`}
                     </Text>
                     <Text variant="bodySm" as="p">
                       {currentValues.seo_description || '(Empty — not set in Shopify)'}
@@ -428,12 +469,16 @@ function ProposalCardInner({
                 <Box background={hasSeoDesc ? 'bg-surface-success' : 'bg-surface-secondary'} padding="300" borderRadius="200">
                   <BlockStack gap="100">
                     <Text variant="bodyXs" as="span" tone={hasSeoDesc ? 'success' : 'subdued'}>
-                      {hasSeoDesc
-                        ? `Proposed Meta Description (${proposedSeo.description.length} chars)`
-                        : 'Proposed Meta Description (Unchanged)'}
+                      {isVerified
+                        ? (hasSeoDesc
+                            ? `Now live in Shopify (${liveSeoDesc.length} chars)`
+                            : 'Now live in Shopify (Unchanged)')
+                        : (hasSeoDesc
+                            ? `Proposed Meta Description (${proposedSeo.description.length} chars)`
+                            : 'Proposed Meta Description (Unchanged)')}
                     </Text>
                     <Text variant="bodySm" as="p" tone={hasSeoDesc ? 'base' : 'subdued'}>
-                      {hasSeoDesc ? proposedSeo.description : 'No change proposed (existing description retained)'}
+                      {hasSeoDesc ? (isVerified ? liveSeoDesc : proposedSeo.description) : 'No change proposed (existing description retained)'}
                     </Text>
                     {fieldReasons.seo_description && (
                       <Text variant="bodyXs" as="p" tone="subdued">
@@ -459,43 +504,47 @@ function ProposalCardInner({
                     SEO Score
                   </Text>
                   <InlineStack gap="150" blockAlign="center" wrap>
-                    <Badge tone={scoreBadgeTone(seoScore.after.score)}>
-                      {`Projected: ${seoScore.after.label}`}
-                    </Badge>
-                    {seoScore.before && seoScore.before.label ? <Badge tone="info">{`Current: ${seoScore.before.label}`}</Badge> : null}
-                    <Badge tone={proposal.verified_score && proposal.verified_score.label ? scoreBadgeTone(proposal.verified_score.score) : undefined}>
-                      {proposal.verified_score && proposal.verified_score.label
-                        ? `Verified: ${proposal.verified_score.label}`
-                        : (isVerified ? 'Verified: not scored' : 'Verified: pending')}
-                    </Badge>
+                    {isVerified ? (
+                      <>
+                        <Badge tone={scoreBadgeTone(proposal.verified_score?.score ?? seoScore.after.score)}>
+                          <InlineStack gap="100" blockAlign="center" wrap={false}>
+                            <span>{`Now live: ${proposal.verified_score?.label || seoScore.after.label}`}</span>
+                            <Check size={12} />
+                            <span>Verified</span>
+                          </InlineStack>
+                        </Badge>
+                        {(proposal.previous_score?.label || seoScore.before?.label) ? (
+                          <Badge tone="read-only">
+                            {`Before: ${proposal.previous_score?.label || seoScore.before.label}`}
+                          </Badge>
+                        ) : null}
+                      </>
+                    ) : isFailed ? (
+                      <>
+                        {seoScore.before && seoScore.before.label ? <Badge tone="info">{`Live in Shopify: ${seoScore.before.label}`}</Badge> : null}
+                        <Badge tone={scoreBadgeTone(seoScore.after.score)}>
+                          {`After this proposal: ${seoScore.after.label}`}
+                        </Badge>
+                        <Badge tone="critical">Verification failed</Badge>
+                      </>
+                    ) : (
+                      <>
+                        {seoScore.before && seoScore.before.label ? <Badge tone="info">{`Live in Shopify: ${seoScore.before.label}`}</Badge> : null}
+                        <Badge tone={scoreBadgeTone(seoScore.after.score)}>
+                          {`After this proposal: ${seoScore.after.label}`}
+                        </Badge>
+                      </>
+                    )}
                     {seoMeta.seo_mode === 'trending' && <Badge tone="info">Research-enhanced SEO</Badge>}
                     {seoMeta.seo_mode === 'standard' && <Badge>Standard SEO</Badge>}
                   </InlineStack>
                 </InlineStack>
-                <ProgressBar progress={seoScore.after.score} size="small" tone={scoreTone(seoScore.after.score)} />
-                {Array.isArray(seoScore.after.breakdown) && (
-                  <BlockStack gap="050">
-                    {seoScore.after.breakdown.map((row) => (
-                      <Text key={row.id} variant="bodyXs" as="p">
-                        {`${row.label}: ${row.points}/${row.max}`}
-                      </Text>
-                    ))}
-                  </BlockStack>
-                )}
-                {Array.isArray(seoScore.after.issues) && seoScore.after.issues.length > 0 && (
-                  <details>
-                    <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}>
-                      How to reach 100
-                    </summary>
-                    <BlockStack gap="100">
-                      {seoScore.after.issues.map((issue, i) => (
-                        <Text key={i} variant="bodyXs" as="p" tone="subdued">
-                          {`• ${issue}`}
-                        </Text>
-                      ))}
-                    </BlockStack>
-                  </details>
-                )}
+                {(() => {
+                  const barScore = isVerified && typeof proposal.verified_score?.score === 'number'
+                    ? proposal.verified_score.score
+                    : seoScore.after.score
+                  return <ProgressBar progress={barScore} size="small" tone={scoreTone(barScore)} />
+                })()}
               </BlockStack>
             </Box>
           )}
@@ -626,12 +675,11 @@ function ProposalCardInner({
 
                 {canAct && onRegenerateTrending && (trendingScore === null || trendingScore < 90) && (
                   <InlineStack align="start" gap="200" wrap>
-                    {trendingScore === null && (
-                      <Button onClick={() => onRegenerateTrending(proposal, 'keywords')} disabled={confirming}>
-                        Improve SEO using keywords
-                      </Button>
-                    )}
-                    <Button onClick={() => onRegenerateTrending(proposal)} disabled={confirming}>
+                    <Button
+                      onClick={() => onRegenerateTrending(proposal)}
+                      loading={regenerating}
+                      disabled={confirming || regenerating}
+                    >
                       {trendingScore === null ? 'Improve SEO using trending keywords' : 'Try again for 90+'}
                     </Button>
                   </InlineStack>
@@ -746,7 +794,7 @@ function ProposalCardInner({
                 <Box background="bg-surface-secondary" padding="300" borderRadius="200">
                   <BlockStack gap="200">
                     <Text variant="bodyXs" as="span" tone="subdued">
-                      Current Description
+                      {isVerified ? 'Previous (before approval)' : 'Current Description'}
                     </Text>
                     <Text variant="bodySm" as="p" tone="subdued" breakWord>
                       {stripHtml(currentValues.descriptionHtml) || 'Empty (no description in Shopify yet).'}
@@ -757,10 +805,10 @@ function ProposalCardInner({
                 <Box background="bg-surface-success" padding="300" borderRadius="200">
                   <BlockStack gap="200">
                     <Text variant="bodyXs" as="span" tone="success">
-                      Proposed Description
+                      {isVerified ? 'Now live in Shopify' : 'Proposed Description'}
                     </Text>
                     <Text variant="bodySm" as="p" breakWord>
-                      {stripHtml(updates.descriptionHtml)}
+                      {stripHtml(isVerified ? liveDescriptionHtml : updates.descriptionHtml)}
                     </Text>
                     {fieldReasons.descriptionHtml && (
                       <Text variant="bodyXs" as="p" tone="subdued">
@@ -812,14 +860,23 @@ function ProposalCardInner({
               if (st === 'failed' || st === 'verification_failed') return <Badge tone="critical">Failed</Badge>
               return <Badge tone="attention">Needs verification</Badge>
             }
-            const kwText = (k) => (typeof k === 'string' ? k : (k && (k.keyword || k.term || k.name)) || '')
-            const kws = [...new Set([primaryKeyword, ...supportingKeywords].map((k) => String(kwText(k)).trim().toLowerCase()).filter(Boolean))]
-            const descText = updates.descriptionHtml ? String(stripHtml(updates.descriptionHtml)).toLowerCase() : ''
-            const tagList = Array.isArray(updates.tags) ? updates.tags.map((t) => String(t).toLowerCase()) : []
-            const showKw = kws.length > 0 && (Boolean(descText) || tagList.length > 0)
+            const rawKeywordCounts =
+              (isVerified && proposal.verified_score?.keyword_counts) ||
+              seoMeta.keyword_counts ||
+              seoScore?.after?.evaluated?.keyword_counts ||
+              null
+            const matchedMap = rawKeywordCounts?.matched_keywords || {}
+            const keywordFields = [
+              { key: 'seo_title', label: 'SEO title' },
+              { key: 'meta_description', label: 'Meta description' },
+              { key: 'description', label: 'Description' },
+              { key: 'tags', label: 'Tags' },
+            ]
+            const availableKeywordChips = rawKeywordCounts
+              ? keywordFields.filter(({ key }) => typeof rawKeywordCounts[key] === 'number')
+              : []
+            const showKw = hasSeoUpdate || hasSeoResearch || availableKeywordChips.length > 0
             if (!catPlan && !altPlan && !showKw) return null
-            const inDesc = kws.filter((k) => descText.includes(k)).length
-            const inTags = kws.filter((k) => tagList.some((t) => t.includes(k))).length
             return (
               <BlockStack gap="200">
                 {catPlan && (
@@ -862,13 +919,27 @@ function ProposalCardInner({
                 )}
                 {showKw && (
                   <Box background="bg-surface-secondary" padding="200" borderRadius="100">
-                    <InlineStack gap="300" blockAlign="center" wrap>
+                    <InlineStack gap="200" blockAlign="center" wrap>
                       <Text variant="bodySm" as="span"><strong>Keyword use:</strong></Text>
-                      {descText && (
-                        <Badge tone={inDesc > 0 ? 'success' : 'attention'}>{`Description: ${inDesc} of ${kws.length}`}</Badge>
-                      )}
-                      {tagList.length > 0 && (
-                        <Badge tone={inTags > 0 ? 'success' : 'attention'}>{`Tags: ${inTags} of ${kws.length}`}</Badge>
+                      {availableKeywordChips.length > 0 ? (
+                        availableKeywordChips.map(({ key, label }) => {
+                          const count = rawKeywordCounts[key]
+                          const matched = Array.isArray(matchedMap[key]) ? matchedMap[key] : []
+                          const tooltipContent = matched.length > 0
+                            ? `Matched keywords: ${matched.join(', ')}`
+                            : 'No researched keywords matched in this field'
+                          return (
+                            <Tooltip key={key} content={tooltipContent}>
+                              <span>
+                                <Badge tone={count > 0 ? 'success' : 'attention'}>
+                                  {`${label}: ${count}`}
+                                </Badge>
+                              </span>
+                            </Tooltip>
+                          )
+                        })
+                      ) : (
+                        <Badge tone="read-only">Keyword count unavailable</Badge>
                       )}
                     </InlineStack>
                   </Box>
@@ -983,7 +1054,7 @@ function ProposalCardInner({
           {superseded && isPending && (
             <Banner tone="info">
               <Text variant="bodySm" as="p">
-                This SEO version was replaced by a newer one below. Use the newest card to apply to Shopify.
+                Updated below — use the newest card to apply to Shopify.
               </Text>
             </Banner>
           )}
@@ -1002,6 +1073,14 @@ function ProposalCardInner({
             return (
               <>
                 <Divider />
+
+          {staleNotice && (
+            <Banner tone="warning">
+              <Text variant="bodySm" as="p">
+                {staleNotice}
+              </Text>
+            </Banner>
+          )}
                 {requiresSeparateApproval && (
                   <Banner tone="warning" title="Explicit confirmation required">
                     <BlockStack gap="200">
@@ -1095,9 +1174,11 @@ function ProposalCardInner({
 }
 
 export function ProposalCard(props) {
-  const { proposal, onRegenerateTrending, confirming = false } = props
+  const { proposal, onRegenerateTrending, onConfirm, confirming = false } = props
   const [saved, setSaved] = useState(null)
   const [regenerating, setRegenerating] = useState(false)
+  const [checkingVersion, setCheckingVersion] = useState(false)
+  const [staleNotice, setStaleNotice] = useState(null)
 
   const proposalId = proposal?.proposal_id || null
   const lc = (proposal?.lifecycle_status || '').toLowerCase()
@@ -1115,14 +1196,21 @@ export function ProposalCard(props) {
   if (looksVerified && !proposal?.verified_score) mode = 'score'
   else if (looksFailed) mode = 'failed'
   else if (looksInFlight) mode = 'inflight'
-  const lookupId = mode ? proposalId : null
+  const lookupId = proposalId
 
   useEffect(() => {
     let active = true
     let timer = null
     setSaved(null)
+    setStaleNotice(null)
     if (!lookupId) return undefined
-    const delays = mode === 'failed' ? [0] : mode === 'inflight' ? [0, 2000, 5000, 10000] : [0, 1500, 4000, 9000]
+    const delays = mode === 'failed'
+      ? [0]
+      : mode === 'inflight'
+        ? [0, 2000, 5000, 10000]
+        : mode === 'score'
+          ? [0, 1500, 4000, 9000]
+          : [0]
     const attempt = (i) => {
       const retry = () => {
         if (active && i + 1 < delays.length) timer = setTimeout(() => attempt(i + 1), delays[i + 1])
@@ -1137,15 +1225,23 @@ export function ProposalCard(props) {
           if (score && !score.label && typeof score.score === 'number') {
             score = { ...score, label: `${score.score}/100` }
           }
-          if (verified || score) {
+          let prevScore = rec.previous_score || null
+          if (prevScore && !prevScore.label && typeof prevScore.score === 'number') {
+            prevScore = { ...prevScore, label: `${prevScore.score}/100` }
+          }
+          if (rec.proposal_id || verified || score) {
             setSaved({
+              dbProposal: rec.proposal_id ? rec : null,
               verified,
               score,
+              previous_score: prevScore,
+              updated_product: rec.updated_product || null,
+              field_results: rec.field_results || null,
               verified_at: rec.verified_at || null,
               verification_result: rec.verification_result || null,
             })
           }
-          const done = mode === 'score' ? Boolean(score) : verified
+          const done = !mode ? true : mode === 'score' ? Boolean(score) : verified
           if (!done) retry()
         })
         .catch(retry)
@@ -1155,15 +1251,34 @@ export function ProposalCard(props) {
       active = false
       if (timer) clearTimeout(timer)
     }
-  }, [lookupId, mode])
+  }, [lookupId, mode, proposal?.proposal_version, proposal?.updated_at])
 
   let mergedProposal = proposal
   if (proposal && saved) {
+    const dbRec = saved.dbProposal || {}
     const takeScore = saved.score && !proposal.verified_score && (looksVerified || saved.verified)
     const takeVerified = saved.verified && !looksVerified
     mergedProposal = {
       ...proposal,
+      ...(dbRec.proposal_id
+        ? {
+            proposal_version: dbRec.proposal_version ?? proposal.proposal_version,
+            updated_at: dbRec.updated_at ?? proposal.updated_at,
+            approval_status: dbRec.approval_status ?? proposal.approval_status,
+            lifecycle_status: dbRec.lifecycle_status ?? proposal.lifecycle_status,
+            current_values: dbRec.current_values ?? proposal.current_values,
+            proposed_updates: dbRec.proposed_updates ?? proposal.proposed_updates,
+            field_reasons: dbRec.field_reasons ?? proposal.field_reasons,
+            seo_metadata: dbRec.seo_metadata ?? proposal.seo_metadata,
+            keyword_research: dbRec.keyword_research ?? proposal.keyword_research,
+            explanations: dbRec.explanations ?? proposal.explanations,
+            ...(proposal.downgrade_message ? { downgrade_message: proposal.downgrade_message } : {}),
+          }
+        : {}),
       ...(takeScore ? { verified_score: saved.score } : {}),
+      ...(saved.previous_score && !proposal.previous_score ? { previous_score: saved.previous_score } : {}),
+      ...(saved.updated_product && !proposal.updated_product ? { updated_product: saved.updated_product } : {}),
+      ...(saved.field_results && !proposal.field_results ? { field_results: saved.field_results } : {}),
       ...(takeVerified
         ? {
             lifecycle_status: 'verified',
@@ -1176,11 +1291,43 @@ export function ProposalCard(props) {
     }
   }
 
+  const handleConfirm = onConfirm
+    ? async (tId, approved, pId, pIds, confirmIdChange) => {
+        if (approved && proposalId) {
+          setCheckingVersion(true)
+          setStaleNotice(null)
+          try {
+            const res = await getDescriptionProposal(proposalId)
+            const rec = res?.proposal || res || null
+            if (rec && rec.proposal_id) {
+              const cardVer = Number(mergedProposal?.proposal_version || 1)
+              const dbVer = Number(rec.proposal_version || 1)
+              const cardUpd = mergedProposal?.updated_at ? String(mergedProposal.updated_at) : null
+              const dbUpd = rec.updated_at ? String(rec.updated_at) : null
+              if (dbVer !== cardVer || (cardUpd && dbUpd && cardUpd !== dbUpd)) {
+                setSaved((prev) => ({
+                  ...(prev || {}),
+                  dbProposal: rec,
+                }))
+                setStaleNotice('Proposal was updated in the database. Card refreshed to the latest version — please review and approve again.')
+                return
+              }
+            }
+          } catch {
+            // Backend also enforces proposal_version check
+          } finally {
+            setCheckingVersion(false)
+          }
+        }
+        return onConfirm(tId, approved, pId, pIds, confirmIdChange, mergedProposal?.proposal_version ?? 1)
+      }
+    : undefined
+
   const handleRegenerate = onRegenerateTrending
-    ? async (p, mode) => {
+    ? async (p, regenMode) => {
         setRegenerating(true)
         try {
-          await onRegenerateTrending(p, mode)
+          await onRegenerateTrending(p, regenMode)
         } finally {
           setRegenerating(false)
         }
@@ -1191,7 +1338,10 @@ export function ProposalCard(props) {
     <ProposalCardInner
       {...props}
       proposal={mergedProposal}
-      confirming={confirming || regenerating}
+      onConfirm={handleConfirm}
+      confirming={confirming || regenerating || checkingVersion}
+      regenerating={regenerating}
+      staleNotice={staleNotice}
       onRegenerateTrending={handleRegenerate}
     />
   )

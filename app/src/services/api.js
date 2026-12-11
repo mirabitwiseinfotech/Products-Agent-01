@@ -279,6 +279,7 @@ export const confirmAgentTask = async (
   proposalId = null,
   proposalIds = null,
   confirmIdentityChange = false,
+  proposalVersion = null,
 ) => {
   const payload = { approved }
   if (taskId && taskId !== 'null' && taskId !== 'undefined') {
@@ -292,6 +293,9 @@ export const confirmAgentTask = async (
   }
   if (confirmIdentityChange) {
     payload.confirm_identity_change = true
+  }
+  if (typeof proposalVersion === 'number' && proposalVersion >= 1) {
+    payload.proposal_version = proposalVersion
   }
   return request('POST', '/agent-chat/confirm', { data: payload })
 }

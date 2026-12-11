@@ -39,6 +39,7 @@ class AgentConfirmationRequest(BaseModel):
     approved: bool
     proposal_id: str | None = None
     proposal_ids: list[str] | None = None
+    proposal_version: int | None = None
     conversation_id: str | None = None
     confirm_identity_change: bool = False
 

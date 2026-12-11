@@ -115,18 +115,26 @@ export function PendingProposalsPanel({
   const [actingProposalId, setActingProposalId] = useState(null)
 
   // Same rule as the backend: approval_status AND lifecycle_status are "pending"
-  // (a missing lifecycle_status falls back to approval_status).
-  const pendingProposals = Array.isArray(proposals)
-    ? proposals.filter((p) => {
-      if (!p || typeof p !== 'object') return false
+  // (a missing lifecycle_status falls back to approval_status). Dedupe by proposal_id.
+  const pendingProposals = (() => {
+    if (!Array.isArray(proposals)) return []
+    const seenIds = new Set()
+    const out = []
+    for (const p of proposals) {
+      if (!p || typeof p !== 'object') continue
       const approval = String(p.approval_status || 'pending').toLowerCase()
       const lifecycle = String(p.lifecycle_status || approval).toLowerCase()
-      return approval === 'pending' && lifecycle === 'pending'
-    })
-    : []
-  // Show the database total, not just the number of loaded cards.
+      if (approval !== 'pending' || lifecycle !== 'pending') continue
+      const pid = String(p.proposal_id || p._id || p.id || '')
+      if (pid && seenIds.has(pid)) continue
+      if (pid) seenIds.add(pid)
+      out.push(p)
+    }
+    return out
+  })()
+  // Pending count must equal unique pending proposals (use total only when paginated beyond loaded batch).
   const displayCount =
-    typeof total === 'number' && total >= pendingProposals.length
+    typeof total === 'number' && Array.isArray(proposals) && proposals.length >= 50 && total > pendingProposals.length
       ? total
       : pendingProposals.length
 

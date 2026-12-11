@@ -11,11 +11,246 @@ Responsibilities:
 
 from __future__ import annotations
 
+import logging
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 from app.agent.auditor import audit_product
 from app.schemas.shopify_connection import normalize_shop_domain
+
+logger = logging.getLogger("uvicorn.error")
+
+_SEO_IMPROVEMENT_TYPES = frozenset({
+    "seo",
+    "description_and_seo",
+    "description_seo",
+    "combined",
+    "all",
+    "improve_all",
+    "improve_all_issues",
+})
+
+
+def _is_seo_proposal(
+    proposal: dict | None,
+    improvement_type: str | None = None,
+    target_fields: list[str] | None = None,
+) -> bool:
+    prop = proposal or {}
+    imp = (improvement_type or prop.get("improvement_type") or "").strip().lower()
+    if imp in {"image", "category"}:
+        return False
+    fields = set(target_fields or prop.get("target_fields") or [])
+    if fields == {"media"} or fields == {"category"}:
+        return False
+    if imp in _SEO_IMPROVEMENT_TYPES or "seo" in fields:
+        return True
+    updates = prop.get("proposed_updates") or {}
+    return isinstance(updates.get("seo"), dict)
+
+
+def _find_pending_seo_proposals(
+    proposal_collection: Any,
+    product_id: str,
+    resolved_store: str,
+) -> list[dict[str, Any]]:
+    prod_id_str = str(product_id)
+    prod_num = prod_id_str.rstrip("/").split("/")[-1]
+    prod_gid = f"gid://shopify/Product/{prod_num}"
+    id_variants = list({prod_id_str, prod_num, prod_gid})
+    query = {
+        "store": resolved_store,
+        "product_id": {"$in": id_variants},
+        "approval_status": "pending",
+        "$or": [
+            {"improvement_type": {"$in": list(_SEO_IMPROVEMENT_TYPES)}},
+            {"proposed_updates.seo": {"$exists": True}},
+            {"target_fields": "seo"},
+        ],
+    }
+    cursor = proposal_collection.find(query)
+    try:
+        return list(cursor.sort("_id", -1))
+    except AttributeError:
+        docs = list(cursor)
+        docs.sort(key=lambda d: str(d.get("_id", "")), reverse=True)
+        return docs
+
+
+def _merge_missing_seo_fields(proposal: dict[str, Any], existing_pending: dict[str, Any]) -> list[str]:
+    """Keep any field from existing_pending if the new proposal failed/dropped it."""
+    new_updates = dict(proposal.get("proposed_updates") or {})
+    old_updates = dict(existing_pending.get("proposed_updates") or {})
+    new_seo = dict(new_updates.get("seo") or {})
+    old_seo = dict(old_updates.get("seo") or {})
+    new_reasons = dict(proposal.get("field_reasons") or {})
+    old_reasons = dict(existing_pending.get("field_reasons") or {})
+    kept: list[str] = []
+
+    if not str(new_seo.get("title") or "").strip() and str(old_seo.get("title") or "").strip():
+        new_seo["title"] = old_seo["title"]
+        if "seo_title" not in new_reasons and "seo_title" in old_reasons:
+            new_reasons["seo_title"] = old_reasons["seo_title"]
+        kept.append("seo.title")
+
+    if not str(new_seo.get("description") or "").strip() and str(old_seo.get("description") or "").strip():
+        new_seo["description"] = old_seo["description"]
+        if "seo_description" not in new_reasons and "seo_description" in old_reasons:
+            new_reasons["seo_description"] = old_reasons["seo_description"]
+        kept.append("seo.description")
+
+    if new_seo:
+        new_updates["seo"] = new_seo
+
+    if not str(new_updates.get("descriptionHtml") or "").strip() and str(old_updates.get("descriptionHtml") or "").strip():
+        new_updates["descriptionHtml"] = old_updates["descriptionHtml"]
+        if "descriptionHtml" not in new_reasons and "descriptionHtml" in old_reasons:
+            new_reasons["descriptionHtml"] = old_reasons["descriptionHtml"]
+        kept.append("descriptionHtml")
+
+    old_tags = old_updates.get("tags")
+    new_tags = new_updates.get("tags")
+    if (not isinstance(new_tags, list) or len(new_tags) == 0) and isinstance(old_tags, list) and len(old_tags) > 0:
+        new_updates["tags"] = list(old_tags)
+        if "tags" not in new_reasons and "tags" in old_reasons:
+            new_reasons["tags"] = old_reasons["tags"]
+        kept.append("tags")
+
+    if kept:
+        proposal["proposed_updates"] = new_updates
+        proposal["field_reasons"] = new_reasons
+        if not proposal.get("seo_metadata") and existing_pending.get("seo_metadata"):
+            proposal["seo_metadata"] = dict(existing_pending["seo_metadata"])
+        if not proposal.get("keyword_research") and existing_pending.get("keyword_research"):
+            proposal["keyword_research"] = dict(existing_pending["keyword_research"])
+        logger.info(
+            "SEO regeneration kept fields from existing pending proposal %s: %s",
+            existing_pending.get("_id"),
+            ", ".join(kept),
+        )
+    return kept
+
+
+def _score_with_rubric(proposal: dict[str, Any], product: dict[str, Any]) -> int | None:
+    try:
+        from app.agent_guides.seo.rubric import evaluate_proposal_seo
+
+        meta = proposal.get("seo_metadata") if isinstance(proposal.get("seo_metadata"), dict) else {}
+        kr = proposal.get("keyword_research") if isinstance(proposal.get("keyword_research"), dict) else {}
+        res = evaluate_proposal_seo(
+            product,
+            proposal.get("proposed_updates") or {},
+            primary_keyword=meta.get("primary_keyword") or kr.get("primary_keyword") or "",
+            supporting_keywords=meta.get("supporting_keywords") or kr.get("supporting_keywords") or [],
+        )
+        return int(res["score"])
+    except Exception:
+        return None
+
+
+def _upsert_seo_proposal(
+    proposal: dict[str, Any],
+    *,
+    product: dict[str, Any],
+    proposal_collection: Any,
+    resolved_store: str,
+    application_id: str | None,
+    improvement_type: str | None,
+    target_fields: list[str] | None,
+    task_id: str | None = None,
+    conversation_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Enforce 1 pending SEO proposal per product, no-drop on regen, and no-downgrade."""
+    existing_list = _find_pending_seo_proposals(proposal_collection, product["id"], resolved_store)
+    if not existing_list:
+        return None
+
+    existing_pending = existing_list[0]
+    if len(existing_list) > 1:
+        older_ids = [d["_id"] for d in existing_list[1:] if d.get("_id") is not None]
+        if older_ids:
+            proposal_collection.update_many(
+                {"_id": {"$in": older_ids}},
+                {"$set": {
+                    "approval_status": "superseded",
+                    "lifecycle_status": "superseded",
+                    "status": "superseded",
+                }},
+            )
+
+    _merge_missing_seo_fields(proposal, existing_pending)
+    _attach_seo_score(proposal, product)
+    try:
+        from app.agent.proposals.score_stages import compute_keyword_counts
+
+        _meta = proposal.get("seo_metadata") if isinstance(proposal.get("seo_metadata"), dict) else {}
+        _kr = proposal.get("keyword_research") if isinstance(proposal.get("keyword_research"), dict) else {}
+        _kc = compute_keyword_counts(
+            product,
+            proposal.get("proposed_updates") or {},
+            primary_keyword=_meta.get("primary_keyword") or _kr.get("primary_keyword") or "",
+            supporting_keywords=_meta.get("supporting_keywords") or _kr.get("supporting_keywords") or [],
+        )
+        if isinstance(proposal.get("seo_metadata"), dict):
+            proposal["seo_metadata"]["keyword_counts"] = _kc
+    except Exception:
+        pass
+
+    new_score = _score_with_rubric(proposal, product)
+    existing_score = _score_with_rubric(existing_pending, product)
+    if new_score is not None and existing_score is not None and new_score < existing_score:
+        msg = f"Trending version scored {new_score}, current proposal {existing_score} kept."
+        kept_doc = {k: v for k, v in existing_pending.items() if k != "_id"}
+        _attach_seo_score(kept_doc, product)
+        kept_doc["proposal_id"] = str(existing_pending["_id"])
+        kept_doc["proposal_version"] = existing_pending.get("proposal_version", 1)
+        kept_doc["updated_at"] = existing_pending.get("updated_at")
+        kept_doc["approval_status"] = "pending"
+        kept_doc["lifecycle_status"] = "pending"
+        kept_doc["downgrade_message"] = msg
+        kept_doc["message"] = msg
+        explanations = list(kept_doc.get("explanations") or [])
+        if msg not in explanations:
+            explanations.insert(0, msg)
+        kept_doc["explanations"] = explanations
+        logger.info("SEO no-downgrade kept proposal %s (%s)", kept_doc["proposal_id"], msg)
+        return kept_doc
+
+    proposal_id_str = str(existing_pending["_id"])
+    next_version = int(existing_pending.get("proposal_version") or 1) + 1
+    now_utc = datetime.now(timezone.utc)
+    update_fields: dict[str, Any] = {
+        "approval_status": "pending",
+        "lifecycle_status": "pending",
+        "proposal_version": next_version,
+        "updated_at": now_utc,
+        "downgrade_message": None,
+        "current_values": proposal.get("current_values", existing_pending.get("current_values", {})),
+        "proposed_updates": proposal.get("proposed_updates", {}),
+        "improvement_type": improvement_type or proposal.get("improvement_type") or existing_pending.get("improvement_type") or "seo",
+        "target_fields": target_fields or proposal.get("target_fields") or list((proposal.get("proposed_updates") or {}).keys()),
+    }
+    for meta_key in ("seo_metadata", "keyword_research", "field_reasons", "explanations", "research_status", "research", "missing_information"):
+        if proposal.get(meta_key) is not None:
+            update_fields[meta_key] = proposal[meta_key]
+    if task_id:
+        update_fields["task_id"] = task_id
+    if conversation_id:
+        update_fields["conversation_id"] = conversation_id
+
+    proposal_collection.update_one(
+        {"_id": existing_pending["_id"]},
+        {"$set": update_fields},
+    )
+    proposal["proposal_id"] = proposal_id_str
+    proposal["proposal_version"] = next_version
+    proposal["updated_at"] = now_utc
+    proposal["approval_status"] = "pending"
+    proposal["lifecycle_status"] = "pending"
+    proposal["task_id"] = task_id or existing_pending.get("task_id")
+    proposal["conversation_id"] = conversation_id or existing_pending.get("conversation_id")
+    return proposal
 
 APPROVABLE_PRODUCT_FIELDS = frozenset({
     "title",
@@ -230,6 +465,25 @@ async def create_description_proposal(
     )
     proposal["evidence_status"] = effective_evidence.get("validation_status")
 
+    resolved_store = (
+        normalize_shop_domain(shop_domain)
+        if shop_domain
+        else (getattr(shopify_client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN)
+    )
+
+    if _is_seo_proposal(proposal, improvement_type, target_fields):
+        upserted = _upsert_seo_proposal(
+            proposal,
+            product=product,
+            proposal_collection=proposal_collection,
+            resolved_store=resolved_store,
+            application_id=application_id,
+            improvement_type=improvement_type,
+            target_fields=target_fields,
+        )
+        if upserted is not None:
+            return upserted
+
     if not proposal.get("proposed_updates"):
         proposal["proposal_id"] = None
         if proposal.get("is_already_good"):
@@ -239,12 +493,6 @@ async def create_description_proposal(
             proposal["approval_status"] = "needs_information"
             proposal["lifecycle_status"] = "needs_information"
         return proposal
-
-    resolved_store = (
-        normalize_shop_domain(shop_domain)
-        if shop_domain
-        else (getattr(shopify_client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN)
-    )
 
     _attach_seo_score(proposal, product)
 
@@ -418,6 +666,21 @@ async def create_shopify_facts_proposal(
     proposal["evidence"] = {**evidence, **proposal.get("evidence", {})}
     proposal["evidence"]["validation_status"] = "shopify_data_only"
 
+    if _is_seo_proposal(proposal, improvement_type, target_fields):
+        upserted = _upsert_seo_proposal(
+            proposal,
+            product=product,
+            proposal_collection=proposal_collection,
+            resolved_store=resolved_store,
+            application_id=application_id,
+            improvement_type=improvement_type,
+            target_fields=target_fields,
+            task_id=task_id,
+            conversation_id=conversation_id,
+        )
+        if upserted is not None:
+            return upserted
+
     if not proposal.get("proposed_updates"):
         proposal["proposal_id"] = None
         if proposal.get("is_already_good"):
@@ -463,9 +726,17 @@ async def create_shopify_facts_proposal(
             if is_force_regen
             else existing_pending.get("proposed_updates", proposal.get("proposed_updates"))
         )
+        now_utc = datetime.now(timezone.utc)
+        next_version = (
+            int(existing_pending.get("proposal_version") or 1) + 1
+            if is_force_regen
+            else int(existing_pending.get("proposal_version") or 1)
+        )
         update_fields = {
             "approval_status": "pending",
             "lifecycle_status": "pending",
+            "proposal_version": next_version,
+            "updated_at": now_utc if is_force_regen else existing_pending.get("updated_at", now_utc),
             "current_values": proposal.get("current_values", existing_pending.get("current_values", {})),
             "proposed_updates": persisted_updates,
         }
@@ -491,6 +762,8 @@ async def create_shopify_facts_proposal(
             {"$set": update_fields},
         )
         proposal["proposal_id"] = proposal_id_str
+        proposal["proposal_version"] = next_version
+        proposal["updated_at"] = update_fields["updated_at"]
         proposal["approval_status"] = "pending"
         proposal["lifecycle_status"] = "pending"
         proposal["task_id"] = task_id or existing_pending.get("task_id")
@@ -505,6 +778,7 @@ async def create_shopify_facts_proposal(
     proposal["approval_status"] = "pending"
     proposal["lifecycle_status"] = "pending"
     proposal["proposal_version"] = 1
+    proposal.setdefault("updated_at", datetime.now(timezone.utc))
     proposal["task_id"] = task_id
     proposal["conversation_id"] = conversation_id
     result = proposal_collection.insert_one(proposal)

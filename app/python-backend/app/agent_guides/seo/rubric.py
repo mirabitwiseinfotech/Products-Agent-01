@@ -34,14 +34,14 @@ from typing import Any, Iterable
 MAX_SCORE = 100
 
 CATEGORY_DEFS = (
-    ("title", "SEO title quality", 15),
-    ("meta", "Meta description quality", 20),
-    ("description", "Product description quality", 20),
-    ("keywords", "Primary and supporting keyword relevance", 15),
+    ("title", "SEO title quality", 13),
+    ("meta", "Meta description quality", 17),
+    ("description", "Product description quality", 17),
+    ("keywords", "Primary and supporting keyword relevance", 25),
     ("intent", "Search intent and buyer relevance", 10),
     ("slug", "URL slug quality", 5),
     ("image", "Image SEO and alt text", 5),
-    ("quality", "Product accuracy, readability and usefulness", 10),
+    ("quality", "Product accuracy, readability and usefulness", 8),
 )
 
 _STOPWORDS = frozenset(
@@ -118,7 +118,7 @@ def _jaccard(a: str, b: str) -> float:
 
 def _phrase_count(text: str, phrase: str) -> int:
     p = _norm(phrase)
-    return f" {_norm(text)} ".count(f" {p} ") if p else 0
+    return len(re.findall(rf"(?<!\S){re.escape(p)}(?!\S)", _norm(text))) if p else 0
 
 
 def _item(iid: str, label: str, earned: float, maximum: float, note: str, applicable: bool = True) -> dict:
@@ -137,22 +137,22 @@ def _title_items(title: str, kw: str, name: str, brand: str) -> list[dict]:
     items: list[dict] = []
     n = len(title)
     if 30 <= n <= 60:
-        e, note = 5, f"{n} chars"
+        e, note = 4, f"{n} chars"
     elif 20 <= n < 30 or 60 < n <= 65:
-        e, note = 3, f"{n} chars (target 30-60)"
+        e, note = 2, f"{n} chars (target 30-60)"
     else:
         e, note = 0, f"{n} chars (target 30-60)"
-    items.append(_item("title_length", "Title length", e, 5, note))
+    items.append(_item("title_length", "Title length", e, 4, note))
 
     if kw and _has_phrase(title, kw):
         pos = _norm(title).find(_norm(kw))
         early = pos <= max(1, len(_norm(title)) // 2)
-        e, note = (5, "primary keyword in first half") if early else (4, "primary keyword present but late")
+        e, note = (4, "primary keyword in first half") if early else (3, "primary keyword present but late")
     elif kw and _has_tokens(title, kw):
         e, note = 2, "keyword words present, not as one phrase"
     else:
         e, note = 0, "primary keyword missing"
-    items.append(_item("title_keyword", "Primary keyword in title", e, 5, note))
+    items.append(_item("title_keyword", "Primary keyword in title", e, 4, note))
 
     words = _content(title)
     dupes = len(words) - len(set(words))
@@ -178,23 +178,23 @@ def _meta_items(meta: str, title: str, kw: str) -> list[dict]:
     items: list[dict] = []
     n = len(meta)
     if 120 <= n <= 155:
-        e, note = 6, f"{n} chars"
+        e, note = 5, f"{n} chars"
     elif 100 <= n < 120 or 155 < n <= 165:
-        e, note = 3, f"{n} chars (target 120-155)"
+        e, note = 2.5, f"{n} chars (target 120-155)"
     else:
         e, note = 0, f"{n} chars (target 120-155)" if n else "empty"
-    items.append(_item("meta_length", "Meta length", e, 6, note))
+    items.append(_item("meta_length", "Meta length", e, 5, note))
 
     if kw and _has_phrase(meta, kw):
-        e, note = 5, "primary keyword present"
+        e, note = 4, "primary keyword present"
     elif kw and _has_tokens(meta, kw):
         e, note = 2, "keyword words present, not as one phrase"
     else:
         e, note = 0, "primary keyword missing"
-    items.append(_item("meta_keyword", "Primary keyword in meta", e, 5, note))
+    items.append(_item("meta_keyword", "Primary keyword in meta", e, 4, note))
 
     has_cta = bool(set(_WORD_RE.findall(meta.lower())) & CTA_WORDS)
-    items.append(_item("meta_cta", "Call to action", 3 if has_cta else 0, 3, "action word present" if has_cta else "no action word"))
+    items.append(_item("meta_cta", "Call to action", 2 if has_cta else 0, 2, "action word present" if has_cta else "no action word"))
 
     complete = bool(meta) and meta[-1] in ".!?" and not _DANGLING_RE.search(meta)
     items.append(_item("meta_complete", "Complete sentence", 2 if complete else 0, 2, "ends cleanly" if complete else "no full stop or dangling end"))
@@ -214,8 +214,8 @@ def _description_items(html: str, kw: str) -> list[dict]:
     items: list[dict] = []
     if words == 0:
         for iid, label, mx in (
-            ("desc_length", "Description length", 8),
-            ("desc_keyword", "Keyword in description", 4),
+            ("desc_length", "Description length", 6),
+            ("desc_keyword", "Keyword in description", 3),
             ("desc_structure", "Structure", 3),
             ("desc_readability", "Readability", 3),
             ("desc_clean", "No repetition / stuffing", 2),
@@ -223,16 +223,16 @@ def _description_items(html: str, kw: str) -> list[dict]:
             items.append(_item(iid, label, 0, mx, "description is empty"))
         return items
 
-    e = 8 if words >= 80 else 5 if words >= 40 else 2 if words >= 15 else 0
-    items.append(_item("desc_length", "Description length", e, 8, f"{words} words"))
+    e = 6 if words >= 80 else 4 if words >= 40 else 1.5 if words >= 15 else 0
+    items.append(_item("desc_length", "Description length", e, 6, f"{words} words"))
 
     if kw and _has_phrase(text, kw):
-        e, note = 4, "primary keyword present"
+        e, note = 3, "primary keyword present"
     elif kw and _has_tokens(text, kw):
-        e, note = 2, "keyword words present, not as one phrase"
+        e, note = 1.5, "keyword words present, not as one phrase"
     else:
         e, note = 0, "primary keyword missing"
-    items.append(_item("desc_keyword", "Keyword in description", e, 4, note))
+    items.append(_item("desc_keyword", "Keyword in description", e, 3, note))
 
     blocks = len(re.findall(r"<(?:p|li|h[1-6])\b", html or "", re.IGNORECASE))
     e = 3 if blocks >= 2 else 1 if blocks == 1 else 0
@@ -244,14 +244,22 @@ def _description_items(html: str, kw: str) -> list[dict]:
     items.append(_item("desc_readability", "Readability", e, 3, f"{len(sentences)} sentence(s), {avg:.0f} words avg"))
 
     uniq = len({_norm(s) for s in sentences}) / len(sentences) if sentences else 1
-    stuffed = kw and _phrase_count(text, kw) > 4
+    stuffed = kw and _phrase_count(text, kw) > 3
     e = 2 if uniq >= 0.9 and not stuffed else 0
     items.append(_item("desc_clean", "No repetition / stuffing", e, 2, "clean" if e else "repeated sentences or keyword stuffing"))
     return items
 
 
 def _keyword_items(
-    title: str, meta: str, desc_text: str | None, kw: str, supporting: list[str], name: str
+    title: str,
+    meta: str,
+    desc_text: str | None,
+    kw: str,
+    supporting: list[str],
+    name: str,
+    *,
+    distinct_used: int = 0,
+    has_keywords: bool = False,
 ) -> list[dict]:
     items: list[dict] = []
     ov = _overlap(kw, name) if name else None
@@ -270,14 +278,33 @@ def _keyword_items(
     combined = " ".join(v for _, v in fields)
     if supporting:
         covered = [s for s in supporting if _has_tokens(combined, s)]
-        need = min(3, len(supporting))
-        e = 4 * min(1.0, len(covered) / need)
+        need = 3
+        e = round(4.0 * min(1.0, len(covered) / need), 1)
         items.append(_item("kw_supporting", "Supporting keywords worked into the text", e, 4, f"{len(covered)} of {len(supporting)} used (needs {need} for full marks)"))
     else:
         items.append(_item("kw_supporting", "Supporting keywords worked into the text", 0, 4, "no supporting keywords supplied", applicable=False))
 
-    stuffed = kw and (_phrase_count(title + " " + meta, kw) > 3 or (desc_text and _phrase_count(desc_text, kw) > 4))
+    all_kws_check = [k for k in ([kw] + list(supporting)) if k]
+    stuffed = any(
+        _phrase_count(title, k) > 1
+        or _phrase_count(meta, k) > 2
+        or (desc_text and _phrase_count(desc_text, k) > 3)
+        for k in all_kws_check
+    )
     items.append(_item("kw_stuffing", "No keyword stuffing", 0 if stuffed else 3, 3, "keyword repeated too often" if stuffed else "natural use"))
+
+    target_cov = 5
+    if not has_keywords:
+        items.append(_item("kw_coverage", "Keyword coverage across fields", 0, 10, "no keywords supplied", applicable=False))
+    else:
+        cov_pts = round(10.0 * min(1.0, distinct_used / target_cov), 1)
+        items.append(_item(
+            "kw_coverage",
+            "Keyword coverage across fields",
+            cov_pts,
+            10,
+            f"{distinct_used}/{target_cov} distinct keywords covered across title, meta, description, tags",
+        ))
     return items
 
 
@@ -329,7 +356,7 @@ def _quality_items(title: str, meta: str, desc_text: str | None, facts_corpus: s
     combined = " ".join(x for x in (title, meta, desc_text or "") if x).casefold()
     corpus = (facts_corpus or "").casefold()
     bad_claims = [c for c in UNSUPPORTED_CLAIMS if c in combined and c not in corpus]
-    items = [_item("q_claims", "No unsupported claims", 0 if bad_claims else 4, 4, f"unsupported: {', '.join(bad_claims)}" if bad_claims else "no unsupported claims")]
+    items = [_item("q_claims", "No unsupported claims", 0 if bad_claims else 3, 3, f"unsupported: {', '.join(bad_claims)}" if bad_claims else "no unsupported claims")]
 
     problems = 0
     for text in (title, meta, desc_text or ""):
@@ -344,7 +371,7 @@ def _quality_items(title: str, meta: str, desc_text: str | None, facts_corpus: s
     useful = bool(meta) and bool(title) and _jaccard(meta, title) < 0.8
     if useful and desc_text:
         useful = _jaccard(desc_text, meta) < 0.8
-    items.append(_item("q_useful", "Fields add different information", 3 if useful else 0, 3, "each field adds something" if useful else "fields repeat each other or are empty"))
+    items.append(_item("q_useful", "Fields add different information", 2 if useful else 0, 2, "each field adds something" if useful else "fields repeat each other or are empty"))
     return items
 
 
@@ -356,6 +383,7 @@ def evaluate_seo(
     description_html: str | None,
     handle: str | None,
     image_alt: str | None,
+    tags: Iterable[str] | None = None,
     name: str = "",
     brand: str = "",
     primary_keyword: str = "",
@@ -371,6 +399,8 @@ def evaluate_seo(
     meta = (meta or "").strip()
     desc_html = description_html
     desc_text = None if desc_html is None else _plain(desc_html)
+    tags_list = [str(t).strip() for t in (tags or []) if str(t).strip()]
+    tags_text = " ".join(tags_list)
 
     keyword = (primary_keyword or "").strip()
     keyword_source = "research" if keyword else "product name"
@@ -378,13 +408,29 @@ def evaluate_seo(
         keyword = re.split(r"\s+[-|:–—]\s+", (name or "").strip())[0]
     supporting = [s.strip() for s in (supporting_keywords or []) if s and s.strip() and _norm(s) != _norm(keyword)]
 
+    all_kws: list[str] = []
+    _seen_kw: set[str] = set()
+    for _k in ([keyword, *supporting] if keyword else list(supporting)):
+        if _k and _k.casefold() not in _seen_kw:
+            all_kws.append(_k)
+            _seen_kw.add(_k.casefold())
+
+    _title_kw_hits = [k for k in all_kws if title and (_has_phrase(title, k) or _has_tokens(title, k))]
+    _meta_kw_hits = [k for k in all_kws if meta and (_has_phrase(meta, k) or _has_tokens(meta, k))]
+    _desc_kw_hits = [k for k in all_kws if desc_text and (_has_phrase(desc_text, k) or _has_tokens(desc_text, k))]
+    _tags_kw_hits = [k for k in all_kws if tags_text and (_has_phrase(tags_text, k) or _has_tokens(tags_text, k))]
+    _distinct_used = len({k.casefold() for k in (_title_kw_hits + _meta_kw_hits + _desc_kw_hits + _tags_kw_hits)})
+
     parts = {
         "title": _title_items(title, keyword, name, brand),
         "meta": _meta_items(meta, title, keyword),
         "description": _description_items(desc_html, keyword) if desc_html is not None else [
-            _item("description", "Product description", 0, 20, "description not available", applicable=False)
+            _item("description", "Product description", 0, 17, "description not available", applicable=False)
         ],
-        "keywords": _keyword_items(title, meta, desc_text, keyword, supporting, name),
+        "keywords": _keyword_items(
+            title, meta, desc_text, keyword, supporting, name,
+            distinct_used=_distinct_used, has_keywords=bool(all_kws),
+        ),
         "intent": _intent_items(title, meta, keyword, name, brand),
         "slug": _slug_items(handle, keyword, name),
         "image": _image_items(image_alt, name, keyword),
@@ -398,6 +444,7 @@ def evaluate_seo(
         "title_clean": bool(title),
         "kw_relevance": _has_text,
         "kw_stuffing": _has_text,
+        "kw_coverage": _has_text,
         "q_claims": _has_text,
         "q_readability": _has_text,
     }
@@ -431,6 +478,7 @@ def evaluate_seo(
                 issues.append(f'{cat["label"]}: {i["label"]} ({i["earned"]:g}/{i["max"]:g}) - {i["note"]}')
 
     grade = "excellent" if score >= 90 else "good" if score >= 80 else "fair" if score >= 65 else "weak"
+
     return {
         "score": score,
         "max": MAX_SCORE,
@@ -451,6 +499,19 @@ def evaluate_seo(
             "primary_keyword": keyword,
             "primary_keyword_source": keyword_source,
             "supporting_keywords": supporting,
+            "keyword_counts": {
+                "seo_title": len(_title_kw_hits),
+                "meta_description": len(_meta_kw_hits),
+                "description": len(_desc_kw_hits),
+                "tags": len(_tags_kw_hits),
+                "distinct_used": _distinct_used,
+                "matched_keywords": {
+                    "seo_title": _title_kw_hits,
+                    "meta_description": _meta_kw_hits,
+                    "description": _desc_kw_hits,
+                    "tags": _tags_kw_hits,
+                },
+            },
         },
     }
 
@@ -480,7 +541,8 @@ def build_final_state(product: dict[str, Any], proposed_updates: dict[str, Any] 
     else:
         alt = None
 
-    return {"title": title, "meta": meta, "description_html": desc, "handle": handle, "image_alt": alt}
+    tags = updates.get("tags") if "tags" in updates else (product.get("tags") or [])
+    return {"title": title, "meta": meta, "description_html": desc, "handle": handle, "image_alt": alt, "tags": tags}
 
 
 def evaluate_proposal_seo(

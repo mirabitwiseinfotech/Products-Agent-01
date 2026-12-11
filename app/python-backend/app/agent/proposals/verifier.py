@@ -568,10 +568,12 @@ async def verify_proposal_update(
     mismatch_reason = _comparison_failure_message(comparisons)
     matches = mismatch_reason is None
     verified_score = None
+    previous_score = None
     if matches:
         try:
-            from app.agent.proposals.score_stages import compute_verified_score
+            from app.agent.proposals.score_stages import compute_previous_score, compute_verified_score
             verified_score = compute_verified_score(product, proposal)
+            previous_score = compute_previous_score(proposal)
         except Exception:
             verified_score = None
 
@@ -589,6 +591,7 @@ async def verify_proposal_update(
                     "verified_at": datetime.now(timezone.utc),
                     "verification_result": "matched",
                     "verified_score": verified_score,
+                    "previous_score": previous_score,
                     "field_results": comparisons,
                 }
             },

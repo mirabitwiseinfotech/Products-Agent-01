@@ -483,9 +483,11 @@ async def approve_description_proposal(
             }
 
         verified_score = None
+        previous_score = None
         try:
-            from app.agent.proposals.score_stages import compute_verified_score
+            from app.agent.proposals.score_stages import compute_previous_score, compute_verified_score
             verified_score = compute_verified_score(saved_product, proposal)
+            previous_score = compute_previous_score(proposal)
         except Exception:
             logging.getLogger("uvicorn.error").exception("Verified SEO score failed")
 
@@ -502,6 +504,7 @@ async def approve_description_proposal(
                     "verified_at": datetime.now(timezone.utc),
                     "verification_result": "matched",
                     "verified_score": verified_score,
+                    "previous_score": previous_score,
                     "field_results": _compare_approved_fields(
                         saved_product,
                         proposed_updates,
@@ -539,6 +542,7 @@ async def approve_description_proposal(
             "verified": True,
             "updated_fields": list(proposed_updates.keys()),
             "verified_score": verified_score,
+            "previous_score": previous_score,
             "product": saved_product,
             "mutation_response": mutation_response,
             "mutation_user_errors": mutation_user_errors,

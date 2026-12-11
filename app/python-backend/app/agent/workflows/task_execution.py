@@ -449,6 +449,7 @@ async def execute_planned_task(
                                         proposal.get("approval_status"),
                                     ),
                                     "proposal_version": proposal.get("proposal_version", 1),
+                                    "updated_at": proposal.get("updated_at"),
                                     "research_status": proposal.get("research_status", "not_requested"),
                                     "evidence_status": proposal.get("evidence_status", "shopify_data_only"),
                                     "current_values": proposal.get("current_values", {}),
@@ -475,6 +476,7 @@ async def execute_planned_task(
                                     "category_proposal": proposal.get("category_proposal"),
                                     "alt_text_proposals": proposal.get("alt_text_proposals") or [],
                                     "extras_notes": proposal.get("extras_notes") or [],
+                                    "downgrade_message": proposal.get("downgrade_message"),
                                 }
                                 if (
                                     imp_type == "combined"
@@ -558,7 +560,11 @@ async def execute_planned_task(
                             )
                             task_status = "completed"
                         elif prepared_count > 0:
-                            task_msg = (
+                            _downgrade_msg = next(
+                                (p.get("downgrade_message") for p in proposals_list if p.get("downgrade_message")),
+                                None,
+                            )
+                            task_msg = _downgrade_msg or (
                                 f"I prepared an improvement proposal for {prod_title}. "
                                 "Review the proposed updates below. "
                                 "No Shopify changes have been made yet."

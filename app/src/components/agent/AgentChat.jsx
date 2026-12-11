@@ -55,16 +55,18 @@ const isSilentRegenPrompt = (m) =>
 
 const normProductId = (v) => (v ? String(v).split('/').pop() : '')
 
-// A pending SEO card is "superseded" when a later, non-rejected SEO card exists for the same product.
+// A pending SEO card is "superseded" when a later, non-rejected SEO card exists for the same product (or same proposal_id).
 function computeSupersededIds(messages) {
   const entries = []
-  ;(messages || []).forEach((m) => {
+  ;(messages || []).forEach((m, msgIdx) => {
+    const msgKey = String(m?.id || msgIdx)
     const list = Array.isArray(m?.result?.proposals) ? m.result.proposals : []
     list.forEach((p) => {
       const id = String(p?.proposal_id || p?.id || '')
       if (!id || !p?.proposed_updates?.seo) return
       const state = String(p?.lifecycle_status || p?.status || p?.approval_status || '').toLowerCase()
       entries.push({
+        key: `${msgKey}:${id}`,
         id,
         product: normProductId(p.product_id),
         dead: ['declined', 'rejected', 'failed', 'verification_failed'].includes(state),
@@ -74,7 +76,9 @@ function computeSupersededIds(messages) {
   const out = new Set()
   entries.forEach((e, i) => {
     if (!e.product) return
-    if (entries.slice(i + 1).some((n) => n.product === e.product && n.id !== e.id && !n.dead)) out.add(e.id)
+    if (entries.slice(i + 1).some((n) => (n.product === e.product || n.id === e.id) && !n.dead)) {
+      out.add(e.key)
+    }
   })
   return out
 }
