@@ -7,12 +7,12 @@ function baseUrl() {
   return `${root}${prefix}/collection-seo`;
 }
 
-async function backendRequest(path, { method = "GET", body, query, timeoutMs = 120000 } = {}) {
+async function backendRequest(path, { method = "GET", body, query, headers: extraHeaders, timeoutMs = 120000 } = {}) {
   const url = new URL(`${baseUrl()}${path}`);
   Object.entries(query || {}).forEach(([key, value]) => {
     if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
   });
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", ...(extraHeaders || {}) };
   if (process.env.COLLECTION_SEO_API_KEY) headers["X-Api-Key"] = process.env.COLLECTION_SEO_API_KEY;
 
   let response;
@@ -42,57 +42,61 @@ async function backendRequest(path, { method = "GET", body, query, timeoutMs = 1
   return json;
 }
 
-export function requestProposals(body) {
-  return backendRequest("/propose-v2", { method: "POST", body });
+export function requestProposals(body, headers = {}) {
+  return backendRequest("/propose-v2", { method: "POST", body, headers });
 }
 
-export function startProposalJob(body) {
-  return backendRequest("/propose-v2/start", { method: "POST", body, timeoutMs: 30000 });
+export function startProposalJob(body, headers = {}) {
+  return backendRequest("/propose-v2/start", { method: "POST", body, headers, timeoutMs: 30000 });
 }
 
-export function getProposalJobStatus(jobId, shop) {
+export function getProposalJobStatus(jobId, shop, headers = {}) {
   return backendRequest(`/propose-v2/jobs/${encodeURIComponent(jobId)}`, {
     query: { shop },
+    headers,
     timeoutMs: 15000,
   });
 }
 
-export function getProposalJobResult(jobId, shop, { offset, limit } = {}) {
+export function getProposalJobResult(jobId, shop, { offset, limit } = {}, headers = {}) {
   return backendRequest(`/propose-v2/jobs/${encodeURIComponent(jobId)}/result`, {
     query: { shop, offset, limit },
+    headers,
     timeoutMs: 20000,
   });
 }
 
-export async function requestCategorySearchPhrases(product, broad = false) {
+export async function requestCategorySearchPhrases(product, broad = false, headers = {}) {
   const data = await backendRequest("/category-search-phrases", {
     method: "POST",
     body: { product, broad },
+    headers,
   });
   return Array.isArray(data?.phrases) ? data.phrases : [];
 }
 
-export async function requestCategorySearchPhrasesBatch(products, broad = false) {
+export async function requestCategorySearchPhrasesBatch(products, broad = false, headers = {}) {
   const data = await backendRequest("/category-search-phrases/batch", {
     method: "POST",
     body: { products, broad },
+    headers,
   });
   return data?.results && typeof data.results === "object" ? data.results : {};
 }
 
-export function saveAudit(body) {
-  return backendRequest("/audit", { method: "POST", body });
+export function saveAudit(body, headers = {}) {
+  return backendRequest("/audit", { method: "POST", body, headers });
 }
 
-export async function getHistory(shop, collectionIds = []) {
-  const data = await backendRequest("/history", { query: { shop, collection_ids: collectionIds.join(","), limit: 50 } });
+export async function getHistory(shop, collectionIds = [], headers = {}) {
+  const data = await backendRequest("/history", { query: { shop, collection_ids: collectionIds.join(","), limit: 50 }, headers });
   return data?.items || [];
 }
 
-export function getAudit(shop, auditId) {
-  return backendRequest(`/audit/${encodeURIComponent(auditId)}`, { query: { shop } });
+export function getAudit(shop, auditId, headers = {}) {
+  return backendRequest(`/audit/${encodeURIComponent(auditId)}`, { query: { shop }, headers });
 }
 
-export function saveRestoration(auditId, body) {
-  return backendRequest(`/audit/${encodeURIComponent(auditId)}/restoration`, { method: "POST", body });
+export function saveRestoration(auditId, body, headers = {}) {
+  return backendRequest(`/audit/${encodeURIComponent(auditId)}/restoration`, { method: "POST", body, headers });
 }

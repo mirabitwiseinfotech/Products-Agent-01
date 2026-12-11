@@ -20,6 +20,15 @@ import {
   startProposalJob,
 } from "./collectionsBackend.server";
 import { applyProposals, undoAudit } from "./collectionsApply.server";
+import { getAgentPlanHeaders } from "../planHeaders.server";
+
+async function collectionBackendHeaders(admin, shop) {
+  const planHeaders = await getAgentPlanHeaders(admin, shop);
+  return {
+    ...planHeaders,
+    ...(shop ? { "X-Shop-Domain": shop } : {}),
+  };
+}
 
 export function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -119,10 +128,10 @@ function deterministicPhrases(product) {
   return out;
 }
 
-async function resolvePhrasesMap(products, broad = false) {
+async function resolvePhrasesMap(products, broad = false, headers = {}) {
   if (!products.length) return {};
   try {
-    const batchPromise = requestCategorySearchPhrasesBatch(products.map(toSearchProduct), broad);
+    const batchPromise = requestCategorySearchPhrasesBatch(products.map(toSearchProduct), broad, headers);
     const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("phrase_timeout")), 10000));
     return await Promise.race([batchPromise, timeoutPromise]);
   } catch {
@@ -143,9 +152,9 @@ async function runWithPool(items, workerCount, fn) {
   await Promise.all(workers);
 }
 
-async function attachCategoryCandidates(admin, products) {
+async function attachCategoryCandidates(admin, products, headers = {}) {
   if (!products.length) return;
-  const narrowMap = await resolvePhrasesMap(products, false);
+  const narrowMap = await resolvePhrasesMap(products, false, headers);
   const missing = [];
 
   await runWithPool(products, 4, async (product) => {
@@ -162,7 +171,7 @@ async function attachCategoryCandidates(admin, products) {
   });
 
   if (!missing.length) return;
-  const broadMap = await resolvePhrasesMap(missing, true);
+  const broadMap = await resolvePhrasesMap(missing, true, headers);
   await runWithPool(missing, 4, async (product) => {
     try {
       const phrases = Array.isArray(broadMap[product.id]) ? broadMap[product.id] : [];
@@ -189,7 +198,8 @@ export async function loadCollectionsPage(admin, shop, request) {
     let history = [];
     let historyError = null;
     try {
-      history = await getHistory(shop, selected.map((c) => c.id));
+      const backendHeaders = await collectionBackendHeaders(admin, shop);
+      history = await getHistory(shop, selected.map((c) => c.id), backendHeaders);
     } catch (error) {
       historyError = error.message;
     }
@@ -240,7 +250,7 @@ function formatBackendProposalPayload(shop, collections, products, payload, cand
   };
 }
 
-async function buildProposalRequestBody(admin, shop, payload, { runCategoryPrepare = true } = {}) {
+async function buildProposalRequestBody(admin, shop, payload, { runCategoryPrepare = true, headers = {} } = {}) {
   const ids = (payload.collectionIds || []).filter((id) => /^gid:\/\/shopify\/Collection\/\d+$/.test(id)).slice(0, MAX_SELECTED_COLLECTIONS);
   if (!ids.length) throw new Error("Select at least one collection.");
   if (!(payload.collectionFields || []).length && !(payload.productFields || []).length) {
@@ -249,7 +259,7 @@ async function buildProposalRequestBody(admin, shop, payload, { runCategoryPrepa
   const collections = (await Promise.all(ids.map((id) => fetchCollection(admin, id)))).filter(Boolean);
   const products = payload.includeProducts && (payload.productFields || []).length ? await loadProductsForCollections(admin, collections) : [];
   if (runCategoryPrepare && (payload.productFields || []).includes("category")) {
-    await attachCategoryCandidates(admin, products);
+    await attachCategoryCandidates(admin, products, headers);
   }
   return formatBackendProposalPayload(shop, collections, products, payload, payload.candidatesById || null);
 }
@@ -265,6 +275,8 @@ export async function handleCollectionsAction(admin, shop, request) {
   }
 
   try {
+    const backendHeaders = await collectionBackendHeaders(admin, shop);
+
     if (intent === "category_prepare") {
       const chunk = (Array.isArray(payload.products) ? payload.products : []).slice(0, 8);
       const warnings = [];
@@ -275,7 +287,7 @@ export async function handleCollectionsAction(admin, shop, request) {
           p.categoryCandidatesError = "";
         });
         await Promise.race([
-          attachCategoryCandidates(admin, chunk),
+          attachCategoryCandidates(admin, chunk, backendHeaders),
           new Promise((resolve) => setTimeout(() => { timedOut = true; resolve(); }, 20000)),
         ]);
       }
@@ -295,8 +307,8 @@ export async function handleCollectionsAction(admin, shop, request) {
     }
 
     if (intent === "propose") {
-      const body = await buildProposalRequestBody(admin, shop, payload, { runCategoryPrepare: true });
-      const result = await requestProposals(body);
+      const body = await buildProposalRequestBody(admin, shop, payload, { runCategoryPrepare: true, headers: backendHeaders });
+      const result = await requestProposals(body, backendHeaders);
       return jsonResponse({ intent, ...result });
     }
 
@@ -306,9 +318,9 @@ export async function handleCollectionsAction(admin, shop, request) {
       }
       const body = Array.isArray(payload.collections) && payload.collections.length && Array.isArray(payload.products)
         ? formatBackendProposalPayload(shop, payload.collections, payload.products, payload, payload.candidatesById || null)
-        : await buildProposalRequestBody(admin, shop, payload, { runCategoryPrepare: false });
+        : await buildProposalRequestBody(admin, shop, payload, { runCategoryPrepare: false, headers: backendHeaders });
       try {
-        const started = await startProposalJob(body);
+        const started = await startProposalJob(body, backendHeaders);
         return jsonResponse({ intent, ...started });
       } catch (error) {
         if (error.status === 404) {
@@ -321,7 +333,7 @@ export async function handleCollectionsAction(admin, shop, request) {
     if (intent === "propose_status") {
       const jobId = String(payload.jobId || "").trim();
       if (!jobId) throw new Error("Job ID is required.");
-      const status = await getProposalJobStatus(jobId, shop);
+      const status = await getProposalJobStatus(jobId, shop, backendHeaders);
       return jsonResponse({ intent, ...status });
     }
 
@@ -330,7 +342,7 @@ export async function handleCollectionsAction(admin, shop, request) {
       if (!jobId) throw new Error("Job ID is required.");
       const offset = Number.isFinite(Number(payload.offset)) ? Math.max(0, Number(payload.offset)) : 0;
       const limit = Number.isFinite(Number(payload.limit)) ? Math.max(1, Math.min(2000, Number(payload.limit))) : 200;
-      const result = await getProposalJobResult(jobId, shop, { offset, limit });
+      const result = await getProposalJobResult(jobId, shop, { offset, limit }, backendHeaders);
       return jsonResponse({ intent, ...result });
     }
 

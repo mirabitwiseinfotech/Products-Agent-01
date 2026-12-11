@@ -151,7 +151,11 @@ export function BulkReportCard({ reportData = {}, onSendMessage, onViewReport })
       if (onViewReport && prod.id) {
         onViewReport(prod.id, title)
       } else if (onSendMessage) {
-        onSendMessage(`Inspect all issues for ${title}`)
+        const pid = rawId ? String(rawId).split('/').pop() : ''
+        onSendMessage(
+          `Inspect all issues for ${title}`,
+          pid ? { scope: 'specific_product', product_ids: [pid] } : undefined
+        )
       }
     }
 

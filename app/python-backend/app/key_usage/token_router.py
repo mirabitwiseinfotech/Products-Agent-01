@@ -16,7 +16,7 @@ CREDIT_USD = 0.001
 def ai_usage_table(
     request: Request,
     days: int = Query(30, ge=1, le=365),
-    feature: str = Query("agent-chat"),
+    feature: str | None = Query(None),
     own_key: bool = Query(False),
     tz_offset_minutes: int = Query(0, ge=-840, le=840),
 ):
@@ -63,7 +63,7 @@ def ai_usage_table(
 def ai_usage_table_by_plan(
     request: Request,
     days: int = Query(30, ge=1, le=365),
-    feature: str = Query("agent-chat"),
+    feature: str | None = Query(None),
     plan: str | None = Query(None),
     tz_offset_minutes: int = Query(0, ge=-840, le=840),
 ):

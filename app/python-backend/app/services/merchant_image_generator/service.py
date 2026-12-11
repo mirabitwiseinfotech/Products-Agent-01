@@ -217,6 +217,35 @@ def _sync_chat_message_generated_image(
         {"$set": updates},
     )
 
+    try:
+        from app.db.mongodb import proposal_collection
+
+        prop_status = "approved" if shopify_uploaded else "rejected"
+        prop_updates: dict = {
+            "approval_status": prop_status,
+            "status": prop_status,
+            "lifecycle_status": prop_status,
+            "generated_image.status": status,
+            "generated_image.shopify_uploaded": shopify_uploaded,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        if media_id is not None:
+            prop_updates["generated_image.media_id"] = media_id
+        if shopify_image_url is not None:
+            prop_updates["generated_image.shopify_image_url"] = shopify_image_url
+        if alt_text is not None:
+            prop_updates["generated_image.alt_text"] = alt_text
+
+        proposal_collection.update_many(
+            {
+                "store": str(store_id).strip(),
+                "generated_image.image_id": str(image_id).strip(),
+            },
+            {"$set": prop_updates},
+        )
+    except Exception as exc:
+        logger.warning("Could not sync proposal_collection for image %s: %s", image_id, exc)
+
 
 async def _find_reusable_media(graphql, media_id: str | None) -> str | None:
     """Return media_id if Shopify still has it and it has not failed processing.

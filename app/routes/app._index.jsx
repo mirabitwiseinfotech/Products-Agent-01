@@ -256,6 +256,15 @@ export default function AgentChatPage() {
   }, [checkHealthAndStore, loadConversations, loadProposals]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleProposalsUpdated = () => {
+      loadProposals();
+    };
+    window.addEventListener("proposals-updated", handleProposalsUpdated);
+    return () => window.removeEventListener("proposals-updated", handleProposalsUpdated);
+  }, [loadProposals]);
+
+  useEffect(() => {
     if (conversationId) {
       loadHistory(conversationId);
     }

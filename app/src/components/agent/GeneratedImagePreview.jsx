@@ -73,13 +73,18 @@ export default function GeneratedImagePreview({
     setSubmitting('approve')
     setActionError(null)
     try {
-      const res = await approveGeneratedProductImage(resolvedImageId, productId)
+      const res = await approveGeneratedProductImage(resolvedImageId, productId, {
+        altText: appliedInfo.altText || altText || undefined,
+      })
       setCurrentStatus(res?.status || 'approved_applied')
       setIsUploaded(Boolean(res?.shopify_uploaded ?? true))
       setAppliedInfo({
         shopifyImageUrl: res?.shopify_image_url || null,
         altText: res?.alt_text || null,
       })
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('proposals-updated'))
+      }
     } catch (err) {
       setActionError(err.message || 'Failed to upload image to Shopify.')
     } finally {
@@ -95,6 +100,9 @@ export default function GeneratedImagePreview({
       const res = await rejectGeneratedProductImage(resolvedImageId, productId)
       setCurrentStatus(res?.status || 'rejected')
       setIsUploaded(false)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('proposals-updated'))
+      }
     } catch (err) {
       setActionError(err.message || 'Failed to reject generated image.')
     } finally {

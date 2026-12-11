@@ -190,16 +190,27 @@ async def run_merchant_request(
         return {"task_id": None, "conversation_id": conversation_id, "status": "completed", "result": {"task_type": "greeting", "message": reply, "shopify_updated": False}}
 
     # Check if merchant is requesting actual AI image generation
+    raw_product_ids = [
+        str(p).rstrip("/").split("/")[-1].strip()
+        for p in (product_ids or [])
+        if str(p).strip()
+    ]
+    is_media_target = bool(target_fields and target_fields == ["media"])
     val_msg = (message or "").lower()
+    is_prompt_only_msg = bool(re.search(r"\b(prompts?|image[\s-]*prompts?|photo[\s-]*prompts?)\b", val_msg))
     is_actual_img = (
-        (is_actual_image_request(message) or bool(re.search(
-            r"\b(actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?|renders?|shots?)|"
-            r"(?:generate|create|produce|render|take)\s+(?:an?\s+)?actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?)|"
-            r"generate\s+(?:an?\s+)?(?:product\s+)?image\s+using\s+(?:our\s+agent|local\s+ai|stable\s+diffusion|ai)|"
-            r"regenerate\s+(?:the\s+|this\s+)?(?:product\s+)?(?:images?|photos?|photographs?))\b",
-            val_msg,
-        )))
-        and not bool(re.search(r"\b(prompts?|image[\s-]*prompts?|photo[\s-]*prompts?)\b", val_msg))
+        (
+            is_media_target
+            or is_actual_image_request(message)
+            or bool(re.search(
+                r"\b(actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?|renders?|shots?)|"
+                r"(?:generate|create|produce|render|take)\s+(?:an?\s+)?actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?)|"
+                r"generate\s+(?:an?\s+)?(?:product\s+)?image\s+using\s+(?:our\s+agent|local\s+ai|stable\s+diffusion|ai)|"
+                r"regenerate\s+(?:the\s+|this\s+)?(?:product\s+)?(?:images?|photos?|photographs?))\b",
+                val_msg,
+            ))
+        )
+        and not is_prompt_only_msg
     )
 
     active_task = get_active_task_fn(conversation_id)
@@ -236,7 +247,8 @@ async def run_merchant_request(
         "pending_proposals_question",
     }
     if intent not in proposal_lookup_intents and not selection_reply_is_valid and (
-       is_actual_img
+       raw_product_ids
+       or is_actual_img
        or intent == "product_request"
         or (
             intent == "catalog_suggestions"
@@ -245,12 +257,41 @@ async def run_merchant_request(
     
     ):
         try:
-            if is_actual_img and product_ids and len(product_ids) == 1:
-                requested_pid = str(product_ids[0]).rstrip("/").split("/")[-1].strip()
-                mentioned_products = await search_products_by_name_fn(
-                    [],
-                    message=f"product id: {requested_pid}",
-                )
+            if raw_product_ids:
+                # ID-first: when product_ids are known, resolve directly by ID and never match by name.
+                mentioned_products = []
+                for requested_pid in raw_product_ids[:10]:
+                    resolved_item = None
+                    try:
+                        _insp = await inspect_product_tool_fn(f"gid://shopify/Product/{requested_pid}")
+                        _insp_prod = _insp.get("product") if isinstance(_insp, dict) and _insp.get("product") else _insp
+                        if isinstance(_insp_prod, dict) and (_insp_prod.get("id") or _insp_prod.get("title")):
+                            _feat = _insp_prod.get("featuredImage") or {}
+                            _imgs = (_insp_prod.get("images") or {}).get("nodes") or []
+                            _thumb = _feat.get("url") or (_imgs[0].get("url") if _imgs and isinstance(_imgs[0], dict) else None)
+                            resolved_item = {
+                                "product_id": requested_pid,
+                                "numeric_product_id": requested_pid,
+                                "product_gid": f"gid://shopify/Product/{requested_pid}",
+                                "product_title": str(_insp_prod.get("title") or f"Product {requested_pid}"),
+                                "product": _insp_prod,
+                                "image_url": _thumb,
+                            }
+                    except Exception:
+                        resolved_item = None
+                    if not resolved_item:
+                        id_matches = await search_products_by_name_fn(
+                            [],
+                            message=f"product id: {requested_pid}",
+                        )
+                        for m in id_matches or []:
+                            if isinstance(m, dict) and m.get("product_id"):
+                                resolved_item = m
+                                break
+                    if resolved_item:
+                        mentioned_products.append(resolved_item)
+                    else:
+                        mentioned_products.append({"not_found": True, "requested_name": requested_pid})
             else:
                 extracted_names = extract_explicit_product_names(message)
                 mentioned_products = await search_products_by_name_fn(
@@ -374,7 +415,7 @@ async def run_merchant_request(
                         "shopify_updated": False,
                     },
                 }
-        if intent is None:
+        if intent is None and not raw_product_ids:
             mentioned_products = [
                 item for item in mentioned_products
                 if (
@@ -401,31 +442,30 @@ async def run_merchant_request(
             item for item in mentioned_products
             if isinstance(item, dict) and item.get("ambiguous")
         ]
-        if ambiguous_matches:
-            choices = [
-                candidate
-                for match in ambiguous_matches
-                for candidate in match.get("matches", [])
-            ]
+        if ambiguous_matches and not raw_product_ids:
+            choices = []
+            for match in ambiguous_matches:
+                for candidate in match.get("matches", []):
+                    c = dict(candidate)
+                    if not c.get("image_url"):
+                        _cp = c.get("product") or {}
+                        _cf = _cp.get("featuredImage") or {}
+                        _ci = (_cp.get("images") or {}).get("nodes") or []
+                        c["image_url"] = _cf.get("url") or (_ci[0].get("url") if _ci and isinstance(_ci[0], dict) else None)
+                    choices.append(c)
             reply = (
                 "I found multiple Shopify products matching that title. "
-                "Please choose the correct Shopify product ID:\n"
-                + "\n".join(
-                    f"- {item.get('product_title')} — numeric ID "
-                    f"{item.get('numeric_product_id')}; Shopify GID "
-                    f"{item.get('product_gid') or item.get('product_id')}"
-                    for item in choices
-                )
+                "Please choose the product to continue:"
             )
             parsed_intent = classify_product_intent(message)
             ambig_imp_type = parsed_intent.get("improvement_type") or "description"
-            ambig_tgt_fields = parsed_intent.get("target_fields") or (["media"] if ambig_imp_type == "image" else ["descriptionHtml"])
+            ambig_tgt_fields = target_fields or parsed_intent.get("target_fields") or (["media"] if (ambig_imp_type == "image" or is_actual_img) else ["descriptionHtml"])
             selection_plan = {
                 "task_type": "improve_catalog" if intent in {"product_request", "catalog_improvement"} else (intent or "improve_catalog"),
                 "scope": "specific_product",
                 "requested_intent": intent,
                 "target_fields": ambig_tgt_fields,
-                "improvement_type": ambig_imp_type,
+                "improvement_type": "image" if is_actual_img else ambig_imp_type,
                 "original_message": message,
                 "product_selection_action": intent or "improve_catalog",
             }
@@ -433,6 +473,9 @@ async def run_merchant_request(
                 "task_type": "product_selection",
                 "message": reply,
                 "description_candidates": choices,
+                "original_message": message,
+                "target_fields": ambig_tgt_fields,
+                "seo_mode": seo_mode,
                 "shopify_updated": False,
             }
             task_id = None
@@ -530,10 +573,15 @@ async def run_merchant_request(
 
 
     # Generate an actual image only after Shopify product matching succeeds.
-    if is_actual_img:
-        if not explicit_product_match:
+    if is_actual_img and (explicit_product_match or explicit_product_matches or not (scope in {"all_products", "incomplete_products"})):
+        target_matches = (
+            [explicit_product_match]
+            if explicit_product_match
+            else list(explicit_product_matches or [])
+        )
+        if not target_matches:
             reply = (
-                "Please provide the exact Shopify product name so I can "
+                "Please select a product or provide the exact Shopify product name so I can "
                 "generate the correct product image."
             )
             result = {
@@ -550,102 +598,257 @@ async def run_merchant_request(
                 "result": result,
             }
 
-        product_id = str(explicit_product_match["product_id"]).rstrip("/").split("/")[-1]
-        product_title = str(explicit_product_match.get("product_title") or "Shopify product")
-
-        # Use the matched Shopify title and available product description.
-        product_data = explicit_product_match.get("product") or {}
-        product_description = ""
-        if isinstance(product_data, dict):
-            product_description = str(
-                product_data.get("description") or
-                product_data.get("descriptionHtml") or ""
-            ).strip()
-
-        # Reuse the shared product-specific prompt builder (title, type, tags, description, media).
-        _full_product = dict(product_data) if isinstance(product_data, dict) else {}
-        try:
-            _insp = await inspect_product_tool_fn(f"gid://shopify/Product/{product_id}")
-            _insp_prod = _insp.get("product") if isinstance(_insp, dict) and _insp.get("product") else _insp
-            if isinstance(_insp_prod, dict) and _insp_prod.get("title"):
-                _full_product = _insp_prod
-        except Exception:
-            pass
-        _full_product.setdefault("title", product_title)
-
-        # Keep only merchant style wording (for example "white background"), not the command or product name.
-        _prefs = re.sub(re.escape(product_title), " ", message or "", flags=re.IGNORECASE)
-        _prefs = re.sub(
-            r"\b(please|generate|create|make|produce|render|regenerate|take|an?|the|actual|real|product|images?|photos?|photographs?|pictures?|for|of|using|our|agent|ai)\b",
-            " ",
-            _prefs,
-            flags=re.IGNORECASE,
-        )
-        _prefs = re.sub(r"\s+", " ", _prefs).strip(" .,-")
-        _prefs = _prefs if len(_prefs.split()) >= 2 else None
-
+        from datetime import datetime, timezone
+        from app.services.image_generator_service import ImageService
         from app.services.image_prompt_builder import (
             build_ecommerce_image_prompt,
             generate_ai_image_prompt,
         )
+        from app.services.merchant_image_generator.service import (
+            build_product_image_alt_text,
+            generate_and_store_product_image,
+        )
 
-        try:
-            prompt = (await generate_ai_image_prompt(_full_product, merchant_preferences=_prefs))["prompt"]
-        except Exception:
-            prompt = build_ecommerce_image_prompt(_full_product, merchant_preferences=_prefs)["prompt"]
-        if len(prompt) > 2000:
-            prompt = build_ecommerce_image_prompt(_full_product, merchant_preferences=_prefs)["prompt"]
-        if len(prompt) > 2000:
-            prompt = prompt[:2000].rsplit(" ", 1)[0]
+        batch_targets = target_matches[:10]
+        force_generate = bool(
+            re.search(r"\b(generate\s+(?:an?\s+)?actual|regenerate)\b", message or "", re.IGNORECASE)
+        )
 
-        try:
-            from app.services.merchant_image_generator.service import (
-                generate_and_store_product_image,
+        generated_proposals: list[dict[str, Any]] = []
+        skipped_good: list[dict[str, Any]] = []
+        failed_items: list[dict[str, Any]] = []
+
+        for match_item in batch_targets:
+            pid = str(match_item["product_id"]).rstrip("/").split("/")[-1]
+            ptitle = str(match_item.get("product_title") or "Shopify product")
+            product_data = match_item.get("product") or {}
+            full_product = dict(product_data) if isinstance(product_data, dict) else {}
+            try:
+                _insp = await inspect_product_tool_fn(f"gid://shopify/Product/{pid}")
+                _insp_prod = _insp.get("product") if isinstance(_insp, dict) and _insp.get("product") else _insp
+                if isinstance(_insp_prod, dict) and _insp_prod.get("title"):
+                    full_product = _insp_prod
+                    ptitle = str(_insp_prod.get("title") or ptitle)
+            except Exception:
+                pass
+            full_product.setdefault("id", f"gid://shopify/Product/{pid}")
+            full_product.setdefault("title", ptitle)
+
+            featured_img = full_product.get("featuredImage") or {}
+            images_nodes = (full_product.get("images") or {}).get("nodes") or []
+            existing_urls: list[str] = []
+            if isinstance(featured_img, dict) and featured_img.get("url"):
+                existing_urls.append(featured_img["url"])
+            for node in images_nodes:
+                u = node.get("url") if isinstance(node, dict) else None
+                if u and u not in existing_urls:
+                    existing_urls.append(u)
+
+            is_missing = len(existing_urls) == 0
+            analysis = {"is_weak": False}
+            if not is_missing:
+                try:
+                    analysis = await ImageService.analyze_existing_images_vision(full_product, existing_urls)
+                except Exception:
+                    analysis = {"is_weak": False}
+            is_weak = bool(analysis.get("is_weak"))
+            image_status = "missing" if is_missing else ("weak" if is_weak else "good")
+
+            if not force_generate and not is_missing and not is_weak:
+                skipped_good.append({
+                    "product_id": pid,
+                    "product_title": ptitle,
+                    "reason": "image already good",
+                })
+                continue
+
+            _prefs = re.sub(re.escape(ptitle), " ", message or "", flags=re.IGNORECASE)
+            _prefs = re.sub(
+                r"\b(please|generate|create|make|produce|render|regenerate|take|improve|an?|the|actual|real|product|images?|photos?|photographs?|pictures?|for|of|selected|products|using|our|agent|ai)\b",
+                " ",
+                _prefs,
+                flags=re.IGNORECASE,
             )
+            _prefs = re.sub(r"\s+", " ", _prefs).strip(" .,-:")
+            _prefs = _prefs if len(_prefs.split()) >= 2 else None
 
-            generated = await generate_and_store_product_image(
-                prompt=prompt,
-                store_id=resolved_store,
-                product_id=product_id,
-            )
+            prompt = ""
+            alt_text = ""
+            negative_prompt = ""
+            try:
+                prompt_res = await generate_ai_image_prompt(
+                    full_product,
+                    merchant_preferences=_prefs,
+                    image_analysis=analysis,
+                )
+                prompt = str(prompt_res.get("prompt") or "").strip()
+                alt_text = str(prompt_res.get("alt_text") or "").strip()
+                negative_prompt = str(prompt_res.get("negative_prompt") or "").strip()
+            except Exception:
+                prompt_res = build_ecommerce_image_prompt(
+                    full_product,
+                    merchant_preferences=_prefs,
+                    image_analysis=analysis,
+                )
+                prompt = str(prompt_res.get("prompt") or "").strip()
+                alt_text = str(prompt_res.get("alt_text") or "").strip()
+                negative_prompt = str(prompt_res.get("negative_prompt") or "").strip()
 
-            image_id = generated["file_id"]
-            image_url = f"/api/v1/merchant-images/{image_id}"
+            if not prompt or len(prompt) > 2000:
+                fallback_res = build_ecommerce_image_prompt(
+                    full_product,
+                    merchant_preferences=_prefs,
+                    image_analysis=analysis,
+                )
+                prompt = str(fallback_res.get("prompt") or "").strip()
+                if not alt_text:
+                    alt_text = str(fallback_res.get("alt_text") or "").strip()
+            if len(prompt) > 2000:
+                prompt = prompt[:2000].rsplit(" ", 1)[0]
+            if not alt_text:
+                alt_text = build_product_image_alt_text(ptitle, prompt)
 
-            reply = (
-                f"Generated a product image for **{product_title}**. "
-                "It is saved in MongoDB and is waiting for your approval. "
-                "It has not been uploaded to Shopify."
-            )
-            result = {
-                "task_type": "actual_image_generation",
-                "message": reply,
-                "generated_image": {
+            try:
+                generated = await generate_and_store_product_image(
+                    prompt=prompt,
+                    store_id=resolved_store,
+                    product_id=pid,
+                )
+                image_id = generated["file_id"]
+                image_url = f"/api/v1/merchant-images/{image_id}"
+                gen_image = {
                     "image_id": image_id,
                     "image_url": image_url,
-                    "product_id": product_id,
-                    "product_title": product_title,
+                    "product_id": pid,
+                    "product_title": ptitle,
                     "status": "generated_pending_merchant_approval",
                     "storage": "mongodb_gridfs",
                     "shopify_uploaded": False,
-                },
-                "shopify_updated": False,
-            }
+                    "alt_text": alt_text,
+                }
 
-        except Exception as exc:
-            logging.getLogger(__name__).exception("Product image generation failed.")
-            # RuntimeError messages come from the image generator and contain no secrets.
-            reason = (
-                str(exc)
-                if isinstance(exc, RuntimeError)
-                else "Please check the backend logs."
+                now_dt = datetime.now(timezone.utc)
+                admin_url = f"https://{resolved_store}/admin/products/{pid}" if resolved_store and pid else None
+                proposal_doc = {
+                    "product_id": f"gid://shopify/Product/{pid}",
+                    "numeric_product_id": pid,
+                    "product_title": ptitle,
+                    "store": resolved_store,
+                    "application_id": application_id,
+                    "conversation_id": conversation_id,
+                    "improvement_type": "image",
+                    "target_fields": ["media"],
+                    "current_values": {
+                        "media": {
+                            "urls": existing_urls,
+                            "featured_image": existing_urls[0] if existing_urls else "",
+                            "count": len(existing_urls),
+                            "is_missing": is_missing,
+                        }
+                    },
+                    "proposed_updates": {
+                        "media": {
+                            "action": "generate_image",
+                            "image_id": image_id,
+                            "image_url": image_url,
+                            "alt_text": alt_text,
+                        }
+                    },
+                    "before_and_after": {
+                        "media": {
+                            "before": {
+                                "url": existing_urls[0] if existing_urls else "",
+                                "status": image_status,
+                                "altText": (featured_img.get("altText") if isinstance(featured_img, dict) else "") or "",
+                            },
+                            "prompt": prompt,
+                        }
+                    },
+                    "generation_prompt": prompt,
+                    "prompt": prompt,
+                    "negative_prompt": negative_prompt,
+                    "alt_text": alt_text,
+                    "image_status": image_status,
+                    "status": "pending",
+                    "approval_status": "pending",
+                    "lifecycle_status": "pending",
+                    "is_read_only": False,
+                    "shopify_admin_url": admin_url,
+                    "current_image_urls": existing_urls,
+                    "generated_image": gen_image,
+                    "created_at": now_dt,
+                    "updated_at": now_dt,
+                }
+                proposal_id_str = f"img_{pid}_{image_id}"
+                if active_proposal_collection is not None:
+                    try:
+                        ins = active_proposal_collection.insert_one(proposal_doc)
+                        proposal_id_str = str(ins.inserted_id)
+                    except Exception as db_exc:
+                        logging.getLogger(__name__).warning("Could not insert image proposal: %s", db_exc)
+
+                generated_proposals.append({
+                    "proposal_id": proposal_id_str,
+                    "product_id": f"gid://shopify/Product/{pid}",
+                    "numeric_product_id": pid,
+                    "product_title": ptitle,
+                    "improvement_type": "image",
+                    "target_fields": ["media"],
+                    "approval_status": "pending",
+                    "status": "pending",
+                    "is_read_only": False,
+                    "image_status": image_status,
+                    "current_image_urls": existing_urls,
+                    "current_values": proposal_doc["current_values"],
+                    "proposed_updates": proposal_doc["proposed_updates"],
+                    "before_and_after": proposal_doc["before_and_after"],
+                    "generation_prompt": prompt,
+                    "prompt": prompt,
+                    "alt_text": alt_text,
+                    "shopify_admin_url": admin_url,
+                    "generated_image": gen_image,
+                })
+            except Exception as exc:
+                logging.getLogger(__name__).exception("Product image generation failed for %s.", pid)
+                reason = str(exc) if isinstance(exc, RuntimeError) else "Image generation failed."
+                failed_items.append({"product_id": pid, "product_title": ptitle, "error": reason})
+
+        checked_count = len(batch_targets)
+        if checked_count == 1 and len(generated_proposals) == 1:
+            p0 = generated_proposals[0]
+            reply = (
+                f"Generated a product image for **{p0['product_title']}** (#{p0['numeric_product_id']}). "
+                "Review the preview and click Approve & Apply to Shopify."
             )
-            reply = f"I couldn't generate the image for {product_title}. {reason}"
-            result = {
-                "task_type": "actual_image_generation_failed",
-                "message": reply,
-                "shopify_updated": False,
-            }
+        elif checked_count == 1 and len(skipped_good) == 1:
+            reply = (
+                f"Checked **{skipped_good[0]['product_title']}** (#{skipped_good[0]['product_id']}): "
+                "image already good (skipped)."
+            )
+        else:
+            parts = [
+                f"Checked {checked_count} product{'s' if checked_count != 1 else ''}: "
+                f"{len(generated_proposals)} image{'s' if len(generated_proposals) != 1 else ''} generated for review, "
+                f"{len(skipped_good)} already good."
+            ]
+            if skipped_good:
+                good_names = ", ".join(f"{s['product_title']} (#{s['product_id']})" for s in skipped_good)
+                parts.append(f"Skipped (already good): {good_names}.")
+            if failed_items:
+                fail_names = ", ".join(f"{f['product_title']} ({f['error']})" for f in failed_items)
+                parts.append(f"Failed: {fail_names}.")
+            if len(target_matches) > 10:
+                parts.append(f"Processed first 10 of {len(target_matches)} selected products (max 10 per batch).")
+            reply = " ".join(parts)
+
+        result: dict[str, Any] = {
+            "task_type": "improve_catalog",
+            "message": reply,
+            "proposals": generated_proposals,
+            "skipped_products": skipped_good,
+            "failed_products": failed_items,
+            "shopify_updated": False,
+        }
 
         save_message_fn(None, "merchant", message, conversation_id=conversation_id)
         save_message_fn(None, "agent", reply, conversation_id=conversation_id, data=result)
@@ -653,7 +856,11 @@ async def run_merchant_request(
         return {
             "task_id": None,
             "conversation_id": conversation_id,
-            "status": "completed" if result.get("generated_image") else "failed",
+            "status": (
+                "awaiting_proposal_approval"
+                if generated_proposals
+                else ("completed" if skipped_good else "failed")
+            ),
             "result": result,
         }
 

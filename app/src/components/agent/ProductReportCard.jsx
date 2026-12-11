@@ -209,7 +209,11 @@ function BulkReportView({ data, onProductReport, onSendMessage }) {
           if (onProductReport) {
             onProductReport(prod.product_id || prod.id)
           } else if (onSendMessage) {
-            onSendMessage(`Inspect all issues for ${title}`)
+            const pid = rawId ? String(rawId).split('/').pop() : ''
+            onSendMessage(
+              `Inspect all issues for ${title}`,
+              pid ? { scope: 'specific_product', product_ids: [pid] } : undefined
+            )
           }
         }}
       >
@@ -397,20 +401,27 @@ function IndividualReportView({ data, onSendMessage }) {
     .filter(({ key }) => key !== 'category' && key !== 'image_alt_text')
     .some(({ key }) => isIssueField(fields[key]))
 
+  const idOpts = (extra = {}) =>
+    altProductId
+      ? { scope: 'specific_product', product_ids: [String(altProductId)], ...extra }
+      : Object.keys(extra).length > 0
+        ? extra
+        : undefined
+
   const handleFixAllIssues = async () => {
     if (!onSendMessage) return
     const pid = /^\d+$/.test(String(rawId)) ? String(rawId) : ''
     const opts = pid ? { scope: 'specific_product', product_ids: [pid] } : undefined
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-    await Promise.resolve(onSendMessage(`Fix all issues for ${productTitle}`))
+    await Promise.resolve(onSendMessage(`Fix all issues for ${productTitle}`, opts))
     if (!opts) return
     if (sendCategory && !hasOtherIssues) {
       await pause(600)
-      await Promise.resolve(onSendMessage(`Fix missing category for ${productTitle}`, opts))
+      await Promise.resolve(onSendMessage(`Fix missing category for ${productTitle}`, { ...opts, target_fields: ['category'] }))
     }
     if (sendAltText && !hasOtherIssues) {
       await pause(600)
-      await Promise.resolve(onSendMessage(`Improve missing alt text for ${productTitle}`, opts))
+      await Promise.resolve(onSendMessage(`Improve missing alt text for ${productTitle}`, { ...opts, target_fields: ['alt_text'] }))
     }
   }
 
@@ -486,55 +497,55 @@ function IndividualReportView({ data, onSendMessage }) {
             </Button>
             <Button
               icon={<FileTextIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve description for ${productTitle}`)}
+              onClick={() => onSendMessage && onSendMessage(`Improve description for ${productTitle}`, idOpts({ target_fields: ['descriptionHtml'] }))}
             >
               Improve Description
             </Button>
             <Button
               icon={<ImageIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Generate actual product image for ${productTitle}`, altProductId ? { scope: 'specific_product', product_ids: [String(altProductId)] } : undefined)}
+              onClick={() => onSendMessage && onSendMessage(`Generate actual product image for ${productTitle}`, idOpts({ target_fields: ['media'] }))}
             >
               Generate Image
             </Button>
             <Button
               icon={<ImageIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve missing alt text for ${productTitle}`, altProductId ? { scope: 'specific_product', product_ids: [String(altProductId)] } : undefined)}
+              onClick={() => onSendMessage && onSendMessage(`Improve missing alt text for ${productTitle}`, idOpts({ target_fields: ['alt_text'] }))}
             >
               Add Alt Text
             </Button>
             <Button
               icon={<FileTextIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Fix missing category for ${productTitle}`, altProductId ? { scope: 'specific_product', product_ids: [String(altProductId)] } : undefined)}
+              onClick={() => onSendMessage && onSendMessage(`Fix missing category for ${productTitle}`, idOpts({ target_fields: ['category'] }))}
             >
               Improve Category
             </Button>
             <Button
               icon={<LinkIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve SEO for ${productTitle}`, { seo_mode: 'standard' })}
+              onClick={() => onSendMessage && onSendMessage(`Improve SEO for ${productTitle}`, idOpts({ seo_mode: 'standard', target_fields: ['seo'] }))}
             >
               Improve SEO
             </Button>
             <Button
               icon={<LinkIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using researched keywords`, { seo_mode: 'standard' })}
+              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using researched keywords`, idOpts({ seo_mode: 'standard' }))}
             >
               Improve SEO Using Keywords
             </Button>
             <Button
               icon={<LinkIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using trending keywords`, { seo_mode: 'trending' })}
+              onClick={() => onSendMessage && onSendMessage(`Improve all issues for ${productTitle} using trending keywords`, idOpts({ seo_mode: 'trending' }))}
             >
               Improve SEO Using Trending Keywords
             </Button>
             <Button
               icon={<FileTextIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve title for ${productTitle}`)}
+              onClick={() => onSendMessage && onSendMessage(`Improve title for ${productTitle}`, idOpts({ target_fields: ['title'] }))}
             >
               Improve Title
             </Button>
             <Button
               icon={<FileTextIcon />}
-              onClick={() => onSendMessage && onSendMessage(`Improve tags for ${productTitle}`)}
+              onClick={() => onSendMessage && onSendMessage(`Improve tags for ${productTitle}`, idOpts({ target_fields: ['tags'] }))}
             >
               Improve Tags
             </Button>

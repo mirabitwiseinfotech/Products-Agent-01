@@ -136,7 +136,7 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
     if (fields === 'categories' || fields === 'alttext') {
       const target_fields = getTargetFieldsArray(fields)
       const scopeBackend = getScopeBackend(scope)
-      const product_ids = selectedProducts.map((p) => p.id)
+      const product_ids = selectedProducts.map((p) => String(p.id || '').split('/').pop()).filter(Boolean)
       const typed = message.trim()
       let text = typed
 
@@ -187,7 +187,7 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
 
     const target_fields = getTargetFieldsArray(fields)
     const scopeBackend = getScopeBackend(scope)
-    const product_ids = selectedProducts.map((p) => p.id)
+    const product_ids = selectedProducts.map((p) => String(p.id || '').split('/').pop()).filter(Boolean)
 
     const rawTypedMessage = message.trim()
     let text = rawTypedMessage
@@ -267,6 +267,7 @@ export function ChatInput({ onSendMessage, loading = false, disabled = false }) 
       await onSendMessage(`Generate actual product image for ${prod.title}`, {
         scope: 'specific_product',
         product_ids: [pid],
+        target_fields: ['media'],
       })
     }
   }

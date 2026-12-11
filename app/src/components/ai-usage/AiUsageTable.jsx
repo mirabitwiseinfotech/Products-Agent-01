@@ -125,6 +125,24 @@ export default function AiUsageTable({ plans = [], currentPlanKey }) {
             <StatTile icon={CalendarClock} tone="warning" label="Projected credits / 30 days" value={nf.format(projectedCredits)} delay={180} />
           </InlineGrid>
 
+          {(() => {
+            const byFeature = Array.isArray(data.by_feature) ? data.by_feature : [];
+            const agentChatTokens = byFeature
+              .filter((f) => f.feature === "agent-chat")
+              .reduce((s, f) => s + (f.tokens || 0), 0);
+            const collectionTokens = byFeature
+              .filter((f) => f.feature === "collection-seo")
+              .reduce((s, f) => s + (f.tokens || 0), 0);
+            const otherTokens = byFeature
+              .filter((f) => f.feature !== "agent-chat" && f.feature !== "collection-seo")
+              .reduce((s, f) => s + (f.tokens || 0), 0);
+            return (
+              <Text as="p" variant="bodySm" tone="subdued">
+                {`Agent chat: ${nf.format(agentChatTokens)} tokens · Collections: ${nf.format(collectionTokens)} tokens · Other: ${nf.format(otherTokens)} tokens`}
+              </Text>
+            );
+          })()}
+
           <DataCardTable
             icon={Layers}
             title="Plan comparison"

@@ -101,6 +101,8 @@ async def send_agent_message(
             intent = "missing_alt_text"
             if getattr(request, "product_ids", None):
                 _single_ids = [str(p) for p in request.product_ids]
+        elif _tgt_fields == ["media"]:
+            intent = "product_request"
         else:
             import re as _re_single
             _single_match = _re_single.match(
@@ -109,6 +111,15 @@ async def send_agent_message(
             if _single_match and getattr(request, "product_ids", None):
                 _single_ids = [str(p) for p in request.product_ids][:1]
                 intent = "missing_category" if _single_match.group(1).lower().startswith("fix") else "missing_alt_text"
+            elif getattr(request, "product_ids", None) and intent in {
+                "greeting",
+                "capabilities",
+                "catalog_product_count",
+                "catalog_issue_count",
+                "catalog_issue_list",
+                "catalog_issue_filter",
+            }:
+                intent = "product_request"
 
         if intent == "greeting":
             save_simple_chat_message_fn(

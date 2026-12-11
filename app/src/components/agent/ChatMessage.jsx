@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Avatar, Badge, Banner, BlockStack, Box, Button, Card, IndexTable, InlineStack, Text } from '@shopify/polaris'
+import { Avatar, Badge, Banner, BlockStack, Box, Button, Card, IndexTable, InlineStack, Text, Thumbnail } from '@shopify/polaris'
 import { ArrowRight, Bot, Trash2 } from 'lucide-react'
 import TaskStatus from './TaskStatus'
 import ProposalCard from './ProposalCard'
@@ -226,6 +226,11 @@ export function ChatMessage({
     isCatalogAuditTask &&
     result.task_type !== 'catalog_issue_filter' &&
     result.task_type !== 'improve_catalog'
+  const isProductSelectionChoice =
+    (result.task_type === 'product_selection' || message.status === 'awaiting_product_selection') &&
+    Array.isArray(result.description_candidates) &&
+    result.description_candidates.length > 0 &&
+    !hasInlineProposal
   const missingCandidates = isReportMessage
     ? []
     : (result.candidates ||
@@ -238,7 +243,8 @@ export function ChatMessage({
     missingCandidates.length > 0 &&
     !hasInlineProposal &&
     !isApprovedChangesStatus &&
-    !isReportMessage
+    !isReportMessage &&
+    !isProductSelectionChoice
 
   const approvedRowsMeta = isApprovedChangesStatus
     ? approvedProposals.map((row) => ({
@@ -519,6 +525,94 @@ export function ChatMessage({
                   />
                 )}
 
+                {/* Clickable Duplicate-Name Product Selection Choices */}
+                {isProductSelectionChoice && (
+                  <Box paddingBlockStart="200">
+                    <Card>
+                      <BlockStack gap="200">
+                        <Text variant="headingSm" as="h4">
+                          Select the product to continue
+                        </Text>
+                        <BlockStack gap="200">
+                          {result.description_candidates.map((cand, idx) => {
+                            const pid = String(
+                              cand.numeric_product_id ||
+                              (cand.product_id ? String(cand.product_id).split('/').pop() : '') ||
+                              ''
+                            ).trim()
+                            const pTitle = cand.product_title || cand.title || `Product #${pid || idx + 1}`
+                            const thumbUrl =
+                              cand.image_url ||
+                              cand.featured_image ||
+                              cand.product?.featuredImage?.url ||
+                              cand.product?.images?.nodes?.[0]?.url ||
+                              null
+                            const origMsg =
+                              result.original_message ||
+                              message.plan?.original_message ||
+                              `Improve ${pTitle}`
+                            const origTargetFields =
+                              result.target_fields ||
+                              message.plan?.target_fields ||
+                              undefined
+                            const origSeoMode =
+                              result.seo_mode ||
+                              message.plan?.seo_mode ||
+                              undefined
+                            return (
+                              <Box
+                                key={pid || idx}
+                                padding="200"
+                                borderWidth="025"
+                                borderColor="border"
+                                borderRadius="200"
+                              >
+                                <InlineStack align="space-between" blockAlign="center" gap="300" wrap>
+                                  <InlineStack gap="300" blockAlign="center">
+                                    {thumbUrl && (
+                                      <Thumbnail source={thumbUrl} alt={pTitle} size="small" />
+                                    )}
+                                    <BlockStack gap="050">
+                                      <Text variant="bodyMd" fontWeight="semibold" as="span">
+                                        {pTitle}
+                                      </Text>
+                                      {pid && (
+                                        <Text variant="bodyXs" tone="subdued" as="span">
+                                          #{pid}
+                                        </Text>
+                                      )}
+                                    </BlockStack>
+                                  </InlineStack>
+                                  <Button
+                                    size="slim"
+                                    variant="primary"
+                                    disabled={confirming || loading || !onSendMessage || !pid}
+                                    onClick={() => {
+                                      const opts = {
+                                        scope: 'specific_product',
+                                        product_ids: [pid],
+                                      }
+                                      if (Array.isArray(origTargetFields) && origTargetFields.length > 0) {
+                                        opts.target_fields = origTargetFields
+                                      }
+                                      if (origSeoMode) {
+                                        opts.seo_mode = origSeoMode
+                                      }
+                                      onSendMessage(origMsg, opts)
+                                    }}
+                                  >
+                                    Select #{pid}
+                                  </Button>
+                                </InlineStack>
+                              </Box>
+                            )
+                          })}
+                        </BlockStack>
+                      </BlockStack>
+                    </Card>
+                  </Box>
+                )}
+
                 {/* Structured Missing Products Card */}
                 {hasMissingCandidates && (
                   <MissingProductsCard
@@ -540,40 +634,43 @@ export function ChatMessage({
                     onImproveProduct={(prod, actionType = 'improve_all_issues') => {
                       if (onSendMessage) {
                         const title = prod.title || prod.product_title || prod.product_id
+                        const pid = String(
+                          prod.numeric_product_id ||
+                          prod.numeric_id ||
+                          (prod.product_id ? String(prod.product_id).split('/').pop() : '') ||
+                          (prod.id ? String(prod.id).split('/').pop() : '')
+                        ).trim()
+                        const idOpt = pid ? { scope: 'specific_product', product_ids: [pid] } : {}
                         if (actionType === 'inspect_issues' || actionType === 'inspect') {
-                          onSendMessage(`Inspect all issues for ${title}`)
+                          onSendMessage(`Inspect all issues for ${title}`, pid ? idOpt : undefined)
                         } else if (actionType === 'improve_all_issues' || actionType === 'all') {
-                          onSendMessage(`Improve all issues for ${title}`)
+                          onSendMessage(`Improve all issues for ${title}`, pid ? idOpt : undefined)
                         } else if (actionType === 'seo') {
-                          onSendMessage(`Improve SEO for ${title}`, { seo_mode: 'standard' })
+                          onSendMessage(`Improve SEO for ${title}`, { ...idOpt, seo_mode: 'standard', target_fields: ['seo'] })
                         } else if (actionType === 'image') {
-                          onSendMessage(`Improve image for ${title}`)
+                          onSendMessage(`Improve image for ${title}`, { ...idOpt, target_fields: ['media'] })
                         } else if (actionType === 'generate_image') {
-                          const pid =
-                            prod.numeric_product_id ||
-                            (prod.product_id ? String(prod.product_id).split('/').pop() : '')
                           onSendMessage(
                             `Generate actual product image for ${title}`,
-                            pid ? { scope: 'specific_product', product_ids: [String(pid)] } : undefined
+                            pid ? { ...idOpt, target_fields: ['media'] } : { target_fields: ['media'] }
                           )
                         } else if (actionType === 'missing_category' || actionType === 'missing_alt_text') {
-                          const pid =
-                            prod.numeric_product_id ||
-                            (prod.product_id ? String(prod.product_id).split('/').pop() : '')
                           onSendMessage(
                             actionType === 'missing_category'
                               ? `Fix missing category for ${title}`
                               : `Improve missing alt text for ${title}`,
-                            pid ? { scope: 'specific_product', product_ids: [String(pid)] } : undefined
+                            pid
+                              ? { ...idOpt, target_fields: [actionType === 'missing_category' ? 'category' : 'alt_text'] }
+                              : { target_fields: [actionType === 'missing_category' ? 'category' : 'alt_text'] }
                           )
                         } else if (actionType === 'title') {
-                          onSendMessage(`Improve title for ${title}`)
+                          onSendMessage(`Improve title for ${title}`, { ...idOpt, target_fields: ['title'] })
                         } else if (actionType === 'tags') {
-                          onSendMessage(`Improve tags for ${title}`)
+                          onSendMessage(`Improve tags for ${title}`, { ...idOpt, target_fields: ['tags'] })
                         } else if (actionType === 'description') {
-                          onSendMessage(`Improve description for ${title}`)
+                          onSendMessage(`Improve description for ${title}`, { ...idOpt, target_fields: ['descriptionHtml'] })
                         } else {
-                          onSendMessage(`Improve all issues for ${title}`)
+                          onSendMessage(`Improve all issues for ${title}`, pid ? idOpt : undefined)
                         }
                       }
                     }}

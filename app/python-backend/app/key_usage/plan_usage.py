@@ -50,7 +50,7 @@ def _plan_sort(df: pd.DataFrame, extra=None, extra_asc=True) -> pd.DataFrame:
     return df.sort_values(cols, ascending=asc).drop(columns="_o")
 
 
-def build_plan_usage(shop_domain, days=30, feature="agent-chat", plan=None, credits_fn=None, tz_offset_minutes=0) -> dict:
+def build_plan_usage(shop_domain, days=30, feature=None, plan=None, credits_fn=None, tz_offset_minutes=0) -> dict:
     try:
         shop = normalize_shop_domain(shop_domain)
     except Exception:
@@ -64,7 +64,7 @@ def build_plan_usage(shop_domain, days=30, feature="agent-chat", plan=None, cred
     else:
         since = now_utc - timedelta(days=days)
     match: dict[str, Any] = {"shop_domain": shop, "created_at": {"$gte": since}}
-    if feature:
+    if feature is not None:
         match["feature"] = feature
 
     docs = list(ai_usage_collection.find(match, _PROJECTION).limit(MAX_ROWS))

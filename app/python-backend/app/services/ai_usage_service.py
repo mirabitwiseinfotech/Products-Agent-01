@@ -330,14 +330,14 @@ def _period_start(days: int, tz_offset_minutes: int = 0) -> datetime:
 def get_token_usage_table(
     shop_domain: str | None = None,
     days: int = 30,
-    feature: str | None = "agent-chat",
+    feature: str | None = None,
     include_own_key: bool = False,
     tz_offset_minutes: int = 0,
 ) -> dict[str, Any]:
     """Tokens per provider/model for the billing page, plus answers and average tokens per answer."""
     since = _period_start(days, tz_offset_minutes)
     match: dict[str, Any] = {"created_at": {"$gte": since}}
-    if feature:
+    if feature is not None:
         match["feature"] = feature
     if shop_domain:
         try:
@@ -401,6 +401,7 @@ def get_token_usage_table(
     return {
         "days": days,
         "rows": rows,
+        "by_feature": by_feature,
         "total_tokens": total_tokens,
         "total_requests": sum(x["requests"] for x in rows),
         "answers": answers,
@@ -412,14 +413,14 @@ def get_token_usage_table(
 def get_token_usage_table_fast(
     shop_domain: str | None = None,
     days: int = 30,
-    feature: str | None = "agent-chat",
+    feature: str | None = None,
     include_own_key: bool = False,
     tz_offset_minutes: int = 0,
 ) -> dict[str, Any]:
     """Same result as get_token_usage_table, using one database round trip."""
     since = _period_start(days, tz_offset_minutes)
     match: dict[str, Any] = {"created_at": {"$gte": since}}
-    if feature:
+    if feature is not None:
         match["feature"] = feature
     if shop_domain:
         try:
@@ -431,6 +432,7 @@ def get_token_usage_table_fast(
 
     has_id = {"request_id": {"$nin": [None, ""]}}
     rows: list[dict[str, Any]] = []
+    by_feature: list[dict[str, Any]] = []
     answers = 0
     app_key_answers = 0
     answer_tokens = 0
@@ -455,10 +457,40 @@ def get_token_usage_table_fast(
                     }},
                     {"$sort": {"total_tokens": -1}},
                 ],
+                "by_feature": [
+                    {"$group": {
+                        "_id": {"$ifNull": ["$feature", "general"]},
+                        "requests": {"$sum": 1},
+                        "tokens": {"$sum": "$total_tokens"},
+                        "credits": {"$sum": {"$cond": [
+                            {"$eq": ["$credential_source", "merchant"]},
+                            0,
+                            {"$ifNull": ["$credits_charged", 0]},
+                        ]}},
+                        "request_ids": {"$addToSet": {"$cond": [
+                            {"$and": [
+                                {"$eq": ["$success", True]},
+                                {"$ne": ["$request_id", None]},
+                                {"$ne": ["$request_id", ""]},
+                            ]},
+                            "$request_id",
+                            "$$REMOVE",
+                        ]}},
+                    }},
+                    {"$project": {
+                        "_id": 0,
+                        "feature": "$_id",
+                        "requests": 1,
+                        "answers": {"$size": "$request_ids"},
+                        "tokens": 1,
+                        "credits": {"$round": ["$credits", 2]},
+                    }},
+                    {"$sort": {"tokens": -1}},
+                ],
                 "answers": [
                     {"$match": {"success": True, **has_id}},
                     {"$group": {
-                        "_id": "$request_id",
+                        "_id": {"feature": {"$ifNull": ["$feature", "general"]}, "request_id": "$request_id"},
                         "app": {"$max": {"$cond": [{"$eq": ["$credential_source", "merchant"]}, 0, 1]}},
                     }},
                     {"$group": {"_id": None, "n": {"$sum": 1}, "app": {"$sum": "$app"}}},
@@ -470,6 +502,7 @@ def get_token_usage_table_fast(
             }},
         ]))
         facet = out[0] if out else {}
+        by_feature = facet.get("by_feature") or []
         for r in facet.get("rows", []):
             key = r["_id"]
             last = r.get("last_used")
@@ -501,6 +534,7 @@ def get_token_usage_table_fast(
     return {
         "days": days,
         "rows": rows,
+        "by_feature": by_feature,
         "total_tokens": total_tokens,
         "total_requests": sum(x["requests"] for x in rows),
         "answers": answers,
