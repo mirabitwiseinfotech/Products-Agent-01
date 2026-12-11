@@ -95,7 +95,15 @@ async def attach_unified_extras(
                     suggest_category(client, product, product.get("category")), timeout=45
                 )
                 if isinstance(suggestion, dict) and suggestion.get("status") == "suggested":
-                    doc = create_category_proposal(
+                    doc = None  # unified-patch2
+                    try:
+                        from app.metafield_enrichment.proposals import list_category_proposals as _list_cat
+                        _num = str(product.get('id') or '').split('/')[-1]
+                        doc = next((d for d in _list_cat(store=store, application_id=application_id, status='pending', limit=200) if str(d.get('product_id') or '').split('/')[-1] == _num), None)
+                    except Exception:
+                        doc = None
+                    if doc is None:
+                        doc = create_category_proposal(
                         store=store,
                         application_id=application_id,
                         product_id=product["id"],

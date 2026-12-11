@@ -17,6 +17,20 @@ import CollectionWorkspace from "../src/components/collections/CollectionWorkspa
 
 export const links = () => [{ rel: "stylesheet", href: polarisStyles }];
 
+const SKIP_REVALIDATE_INTENTS = new Set([
+  "category_prepare",
+  "propose_start",
+  "propose_status",
+  "propose_result",
+  "propose",
+]);
+
+export function shouldRevalidate({ formData, defaultShouldRevalidate }) {
+  const intent = String(formData?.get("intent") || "");
+  if (SKIP_REVALIDATE_INTENTS.has(intent)) return false;
+  return defaultShouldRevalidate;
+}
+
 export const loader = async ({ request }) => {
   const { admin, session } = await authenticate.admin(request);
   try {
@@ -100,6 +114,7 @@ export default function CollectionsRoute() {
             <CollectionWorkspace
               key={[...activeIds].join("-")}
               workspace={data.workspace}
+              shop={data.shop}
               onClose={() => openCollections([])}
             />
           ) : null}

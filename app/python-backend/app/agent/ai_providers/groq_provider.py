@@ -25,8 +25,11 @@ def list_models(*, api_key, timeout_seconds=15):
         if not model_id or item.get("active") is False:
             continue
         lowered = model_id.lower()
-        # These are not general-purpose text chat models.
-        if any(part in lowered for part in ("whisper", "guard", "embedding", "tts", "speech")):
+        # Exclude non-text, TTS, audio, guard, and unsuitable models.
+        if any(
+            part in lowered
+            for part in ("orpheus", "allam", "playai", "tts", "whisper", "guard", "embedding", "image", "audio", "speech")
+        ):
             continue
         discovered.append(model_id)
     return tuple(dict.fromkeys(discovered))

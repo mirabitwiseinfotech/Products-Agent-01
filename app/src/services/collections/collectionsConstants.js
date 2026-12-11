@@ -17,6 +17,8 @@ export const PRODUCT_FIELD_GROUPS = [
   { key: "seo", label: "SEO (title + meta)", fields: ["seoTitle", "seoDescription"] },
   { key: "altText", label: "Image alt text", fields: ["altText"] },
   { key: "tags", label: "Tags", fields: ["tags"] },
+  { key: "category", label: "Category", fields: ["category"] },
+  { key: "generateImage", label: "Generate missing product images", fields: ["generateImage"] },
 ];
 
 export const FIELD_LABELS = {
@@ -27,11 +29,13 @@ export const FIELD_LABELS = {
   handle: "Handle",
   altText: "Image alt text",
   tags: "Tags",
+  category: "Product category",
+  generatedImage: "Generated product image",
 };
 
 export const ALLOWED_FIELDS = {
   collection: ["title", "descriptionHtml", "seoTitle", "seoDescription", "handle"],
-  product: ["descriptionHtml", "seoTitle", "seoDescription", "altText", "tags"],
+  product: ["descriptionHtml", "seoTitle", "seoDescription", "altText", "tags", "category"],
 };
 
 export const TYPE_OPTIONS = [
@@ -86,6 +90,14 @@ export function valuesEqual(field, a, b) {
     const norm = (list) => (Array.isArray(list) ? list : []).map((t) => String(t).toLowerCase().trim()).sort().join("|");
     return norm(a) === norm(b);
   }
+  if (field === "category") {
+    const categoryId = (value) => typeof value === "object" && value ? value.id : value;
+    return String(categoryId(a) || "").trim() === String(categoryId(b) || "").trim();
+  }
+  if (field === "generatedImage") {
+    const mediaId = (value) => typeof value === "object" && value ? value.mediaId : value;
+    return String(mediaId(a) || "").trim() === String(mediaId(b) || "").trim();
+  }
   if (field === "descriptionHtml") return htmlToText(a).toLowerCase() === htmlToText(b).toLowerCase();
   if (field === "handle") return String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
   return String(a || "").trim() === String(b || "").trim();
@@ -93,6 +105,14 @@ export function valuesEqual(field, a, b) {
 
 export function displayValue(field, value) {
   if (field === "tags") return Array.isArray(value) && value.length ? value.join(", ") : "Missing";
+  if (field === "category" && value && typeof value === "object") {
+    const name = value.fullName || value.name || "Category";
+    return `${name}${value.id ? ` (${value.id})` : ""}`;
+  }
+  if (field === "generatedImage" && value && typeof value === "object") {
+    const label = value.altText || value.shopifyImageUrl || value.imageUrl || "Generated image";
+    return `${label}${value.mediaId ? ` (${value.mediaId})` : ""}`;
+  }
   const text = field === "descriptionHtml" ? htmlToText(value) : String(value || "").trim();
   return text || "Missing";
 }

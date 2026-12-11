@@ -25,7 +25,7 @@ export default function App() {
           <s-link href="/app">Agent Chat</s-link>
           <s-link href="/app/collections">Collections</s-link>
           <s-link href="/app/billing">Billing</s-link>
-          <s-link href="/app/gemini-key">Gemini key</s-link>
+          <s-link href="/app/gemini-key">Add own key</s-link>
           <s-link href="/app/additional">Additional page</s-link>
         </s-app-nav>
         <Outlet />

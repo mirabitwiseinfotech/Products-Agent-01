@@ -1,11 +1,49 @@
-import { useEffect, useMemo, useState } from "react";
-import { Badge, Banner, BlockStack, Button, Card, Checkbox, InlineStack, Modal, Text, TextField } from "@shopify/polaris";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Badge, Banner, BlockStack, Button, Card, Checkbox, Collapsible, InlineStack, Modal, ProgressBar, Text, TextField } from "@shopify/polaris";
 import { useFetcher, useRevalidator } from "../../services/collections/router";
-import { COLLECTION_FIELDS, PRODUCT_FIELD_GROUPS, gidToId } from "../../services/collections/collectionsConstants";
+import { COLLECTION_FIELDS, PRODUCT_FIELD_GROUPS } from "../../services/collections/collectionsConstants";
 import { expandProductFields, submitIntent, toApprovedPayload } from "../../services/collections/collectionsClient";
+import { approveGeneratedProductImage } from "../../services/api";
 import ProposalReviewTable from "./ProposalReviewTable";
 import ComparisonPanel from "./ComparisonPanel";
 import HistoryPanel from "./HistoryPanel";
+
+function useAsyncFetcher(key) {
+  const fetcher = useFetcher({ key });
+  const pendingRef = useRef(null);
+  const sawActiveRef = useRef(false);
+  const prevDataRef = useRef(fetcher.data);
+
+  useEffect(() => {
+    if (fetcher.state !== "idle") {
+      sawActiveRef.current = true;
+      return;
+    }
+    if (sawActiveRef.current && pendingRef.current) {
+      sawActiveRef.current = false;
+      const { resolve, intent } = pendingRef.current;
+      pendingRef.current = null;
+      if (fetcher.data === prevDataRef.current) {
+        resolve({ intent, gatewayTimeout: true, status: 0, error: "Request failed or timed out." });
+      } else {
+        prevDataRef.current = fetcher.data;
+        resolve(fetcher.data);
+      }
+    }
+  }, [fetcher.state, fetcher.data]);
+
+  return useCallback((intent, payload = {}) => {
+    return new Promise((resolve) => {
+      if (pendingRef.current) {
+        pendingRef.current.resolve({ intent: pendingRef.current.intent, error: "Superseded by newer request." });
+      }
+      sawActiveRef.current = false;
+      prevDataRef.current = fetcher.data;
+      pendingRef.current = { resolve, intent };
+      fetcher.submit({ intent, payload: JSON.stringify(payload) }, { method: "post" });
+    });
+  }, [fetcher]);
+}
 
 function toggleInSet(setter, key) {
   setter((prev) => {
@@ -16,14 +54,21 @@ function toggleInSet(setter, key) {
   });
 }
 
-export default function CollectionWorkspace({ workspace, onClose }) {
+export default function CollectionWorkspace({ workspace, shop, onClose }) {
   const proposeFetcher = useFetcher();
   const applyFetcher = useFetcher();
   const undoFetcher = useFetcher();
+  const catSubmit0 = useAsyncFetcher("cat-prepare-0");
+  const catSubmit1 = useAsyncFetcher("cat-prepare-1");
+  const startSubmit = useAsyncFetcher("propose-start");
+  const statusSubmit = useAsyncFetcher("propose-status");
+  const resultSubmit = useAsyncFetcher("propose-result");
   const revalidator = useRevalidator();
 
   const [collectionFields, setCollectionFields] = useState(() => new Set(["seoTitle", "seoDescription"]));
-  const [productGroups, setProductGroups] = useState(() => new Set(PRODUCT_FIELD_GROUPS.map((g) => g.key)));
+  const [productGroups, setProductGroups] = useState(
+    () => new Set(PRODUCT_FIELD_GROUPS.filter((g) => g.key !== "generateImage" && g.key !== "category").map((g) => g.key)),
+  );
   const [includeProducts, setIncludeProducts] = useState(true);
   const [onlyMissing, setOnlyMissing] = useState(true);
   const [fillWeak, setFillWeak] = useState(true);
@@ -35,14 +80,98 @@ export default function CollectionWorkspace({ workspace, onClose }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [groups, setGroups] = useState([]);
   const [notice, setNotice] = useState(null);
+  const [imageApplying, setImageApplying] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const [prepareProgress, setPrepareProgress] = useState(null);
+  const [jobId, setJobId] = useState(null);
+  const [jobProgress, setJobProgress] = useState(null);
+  const [slowNotice, setSlowNotice] = useState(false);
+  const [categorySkipInfo, setCategorySkipInfo] = useState(null);
+  const [skipDetailOpen, setSkipDetailOpen] = useState(false);
+  const [auditSummary, setAuditSummary] = useState(null);
+  const [needsCategoryRetry, setNeedsCategoryRetry] = useState(false);
+  const lastPayloadRef = useRef(null);
+  const pollRetriesRef = useRef(0);
+  const abortRef = useRef(null);
 
+  const storageKey = shop ? `collection_seo_job_${shop}` : null;
   const { collections, products, history, historyError } = workspace;
-  const proposing = proposeFetcher.state !== "idle";
-  const applying = applyFetcher.state !== "idle";
+  const proposing = proposeFetcher.state !== "idle" || preparing || Boolean(jobId);
+  const applying = applyFetcher.state !== "idle" || imageApplying;
   const undoing = undoFetcher.state !== "idle";
   const undoingId = undoing ? undoFetcher.formData && safePayload(undoFetcher.formData).auditId : null;
 
-  // proposals arrived
+  const applyProposalResult = (data) => {
+    setProposals(data.proposals || []);
+    setSelected(new Set((data.proposals || []).map((p) => p.id)));
+    setWarnings((prev) => [...new Set([...prev, ...(data.warnings || [])])]);
+    setAuditSummary(data.auditSummary || null);
+    const hasCatLookupErr = (data.statuses || []).some(
+      (s) => s.statusCode === "lookup_failed" || (s.kept || []).some((k) => k.field === "category" && String(k.reason || "").toLowerCase().includes("lookup failed")),
+    );
+    setNeedsCategoryRetry(hasCatLookupErr);
+    const count = (data.proposals || []).length;
+    setNotice(
+      count
+        ? { tone: "success", title: `Done: ${count} proposals ready` }
+        : { tone: "info", title: "Nothing to change", text: "No proposals were generated - the selected fields already look good." },
+    );
+  };
+
+  const clearSavedJob = () => {
+    if (storageKey && typeof window !== "undefined") {
+      try { window.sessionStorage.removeItem(storageKey); } catch {}
+    }
+  };
+
+  const fetchAllJobResults = async (targetJobId, signal) => {
+    const allProposals = [];
+    let firstPage = null;
+    let offset = 0;
+    const limit = 200;
+    while (true) {
+      const page = await resultSubmit("propose_result", { jobId: targetJobId, offset, limit });
+      if (signal?.aborted) return null;
+      if (!page || page.gatewayTimeout || page.error) return page;
+      if (!firstPage) firstPage = page;
+      allProposals.push(...(page.proposals || []));
+      if (!page.hasMore) break;
+      offset = page.nextOffset ?? (offset + limit);
+    }
+    return { ...(firstPage || {}), proposals: allProposals };
+  };
+
+  // cleanup on unmount
+  useEffect(() => () => { abortRef.current?.abort(); }, []);
+
+  // resume saved jobId from sessionStorage on load
+  useEffect(() => {
+    if (!storageKey || typeof window === "undefined") return;
+    let saved = null;
+    try { saved = window.sessionStorage.getItem(storageKey); } catch {}
+    if (!saved) return;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    (async () => {
+      const st = await statusSubmit("propose_status", { jobId: saved });
+      if (ctrl.signal.aborted) return;
+      if (st?.status === "queued" || st?.status === "running") {
+        setJobId(saved);
+        setJobProgress(st.progress || { totalCollections: collections.length, completedCollections: 0, totalProducts: products.length, completedProducts: 0, currentCollection: "" });
+      } else if (st?.status === "completed") {
+        const res = await fetchAllJobResults(saved, ctrl.signal);
+        if (!ctrl.signal.aborted && res && !res.error && !res.gatewayTimeout) {
+          applyProposalResult(res);
+          clearSavedJob();
+        }
+      } else if (!st?.gatewayTimeout) {
+        clearSavedJob();
+      }
+    })().catch(() => {});
+    return () => ctrl.abort();
+  }, [storageKey]);
+
+  // legacy sync fallback result
   useEffect(() => {
     const data = proposeFetcher.data;
     if (!data || data.intent !== "propose") return;
@@ -50,15 +179,76 @@ export default function CollectionWorkspace({ workspace, onClose }) {
       setNotice({ tone: "critical", title: "Could not generate proposals", text: data.error });
       return;
     }
-    setProposals(data.proposals || []);
-    setSelected(new Set((data.proposals || []).map((p) => p.id)));
-    setWarnings(data.warnings || []);
-    setNotice(
-      (data.proposals || []).length
-        ? null
-        : { tone: "info", title: "Nothing to change", text: "No proposals were generated - the selected fields already look good." },
-    );
+    applyProposalResult(data);
   }, [proposeFetcher.data]);
+
+  // poll background job every 2.5 s using 524-safe postIntent
+  useEffect(() => {
+    if (!jobId) return undefined;
+    let active = true;
+    let fetchingResults = false;
+    const ctrl = new AbortController();
+
+    const tick = async () => {
+      if (!active || fetchingResults) return;
+      try {
+        const data = await statusSubmit("propose_status", { jobId });
+        if (!active || fetchingResults) return;
+        if (data?.gatewayTimeout) {
+          setSlowNotice(true);
+          return;
+        }
+        setSlowNotice(false);
+        if (data?.error && !data?.status) {
+          pollRetriesRef.current += 1;
+          if (pollRetriesRef.current > 3) {
+            setJobId(null);
+            setJobProgress(null);
+            clearSavedJob();
+            setNotice({ tone: "critical", title: "Could not check job progress", text: data.error });
+          }
+          return;
+        }
+        pollRetriesRef.current = 0;
+        if (data?.progress) setJobProgress(data.progress);
+
+        if (data?.status === "completed") {
+          fetchingResults = true;
+          clearInterval(timer);
+          const result = await fetchAllJobResults(jobId, ctrl.signal);
+          if (!active) return;
+          setJobId(null);
+          setJobProgress(null);
+          if (result?.gatewayTimeout || result?.error) {
+            setNotice({ tone: "critical", title: "Could not load proposals", text: result?.error || "Temporary gateway timeout. Reload page to retry." });
+          } else {
+            applyProposalResult(result);
+            clearSavedJob();
+          }
+        } else if (data?.status === "failed") {
+          setJobId(null);
+          setJobProgress(null);
+          clearSavedJob();
+          setNotice({ tone: "critical", title: "Could not generate proposals", text: data.error || "Background job failed." });
+        }
+      } catch (err) {
+        if (err?.name === "AbortError" || !active) return;
+        pollRetriesRef.current += 1;
+        if (pollRetriesRef.current > 3) {
+          setJobId(null);
+          setJobProgress(null);
+          setNotice({ tone: "critical", title: "Could not check job progress", text: err?.message || "Polling failed." });
+        }
+      }
+    };
+
+    const timer = setInterval(tick, 2500);
+    return () => {
+      active = false;
+      ctrl.abort();
+      clearInterval(timer);
+    };
+  }, [jobId]);
 
   // apply finished
   useEffect(() => {
@@ -69,8 +259,10 @@ export default function CollectionWorkspace({ workspace, onClose }) {
       return;
     }
     setGroups(data.groups || []);
-    const appliedIds = new Set((data.groups || []).flatMap((g) => g.items.map((i) => i.proposalId)));
-    setProposals((prev) => prev.filter((p) => !appliedIds.has(p.id)));
+    const verifiedIds = new Set(
+      (data.groups || []).flatMap((g) => g.items.filter((item) => item.status === "verified").map((item) => item.proposalId)),
+    );
+    setProposals((prev) => prev.filter((p) => !verifiedIds.has(p.id)));
     setSelected(new Set());
     const { verified, verification_required: needsCheck, failed } = data.summary;
     setNotice({
@@ -109,23 +301,221 @@ export default function CollectionWorkspace({ workspace, onClose }) {
     };
   }, [groups]);
 
-  const generate = () => {
+  const generate = async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setNotice(null);
-    submitIntent(proposeFetcher, "propose", {
+    setSlowNotice(false);
+    setWarnings([]);
+    setCategorySkipInfo(null);
+    setSkipDetailOpen(false);
+    setAuditSummary(null);
+    setNeedsCategoryRetry(false);
+    setJobId(null);
+    setJobProgress(null);
+
+    const selectedProductFields = includeProducts ? expandProductFields(productGroups) : [];
+    const candidatesById = {};
+    const isMissingCat = (p) => !p.category || !p.category.id || String(p.category.id).endsWith("/na") || String(p.category.name || "").trim().toLowerCase() === "uncategorized";
+
+    if (includeProducts && selectedProductFields.includes("category") && products.length > 0) {
+      const eligibleCatProducts = products.filter(isMissingCat);
+      if (eligibleCatProducts.length > 0) {
+        setPreparing(true);
+        setPrepareProgress({ done: 0, total: eligibleCatProducts.length });
+        const chunks = [];
+        for (let i = 0; i < eligibleCatProducts.length; i += 8) {
+          chunks.push(eligibleCatProducts.slice(i, i + 8));
+        }
+        let cursor = 0;
+        let doneCount = 0;
+        let skippedCount = 0;
+        let firstError = "";
+
+        const runChunk = async (chunk, submitCat) => {
+          const slim = chunk.map((p) => ({
+            id: p.id, title: p.title, productType: p.productType, vendor: p.vendor,
+            tags: p.tags, descriptionHtml: p.descriptionHtml, category: p.category,
+          }));
+          let lastErr = "";
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            if (ctrl.signal.aborted) return;
+            const res = await submitCat("category_prepare", { products: slim });
+            if (ctrl.signal.aborted) return;
+            if (res?.candidatesById) {
+              Object.assign(candidatesById, res.candidatesById);
+              if (Array.isArray(res.warnings) && res.warnings.length && !firstError) {
+                firstError = res.warnings[0];
+              }
+              return;
+            }
+            lastErr = res?.error || (res?.gatewayTimeout ? `Gateway timeout (${res?.status || 524})` : `HTTP ${res?.status || "error"}`);
+          }
+          skippedCount += chunk.length;
+          if (!firstError && lastErr) firstError = lastErr;
+        };
+
+        const catSubmitters = [catSubmit0, catSubmit1];
+        const workers = Array.from({ length: Math.min(2, chunks.length) }, async (_, workerIdx) => {
+          const submitCat = catSubmitters[workerIdx];
+          while (cursor < chunks.length && !ctrl.signal.aborted) {
+            const idx = cursor;
+            cursor += 1;
+            try {
+              await runChunk(chunks[idx], submitCat);
+            } catch (err) {
+              if (err?.name === "AbortError") return;
+              skippedCount += chunks[idx].length;
+              if (!firstError) firstError = err?.message || "Category chunk failed.";
+            }
+            doneCount += chunks[idx].length;
+            if (!ctrl.signal.aborted) {
+              setPrepareProgress({ done: Math.min(doneCount, eligibleCatProducts.length), total: eligibleCatProducts.length });
+            }
+          }
+        });
+        await Promise.all(workers);
+        setPreparing(false);
+        setPrepareProgress(null);
+        if (ctrl.signal.aborted) return;
+        if (skippedCount > 0) {
+          setCategorySkipInfo({ count: skippedCount, detail: firstError || "Category lookup timed out." });
+        }
+      }
+    }
+
+    const needDesc = selectedProductFields.includes("descriptionHtml") || selectedProductFields.includes("generateImage") || selectedProductFields.includes("category");
+    const needAlt = selectedProductFields.includes("altText");
+    const slimProducts = includeProducts
+      ? products.map((p) => ({
+          id: p.id,
+          title: p.title,
+          handle: p.handle,
+          productType: p.productType,
+          vendor: p.vendor,
+          tags: p.tags,
+          descriptionHtml: needDesc ? p.descriptionHtml : "",
+          seoTitle: p.seoTitle,
+          seoDescription: p.seoDescription,
+          category: p.category,
+          hasImages: p.hasImages,
+          imageMediaId: p.imageMediaId,
+          altText: p.altText,
+          media: needAlt
+            ? (p.media || [])
+            : (p.media || []).slice(0, 3).map((m) => ({ mediaId: m.mediaId, url: "", alt: m.alt || "", position: m.position || 1 })),
+          collectionIds: p.collectionIds,
+          collectionTitles: p.collectionTitles,
+        }))
+      : [];
+
+    const clientRequestId = (typeof crypto !== "undefined" && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+    const payload = {
+      clientRequestId,
       collectionIds: collections.map((c) => c.id),
+      collections: collections.map((c) => ({
+        id: c.id, title: c.title, handle: c.handle, descriptionHtml: c.descriptionHtml,
+        seoTitle: c.seoTitle, seoDescription: c.seoDescription,
+      })),
+      products: slimProducts,
+      candidatesById,
       collectionFields: [...collectionFields],
       includeProducts,
-      productFields: includeProducts ? expandProductFields(productGroups) : [],
+      productFields: selectedProductFields,
       onlyMissing,
       fillWeak,
       instructions,
-    });
+    };
+    lastPayloadRef.current = payload;
+
+    let startRes = await startSubmit("propose_start", payload);
+    if (!ctrl.signal.aborted && startRes?.gatewayTimeout) {
+      setSlowNotice(true);
+      startRes = await startSubmit("propose_start", payload);
+    }
+    setSlowNotice(false);
+    if (ctrl.signal.aborted) return;
+    if (startRes?.fallbackSync) {
+      submitIntent(proposeFetcher, "propose", {
+        collectionIds: payload.collectionIds,
+        collectionFields: payload.collectionFields,
+        includeProducts: payload.includeProducts,
+        productFields: payload.productFields,
+        onlyMissing: payload.onlyMissing,
+        fillWeak: payload.fillWeak,
+        instructions: payload.instructions,
+      });
+      return;
+    }
+    if (startRes?.gatewayTimeout) {
+      setNotice({ tone: "warning", title: "Could not start proposal job", text: "Request timed out while starting. Please try again." });
+      return;
+    }
+    if (startRes?.error) {
+      setNotice({ tone: "critical", title: "Could not start proposal job", text: startRes.error });
+      return;
+    }
+    if (startRes?.jobId) {
+      pollRetriesRef.current = 0;
+      if (storageKey && typeof window !== "undefined") {
+        try { window.sessionStorage.setItem(storageKey, startRes.jobId); } catch {}
+      }
+      setJobId(startRes.jobId);
+      setJobProgress({
+        totalCollections: collections.length,
+        completedCollections: 0,
+        totalProducts: includeProducts ? products.length : 0,
+        completedProducts: 0,
+        currentCollection: "",
+      });
+    }
   };
 
-  const apply = () => {
+  const apply = async () => {
     setConfirmOpen(false);
     setNotice(null);
-    submitIntent(applyFetcher, "apply", { proposals: toApprovedPayload(selectedProposals) });
+    const imageProposals = selectedProposals.filter((proposal) => proposal.field === "generatedImage");
+    const productProposals = selectedProposals.filter((proposal) => proposal.field !== "generatedImage");
+    const imageResults = [];
+
+    if (imageProposals.length) {
+      setImageApplying(true);
+      let cursor = 0;
+      const results = new Array(imageProposals.length);
+      const workers = Array.from({ length: Math.min(3, imageProposals.length) }, async () => {
+        while (cursor < imageProposals.length) {
+          const index = cursor;
+          cursor += 1;
+          const proposal = imageProposals[index];
+          try {
+            const result = await approveGeneratedProductImage(
+              proposal.proposed?.imageId,
+              proposal.resourceId,
+              { requireEmptyProduct: true, altText: proposal.proposed?.altText },
+            );
+            results[index] = { proposal, result, error: null };
+          } catch (error) {
+            results[index] = { proposal, result: null, error: error.message || "Image upload failed." };
+          }
+        }
+      });
+      await Promise.all(workers);
+      setImageApplying(false);
+      imageResults.push(...results.map(({ proposal, result, error }) => ({
+        ...toApprovedPayload([proposal])[0],
+        result,
+        error,
+      })));
+    }
+
+    submitIntent(applyFetcher, "apply", {
+      proposals: toApprovedPayload(productProposals),
+      imageResults,
+    });
   };
 
   const undo = (auditId) => {
@@ -182,9 +572,80 @@ export default function CollectionWorkspace({ workspace, onClose }) {
               Generate proposals
             </Button>
           </InlineStack>
+          {preparing && prepareProgress ? (
+            <BlockStack gap="150">
+              <ProgressBar
+                progress={prepareProgress.total > 0 ? Math.min(100, Math.round((prepareProgress.done / prepareProgress.total) * 100)) : 0}
+                size="small"
+              />
+              <Text as="span" tone="subdued" variant="bodySm">
+                {`Preparing categories ${prepareProgress.done} / ${prepareProgress.total}`}
+              </Text>
+            </BlockStack>
+          ) : null}
+          {jobId && jobProgress ? (
+            <BlockStack gap="150">
+              <ProgressBar
+                progress={
+                  jobProgress.totalProducts > 0
+                    ? Math.min(100, Math.round((jobProgress.completedProducts / jobProgress.totalProducts) * 100))
+                    : jobProgress.totalCollections > 0
+                      ? Math.min(100, Math.round((jobProgress.completedCollections / jobProgress.totalCollections) * 100))
+                      : 0
+                }
+                size="small"
+              />
+              <Text as="span" tone="subdued" variant="bodySm">
+                {`Collection ${Math.min(jobProgress.completedCollections + 1, Math.max(1, jobProgress.totalCollections))} of ${jobProgress.totalCollections}, products ${jobProgress.completedProducts}/${jobProgress.totalProducts}${jobProgress.currentCollection ? ` (${jobProgress.currentCollection})` : ""}`}
+              </Text>
+              <Text as="span" tone="subdued" variant="bodySm">
+                {`Working on ${collections.length} collections... you can keep this page open`}
+              </Text>
+            </BlockStack>
+          ) : null}
+          {slowNotice ? (
+            <Banner tone="info" title="Taking longer than expected, still working">
+              Your job is still running in the background. Waiting for the next status update.
+            </Banner>
+          ) : null}
         </BlockStack>
       </Card>
 
+      {categorySkipInfo ? (
+        <Banner
+          tone="warning"
+          title={`Category lookup was partly skipped for ${categorySkipInfo.count} product(s) - the backend will check them itself`}
+          onDismiss={() => setCategorySkipInfo(null)}
+        >
+          <BlockStack gap="150">
+            <Button variant="plain" onClick={() => setSkipDetailOpen((v) => !v)}>
+              {skipDetailOpen ? "Hide details" : "Show details"}
+            </Button>
+            <Collapsible open={skipDetailOpen} id="category-skip-details">
+              <Text as="p" variant="bodySm" tone="subdued">{categorySkipInfo.detail}</Text>
+            </Collapsible>
+          </BlockStack>
+        </Banner>
+      ) : null}
+      {needsCategoryRetry ? (
+        <Banner
+          tone="warning"
+          title="Some products still had category lookup errors"
+          action={{ content: "Retry category check", onAction: generate }}
+          onDismiss={() => setNeedsCategoryRetry(false)}
+        />
+      ) : null}
+      {auditSummary ? (
+        <Card>
+          <InlineStack gap="200" wrap>
+            <Badge>{`Unique products: ${auditSummary.totalUniqueProducts ?? 0}`}</Badge>
+            <Badge>{`Memberships: ${auditSummary.totalCollectionMemberships ?? 0}`}</Badge>
+            <Badge tone="info">{`Proposals: ${auditSummary.totalProposalsGenerated ?? proposals.length}`}</Badge>
+            <Badge tone="success">{`Already complete: ${auditSummary.alreadyCompleteCount ?? 0}`}</Badge>
+            {auditSummary.failedCount ? <Badge tone="critical">{`Failed: ${auditSummary.failedCount}`}</Badge> : null}
+          </InlineStack>
+        </Card>
+      ) : null}
       {notice ? <Banner tone={notice.tone} title={notice.title} onDismiss={() => setNotice(null)}>{notice.text}</Banner> : null}
       {warnings.map((w) => <Banner key={w} tone="info">{w}</Banner>)}
 

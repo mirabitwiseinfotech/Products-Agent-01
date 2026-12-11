@@ -5,6 +5,37 @@ export function submitIntent(fetcher, intent, payload = {}) {
   fetcher.submit({ intent, payload: JSON.stringify(payload) }, { method: "post" });
 }
 
+export async function postIntent(intent, payload = {}, { signal } = {}) {
+  const body = new FormData();
+  body.set("intent", intent);
+  body.set("payload", JSON.stringify(payload));
+  let response;
+  try {
+    response = await fetch(`${window.location.pathname}${window.location.search}`, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body,
+      signal,
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    return { intent, gatewayTimeout: true, status: 0, error: error?.message || "Network error" };
+  }
+  if (response.status === 502 || response.status === 504 || response.status === 524) {
+    return { intent, gatewayTimeout: true, status: response.status };
+  }
+  const contentType = response.headers.get("content-type") || "";
+  const text = await response.text();
+  if (!contentType.includes("application/json")) {
+    return { intent, error: `Unexpected response format (status ${response.status})`, status: response.status };
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { intent, error: `Unexpected response format (status ${response.status})`, status: response.status };
+  }
+}
+
 export function expandProductFields(groupKeys) {
   return PRODUCT_FIELD_GROUPS.filter((g) => groupKeys.has(g.key)).flatMap((g) => g.fields);
 }

@@ -36,12 +36,26 @@ const PRODUCT_FIELDS = `
   productType
   vendor
   seo { title description }
+  category { id name fullName }
   featuredMedia {
     ... on MediaImage {
       id
       alt
       image { url }
     }
+  }
+  media(first: 100) {
+    nodes {
+      id
+      mediaContentType
+      alt
+      ... on MediaImage {
+        image { url }
+      }
+    }
+  }
+  images(first: 1) {
+    nodes { id }
   }
 `;
 
@@ -66,7 +80,29 @@ export function normalizeCollection(node) {
 
 export function normalizeProduct(node) {
   if (!node) return null;
-  const media = node.featuredMedia && node.featuredMedia.id ? node.featuredMedia : null;
+  const featured = node.featuredMedia && node.featuredMedia.id ? node.featuredMedia : null;
+  const media = [];
+  const seenIds = new Set();
+  const addImage = (image, position) => {
+    if (!image || !image.id) return;
+    const url = image.image?.url || image.url || "";
+    if (seenIds.has(image.id)) return;
+    seenIds.add(image.id);
+    media.push({
+      mediaId: image.id,
+      url,
+      alt: image.alt || image.altText || image.image?.altText || "",
+      position,
+    });
+  };
+  const mediaNodes = node.media?.nodes || [];
+  let position = 0;
+  mediaNodes.forEach((item) => {
+    if (item?.mediaContentType !== "IMAGE") return;
+    position += 1;
+    addImage(item, position);
+  });
+  if (featured) addImage(featured, position + 1);
   return {
     id: node.id,
     title: node.title || "",
@@ -77,9 +113,14 @@ export function normalizeProduct(node) {
     vendor: node.vendor || "",
     seoTitle: node.seo?.title || "",
     seoDescription: node.seo?.description || "",
-    imageMediaId: media ? media.id : null,
-    imageUrl: media?.image?.url || null,
-    altText: media?.alt || "",
+    category: node.category
+      ? { id: node.category.id, name: node.category.name || "", fullName: node.category.fullName || "" }
+      : null,
+    hasImages: Boolean((node.images?.nodes || []).length),
+    imageMediaId: featured ? featured.id : null,
+    imageUrl: featured?.image?.url || null,
+    altText: featured?.alt || featured?.image?.altText || "",
+    media,
   };
 }
 
@@ -155,6 +196,38 @@ export async function fetchProduct(admin, id) {
   return normalizeProduct(data.product);
 }
 
+export async function searchProductCategoryCandidates(admin, product, searchTerms = []) {
+  const requestedTerms = Array.isArray(searchTerms) && searchTerms.length
+    ? searchTerms
+    : [product?.title, product?.productType];
+  const terms = [...new Set(requestedTerms
+    .map((value) => String(value || "").trim())
+    .filter(Boolean))].slice(0, 3);
+  const found = new Map();
+  for (const term of terms) {
+    const data = await gql(
+      admin,
+      `#graphql
+      query ProductTaxonomyCategories($search: String!) {
+        taxonomy {
+          categories(first: 20, search: $search) {
+            nodes { id name fullName }
+          }
+        }
+      }`,
+      { search: term.slice(0, 120) },
+    );
+    const nodes = data.taxonomy?.categories?.nodes || [];
+    nodes.forEach((node) => {
+      if (node?.id && node?.fullName) {
+        found.set(node.id, { id: node.id, name: node.name || node.fullName, fullName: node.fullName });
+      }
+    });
+    if (found.size > 0) break;
+  }
+  return [...found.values()];
+}
+
 // -------------------------------------------------------------- mutations
 // `values` only contains the fields that must change.
 export async function updateCollection(admin, id, values) {
@@ -193,6 +266,9 @@ export async function updateProduct(admin, id, values) {
     if (values.seoTitle !== undefined) product.seo.title = values.seoTitle;
     if (values.seoDescription !== undefined) product.seo.description = values.seoDescription;
   }
+  if (values.category !== undefined) {
+    product.category = values.category && typeof values.category === "object" ? values.category.id : values.category;
+  }
   const data = await gql(
     admin,
     `#graphql
@@ -221,4 +297,23 @@ export async function updateImageAlt(admin, mediaId, alt) {
     { files: [{ id: mediaId, alt }] },
   );
   assertNoUserErrors(data.fileUpdate.userErrors);
+}
+
+export async function deleteProductMedia(admin, productId, mediaId) {
+  const data = await gql(
+    admin,
+    `#graphql
+    mutation DeleteGeneratedProductMedia($productId: ID!, $mediaIds: [ID!]!) {
+      productDeleteMedia(productId: $productId, mediaIds: $mediaIds) {
+        deletedMediaIds
+        mediaUserErrors { field message }
+        userErrors { field message }
+      }
+    }`,
+    { productId, mediaIds: [mediaId] },
+  );
+  assertNoUserErrors([...(data.productDeleteMedia.mediaUserErrors || []), ...(data.productDeleteMedia.userErrors || [])]);
+  if (!(data.productDeleteMedia.deletedMediaIds || []).includes(mediaId)) {
+    throw new Error("Shopify did not confirm deletion of the generated image.");
+  }
 }

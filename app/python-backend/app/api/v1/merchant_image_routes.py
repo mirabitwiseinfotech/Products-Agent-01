@@ -88,6 +88,8 @@ async def get_merchant_generated_image(
 
 class ImageDecisionRequest(BaseModel):
     product_id: str
+    require_empty_product: bool = False
+    alt_text: str | None = None
 
 
 class GenerateImageRequest(BaseModel):
@@ -153,6 +155,8 @@ async def approve_merchant_generated_image(
             product_id=payload.product_id,
             store_id=context.shop_domain,
             shopify_client=context.shopify_client,
+            alt_text_override=payload.alt_text,
+            require_empty_product=payload.require_empty_product,
         )
     except PermissionError:
         raise HTTPException(
@@ -166,7 +170,7 @@ async def approve_merchant_generated_image(
         ) from None
     except RuntimeError as exc:
         msg = str(exc)
-        status_code = 409 if "already in progress" in msg.lower() else 502
+        status_code = 409 if "already in progress" in msg.lower() or "now has other images" in msg.lower() else 502
         raise HTTPException(status_code=status_code, detail=msg) from None
     except Exception:
         logger.exception("Generated image approval failed.")

@@ -13,6 +13,7 @@ Distinguishes missing fields from weak fields using project thresholds.
 Python determines issues; Gemini is never used for issue detection.
 """
 
+import re
 from typing import Any
 
 from app.agent.auditor import audit_product, clean_text
@@ -27,6 +28,97 @@ GENERIC_PHRASES = [
     "high quality product",
     "best product",
 ]
+
+_GENERIC_ALT_TEXT = {
+    "image",
+    "img",
+    "photo",
+    "picture",
+    "product",
+    "product image",
+    "product photo",
+    "product picture",
+    "image of product",
+    "photo of product",
+}
+
+
+def assess_image_alt_text(value: Any, product_title: str = "") -> str | None:
+    """Return Missing or Weak for alt text that needs work; otherwise return None."""
+    text = " ".join(str(value or "").split())
+    if not text:
+        return "Missing"
+
+    normalized = re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+    if normalized in _GENERIC_ALT_TEXT or re.fullmatch(
+        r"(?:product )?(?:image|img|photo|picture)(?: \d+)?", normalized
+    ):
+        return "Weak"
+    if len(text) > 125:
+        return "Weak"
+    if len(text) < 10 and text.casefold() != str(product_title or "").strip().casefold():
+        return "Weak"
+    return None
+
+
+def _product_image_records(product: dict[str, Any]) -> list[dict[str, Any]]:
+    """Combine media, images and featured image without counting the same image twice."""
+    records: list[dict[str, Any]] = []
+    id_indexes: dict[str, int] = {}
+    url_indexes: dict[str, int] = {}
+
+    def add(node: Any, *, media_node: bool = False) -> None:
+        if not isinstance(node, dict):
+            return
+        media_type = str(node.get("mediaContentType") or "").upper()
+        if node.get("__typename") not in (None, "MediaImage") or (media_type and media_type != "IMAGE"):
+            return
+        image = node.get("image") if isinstance(node.get("image"), dict) else {}
+        if media_node and not media_type and not image:
+            return
+
+        image_id = str(node.get("id") or node.get("mediaId") or "")
+        url = str(node.get("url") or image.get("url") or "")
+        alt = str(node.get("altText") or node.get("alt") or image.get("altText") or "")
+        existing_index = id_indexes.get(image_id) if image_id else None
+        if existing_index is None and not image_id and url:
+            existing_index = url_indexes.get(url)
+        if existing_index is not None:
+            existing = records[existing_index]
+            if not existing.get("id") and image_id:
+                existing["id"] = image_id
+                id_indexes[image_id] = existing_index
+            if not existing.get("url") and url:
+                existing["url"] = url
+                url_indexes[url] = existing_index
+            if not existing.get("altText") and alt:
+                existing["altText"] = alt
+            return
+
+        record = {
+            "id": image_id,
+            "url": url,
+            "altText": alt,
+            "position": len(records) + 1,
+        }
+        records.append(record)
+        if image_id:
+            id_indexes[image_id] = len(records) - 1
+        if url:
+            url_indexes[url] = len(records) - 1
+
+    media = product.get("media")
+    media_nodes = media.get("nodes", []) if isinstance(media, dict) else []
+    for node in media_nodes if isinstance(media_nodes, list) else []:
+        add(node, media_node=True)
+
+    images = product.get("images")
+    image_nodes = images.get("nodes", []) if isinstance(images, dict) else images
+    for node in image_nodes if isinstance(image_nodes, list) else []:
+        add(node)
+
+    add(product.get("featuredImage"))
+    return records
 
 
 def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
@@ -70,14 +162,12 @@ def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
     tags = product.get("tags") or []
     if isinstance(tags, str):
         tags = [t.strip() for t in tags.split(",") if t.strip()]
-    images = (product.get("images") or {}).get("nodes", [])
-    if not isinstance(images, list):
-        images = []
-    has_featured = bool((product.get("featuredImage") or {}).get("url"))
-    has_images = (len(images) > 0) or has_featured
+    images = _product_image_records(product)
+    has_images = bool(images)
 
     # Base audit for overall readiness score
-    base_audit = audit_product(product)
+    base_product = {**product, "images": {"nodes": images}}
+    base_audit = audit_product(base_product)
     readiness_score = base_audit.get("readiness_score", 0)
 
     fields: dict[str, dict[str, Any]] = {}
@@ -276,15 +366,30 @@ def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
         confirmed_issues.append(fields["images"])
 
     # 7. Image Alt Text
+    alt_issues = []
+    for image in images:
+        alt_status = assess_image_alt_text(image.get("altText"), title)
+        if alt_status:
+            alt_issues.append({
+                "mediaId": image.get("id") or None,
+                "position": image.get("position"),
+                "status": alt_status,
+                "issue": "Image alt text is missing." if alt_status == "Missing" else "Image alt text is generic, too short, or too long.",
+            })
+    missing_alt = sum(1 for image in alt_issues if image["status"] == "Missing")
+    weak_alt = len(alt_issues) - missing_alt
+
     if not has_images:
         alt_status = "Missing"
         alt_desc = "No images to evaluate alt text."
         alt_action = "Provide alt text when uploading images."
     else:
-        missing_alt = sum(1 for img in images if not (img.get("altText") or "").strip())
-        if missing_alt > 0:
+        if alt_issues:
             alt_status = "Weak"
-            alt_desc = f"{missing_alt} of {len(images)} image(s) have missing alt text."
+            alt_desc = (
+                f"{len(alt_issues)} of {len(images)} image(s) need alt-text improvement "
+                f"({missing_alt} missing, {weak_alt} weak)."
+            )
             alt_action = "Add descriptive image alt text for accessibility and SEO."
         else:
             alt_status = "Complete"
@@ -298,7 +403,11 @@ def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
         "is_issue": alt_status != "Complete",
         "issue_description": alt_desc,
         "action": alt_action,
-        "value": f"{len(images) - missing_alt}/{len(images)}" if has_images else "0",
+        "value": f"{len(images) - len(alt_issues)}/{len(images)}" if has_images else "0",
+        "missing_count": missing_alt,
+        "weak_count": weak_alt,
+        "affected_count": len(alt_issues),
+        "images": alt_issues,
     }
     if alt_status != "Complete":
         confirmed_issues.append(fields["image_alt_text"])

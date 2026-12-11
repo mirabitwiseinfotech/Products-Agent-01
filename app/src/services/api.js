@@ -389,12 +389,16 @@ export const fetchGeneratedProductImage = async (imageUrl) => {
   return URL.createObjectURL(blob)
 }
 
-export const approveGeneratedProductImage = async (imageId, productId) => {
+export const approveGeneratedProductImage = async (imageId, productId, options = {}) => {
   if (!imageId || !productId) {
     throw new Error('Image ID and product ID are required.')
   }
   return request('POST', `/merchant-images/${encodeURIComponent(String(imageId).trim())}/approve`, {
-    data: { product_id: String(productId).trim() },
+    data: {
+      product_id: String(productId).trim(),
+      require_empty_product: Boolean(options.requireEmptyProduct),
+      alt_text: options.altText ? String(options.altText).trim() : null,
+    },
   })
 }
 

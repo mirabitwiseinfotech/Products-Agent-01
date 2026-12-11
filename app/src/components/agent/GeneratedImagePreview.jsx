@@ -17,6 +17,7 @@ export default function GeneratedImagePreview({
   shopifyImageUrl = null,
   altText = null,
   onSendMessage,
+  showActions = true,
 }) {
   const [displayUrl, setDisplayUrl] = useState(null)
   const [loadError, setLoadError] = useState(null)
@@ -165,6 +166,11 @@ export default function GeneratedImagePreview({
                 Alt text: {appliedInfo.altText}
               </Text>
             )}
+            {!isApproved && !showActions && appliedInfo.altText && (
+              <Text variant="bodyXs" tone="subdued">
+                Proposed alt text: {appliedInfo.altText}
+              </Text>
+            )}
           </BlockStack>
         </InlineStack>
 
@@ -198,7 +204,7 @@ export default function GeneratedImagePreview({
           )}
         </InlineStack>
 
-        {isPending && resolvedImageId && productId && (
+        {showActions && isPending && resolvedImageId && productId && (
           <InlineStack gap="200" wrap>
             <Button
               variant="primary"

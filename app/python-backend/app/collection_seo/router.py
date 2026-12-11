@@ -72,3 +72,92 @@ def save_restoration(audit_id: str, payload: RestorationUpdate):
     if not ok:
         raise HTTPException(status_code=404, detail="Audit record not found for this shop")
     return {"ok": True}
+
+
+# ---- chat-pipeline endpoint (additive; /propose above is unchanged) ----
+from fastapi import Body as _Body  # noqa: E402
+
+
+@router.post("/propose-v2")
+async def propose_v2(payload: dict = _Body(...)):
+    from .chat_pipeline import run_collection_pipeline
+    from .schemas_v2 import ProposeRequestV2
+
+    try:
+        request = ProposeRequestV2(**payload)
+    except Exception as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    return await run_collection_pipeline(request)
+
+
+@router.on_event("startup")
+async def _cleanup_stale_jobs_on_startup():
+    import asyncio
+    from .job_service import mark_stale_jobs_failed
+
+    await asyncio.to_thread(mark_stale_jobs_failed)
+
+
+@router.post("/propose-v2/start")
+async def propose_v2_start(payload: dict = _Body(...)):
+    from .job_service import start_job
+    from .schemas_v2 import ProposeRequestV2
+
+    try:
+        request = ProposeRequestV2(**payload)
+    except Exception as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    return await start_job(request)
+
+
+@router.get("/propose-v2/jobs/{job_id}")
+async def propose_v2_job_status(job_id: str, shop: str):
+    import asyncio
+    from .job_service import get_job_status
+
+    doc = await asyncio.to_thread(get_job_status, job_id, shop)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Job not found for this shop")
+    return doc
+
+
+@router.get("/propose-v2/jobs/{job_id}/result")
+async def propose_v2_job_result(
+    job_id: str,
+    shop: str,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=2000),
+):
+    import asyncio
+    from .job_service import get_job_result
+
+    doc = await asyncio.to_thread(get_job_result, job_id, shop, offset=offset, limit=limit)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Job not found for this shop")
+    if doc.get("status") in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="Job is still %s" % doc["status"])
+    if doc.get("status") == "failed":
+        raise HTTPException(status_code=500, detail=doc.get("error") or "Job failed")
+    return doc
+
+
+@router.post("/category-search-phrases")
+async def category_search_phrases_route(payload: dict = _Body(...)):
+    from app.metafield_enrichment.category import category_search_phrases
+
+    product = payload.get("product")
+    if not isinstance(product, dict):
+        raise HTTPException(status_code=422, detail="A product record is required.")
+    phrases = await category_search_phrases(product, broad=bool(payload.get("broad")))
+    return {"phrases": phrases}
+
+
+@router.post("/category-search-phrases/batch")
+async def category_search_phrases_batch_route(payload: dict = _Body(...)):
+    from app.metafield_enrichment.category import category_search_phrases_batch
+
+    products = payload.get("products")
+    if not isinstance(products, list):
+        raise HTTPException(status_code=422, detail="A products list is required.")
+    results = await category_search_phrases_batch(products, broad=bool(payload.get("broad")))
+    return {"results": results}

@@ -2,6 +2,9 @@
 """Automatic Gemini → Groq → Ollama → optional xAI failover."""
 
 import itertools
+import os
+import random
+import threading
 import time
 
 from app.agent.ai_providers import (
@@ -47,6 +50,9 @@ class ProviderManager:
 
         self._model_cache = {}
         self._model_cache_ttl_seconds = 300
+        limit = max(1, int(os.getenv("AI_MAX_CONCURRENT_CALLS", "4") or "4"))
+        self._call_semaphore = threading.BoundedSemaphore(limit)
+        self._model_cooldown_seconds = max(5, int(os.getenv("AI_MODEL_COOLDOWN_SECONDS", "60") or "60"))
 
     def _configured_combinations(self, provider):
         if provider == "gemini":
@@ -68,6 +74,8 @@ class ProviderManager:
             )
 
         if provider == "ollama":
+            if not getattr(self.config, "ollama_enabled", False):
+                return ()
             return tuple(
                 {"model": model}
                 for model in self.config.ollama_models
@@ -141,6 +149,8 @@ class ProviderManager:
                 return result
 
             if provider == "ollama":
+                if not getattr(self.config, "ollama_enabled", False):
+                    return ()
                 result = tuple(
                     {"model": model}
                     for model in ollama_provider.list_models(
@@ -171,7 +181,10 @@ class ProviderManager:
         for item in (*configured, *discovered):
             if item not in configured and any(
                 word in str(item.get("model", "")).lower()
-                for word in ("image", "deep-research", "antigravity", "banana", "tts", "embedding", "live", "whisper", "guard")
+                for word in (
+                    "orpheus", "allam", "playai", "tts", "whisper", "guard", "embedding",
+                    "image", "audio", "speech", "deep-research", "antigravity", "banana", "live",
+                )
             ):
                 continue
             identity = (item.get("api_key"), item["model"])
@@ -182,8 +195,8 @@ class ProviderManager:
 
         return tuple(result)
 
-    def _speed_order(self, provider, combinations):
-        """Fast Gemini models first; slow ones (pro, gemma) last. Configured models keep priority."""
+    def _speed_order(self, provider, combinations, *, short_call=False):
+        """Fast Gemini models first; slow ones (pro, gemma) last. Short calls prefer flash-lite."""
         if provider != "gemini":
             return combinations
         configured = {
@@ -192,9 +205,22 @@ class ProviderManager:
         }
 
         def rank(item):
-            if (item.get("api_key"), item.get("model")) in configured:
-                return 0
             name = str(item.get("model", "")).lower()
+            is_conf = (item.get("api_key"), item.get("model")) in configured
+            if short_call:
+                if "flash-lite" in name:
+                    return 0 if is_conf else 1
+                if is_conf:
+                    return 2
+                if "flash" in name:
+                    return 3
+                if "-pro" in name:
+                    return 5
+                if "gemma" in name:
+                    return 6
+                return 4
+            if is_conf:
+                return 0
             if "gemma" in name:
                 return 5
             if "-pro" in name:
@@ -207,11 +233,17 @@ class ProviderManager:
 
         return tuple(sorted(combinations, key=rank))
 
-    def generate_text(self, prompt):
-        deadline = time.monotonic() + 60  # stop trying more models after 60s in total
+    def generate_text(self, prompt, *, max_attempts=None, timeout_seconds=None):
+        effective_timeout = timeout_seconds if timeout_seconds is not None else self.config.request_timeout_seconds
+        short_call = timeout_seconds is not None and float(timeout_seconds) <= 20.0
+        deadline = time.monotonic() + max(60.0, float(effective_timeout) + 25.0)
+        attempt_cap = max_attempts if max_attempts is not None else getattr(self.config, "max_total_attempts", 5)
+        attempts = 0
         failures = []
 
         for provider in PROVIDER_ORDER:
+            if attempts >= attempt_cap:
+                break
             if not self.health.provider_available(provider):
                 failures.append(
                     {"provider": provider, "category": "cooldown"}
@@ -219,7 +251,7 @@ class ProviderManager:
                 continue
 
             # Normal text generation supports configured and discovered models.
-            combinations = self._speed_order(provider, self._combinations(provider))
+            combinations = self._speed_order(provider, self._combinations(provider), short_call=short_call)
             provider_deadline = time.monotonic() + (25 if provider == "gemini" else 60)
 
             if not combinations:
@@ -231,6 +263,8 @@ class ProviderManager:
             attempted = False
 
             for combination in combinations:
+                if attempts >= attempt_cap:
+                    break
                 key = combination.get("api_key")
                 model_name = combination.get("model")
 
@@ -241,6 +275,7 @@ class ProviderManager:
                     continue
 
                 attempted = True
+                attempts += 1
 
                 if time.monotonic() > min(deadline, provider_deadline):
                     failures.append({"provider": provider, "category": "timeout"})
@@ -249,6 +284,7 @@ class ProviderManager:
                     provider,
                     prompt,
                     combination,
+                    timeout_seconds=timeout_seconds,
                 )
 
                 if failure is None:
@@ -275,18 +311,55 @@ class ProviderManager:
                         self.config.cooldown_seconds,
                     )
 
-                if model_name and failure["category"] in ("quota", "model_not_found") and hasattr(self.health, "mark_model_unavailable"):
+                if model_name and failure["category"] in ("quota", "model_not_found", "temporarily_unavailable", "timeout") and hasattr(self.health, "mark_model_unavailable"):
+                    cooldown = getattr(self, "_model_cooldown_seconds", 60)
                     self.health.mark_model_unavailable(
                         provider,
                         model_name,
-                        self.config.cooldown_seconds,
+                        cooldown,
                     )
+                    print(f"[ai-skip] model {model_name} cooling down ({cooldown}s)", flush=True)
 
             if attempted:
                 self.health.mark_provider_unavailable(
                     provider,
                     self.config.cooldown_seconds,
                 )
+
+        if attempts == 0:
+            # All candidate models are cooling down: try the one whose cooldown ends soonest once.
+            candidates = []
+            for provider in PROVIDER_ORDER:
+                for combination in self._speed_order(provider, self._combinations(provider), short_call=short_call):
+                    key = combination.get("api_key")
+                    if key and not self.health.key_available(provider, key):
+                        continue
+                    model_name = combination.get("model")
+                    model_exp = getattr(self.health, "_model_cooldowns", {}).get((provider, model_name), 0)
+                    prov_exp = getattr(self.health, "_provider_cooldowns", {}).get(provider, 0)
+                    candidates.append((max(model_exp, prov_exp), provider, combination))
+            if candidates:
+                candidates.sort(key=lambda item: item[0])
+                _, soonest_provider, soonest_combo = candidates[0]
+                soonest_model = soonest_combo.get("model")
+                print(f"[ai-bypass] all models cooling down; trying soonest model {soonest_model}", flush=True)
+                result, failure = self._try_combination(
+                    soonest_provider,
+                    prompt,
+                    soonest_combo,
+                    timeout_seconds=timeout_seconds,
+                )
+                if failure is None:
+                    self.health.mark_provider_healthy(soonest_provider)
+                    if soonest_combo.get("api_key"):
+                        self.health.mark_key_healthy(soonest_provider, soonest_combo["api_key"])
+                    if soonest_model and hasattr(self.health, "mark_model_healthy"):
+                        self.health.mark_model_healthy(soonest_provider, soonest_model)
+                    return result.text.strip() if hasattr(result, "text") else str(result).strip()
+                failures.append(failure)
+
+        if not failures and attempts >= attempt_cap:
+            failures.append({"provider": "all", "category": "max_attempts_reached"})
 
         raise ProviderGenerationError(failures)
 
@@ -384,22 +457,31 @@ class ProviderManager:
         combination,
         *,
         use_google_search=False,
+        timeout_seconds=None,
     ):
         kwargs = dict(combination)
-        kwargs["timeout_seconds"] = self.config.request_timeout_seconds
-
+        base_timeout = timeout_seconds if timeout_seconds is not None else self.config.request_timeout_seconds
         if provider == "ollama":
+            kwargs["timeout_seconds"] = min(
+                base_timeout,
+                getattr(self.config, "ollama_timeout_seconds", 12),
+            )
             kwargs["base_url"] = self.config.ollama_base_url
+        else:
+            kwargs["timeout_seconds"] = base_timeout
 
         if provider == "gemini":
             kwargs["use_google_search"] = use_google_search
 
         retries = self.config.max_retries_per_request
+        attempt_idx = 0
 
         while True:
             t0 = time.perf_counter()
             try:
-                res = self.generators[provider](prompt, **kwargs)
+                # Limit concurrent AI calls across all providers; release before backoff sleep.
+                with self._call_semaphore:
+                    res = self.generators[provider](prompt, **kwargs)
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 print(f"[ai-call] {time.strftime('%H:%M:%S')} {provider} {combination.get('model')} {latency_ms}ms", flush=True)
                 try:
@@ -450,9 +532,13 @@ class ProviderManager:
                     )
 
                 retries -= 1
+                attempt_idx += 1
 
-                if self.config.retry_delay_seconds:
-                    self.sleep(self.config.retry_delay_seconds)
+                base_delay = float(self.config.retry_delay_seconds or 0)
+                if base_delay > 0:
+                    # Exponential backoff + small jitter on retryable errors (e.g. 429)
+                    delay = min(8.0, base_delay * (2 ** (attempt_idx - 1))) + random.uniform(0.0, 0.4)
+                    self.sleep(delay)
 
 
 _default_manager = None

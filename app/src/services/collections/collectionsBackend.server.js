@@ -7,7 +7,7 @@ function baseUrl() {
   return `${root}${prefix}/collection-seo`;
 }
 
-async function backendRequest(path, { method = "GET", body, query } = {}) {
+async function backendRequest(path, { method = "GET", body, query, timeoutMs = 120000 } = {}) {
   const url = new URL(`${baseUrl()}${path}`);
   Object.entries(query || {}).forEach(([key, value]) => {
     if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
@@ -21,7 +21,7 @@ async function backendRequest(path, { method = "GET", body, query } = {}) {
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
     throw new Error(`Python backend is not reachable at ${baseUrl()} (${error.message})`);
@@ -35,13 +35,49 @@ async function backendRequest(path, { method = "GET", body, query } = {}) {
   }
   if (!response.ok) {
     const detail = json?.detail;
-    throw new Error(typeof detail === "string" ? detail : detail ? JSON.stringify(detail) : `Backend returned ${response.status}`);
+    const err = new Error(typeof detail === "string" ? detail : detail ? JSON.stringify(detail) : `Backend returned ${response.status}`);
+    err.status = response.status;
+    throw err;
   }
   return json;
 }
 
 export function requestProposals(body) {
-  return backendRequest("/propose", { method: "POST", body });
+  return backendRequest("/propose-v2", { method: "POST", body });
+}
+
+export function startProposalJob(body) {
+  return backendRequest("/propose-v2/start", { method: "POST", body, timeoutMs: 30000 });
+}
+
+export function getProposalJobStatus(jobId, shop) {
+  return backendRequest(`/propose-v2/jobs/${encodeURIComponent(jobId)}`, {
+    query: { shop },
+    timeoutMs: 15000,
+  });
+}
+
+export function getProposalJobResult(jobId, shop, { offset, limit } = {}) {
+  return backendRequest(`/propose-v2/jobs/${encodeURIComponent(jobId)}/result`, {
+    query: { shop, offset, limit },
+    timeoutMs: 20000,
+  });
+}
+
+export async function requestCategorySearchPhrases(product, broad = false) {
+  const data = await backendRequest("/category-search-phrases", {
+    method: "POST",
+    body: { product, broad },
+  });
+  return Array.isArray(data?.phrases) ? data.phrases : [];
+}
+
+export async function requestCategorySearchPhrasesBatch(products, broad = false) {
+  const data = await backendRequest("/category-search-phrases/batch", {
+    method: "POST",
+    body: { products, broad },
+  });
+  return data?.results && typeof data.results === "object" ? data.results : {};
 }
 
 export function saveAudit(body) {

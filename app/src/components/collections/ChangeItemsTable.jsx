@@ -7,7 +7,9 @@ import { ItemStatusBadge } from "./StatusBadges";
 // restoration (optional): audit.restoration_results. A row that was undone shows the original value + "Restored".
 export default function ChangeItemsTable({ items, restoration = [] }) {
   const restoredKeys = new Set(
-    (restoration || []).filter((r) => r.status === "restored").map((r) => `${r.resourceId}|${r.field}`),
+    (restoration || [])
+      .filter((r) => r.status === "restored")
+      .map((r) => `${r.resourceId}|${r.field}|${r.mediaId || ""}`),
   );
   return (
     <div style={tableWrapStyle}>
@@ -22,10 +24,10 @@ export default function ChangeItemsTable({ items, restoration = [] }) {
         </thead>
         <tbody>
           {items.map((item) => {
-            const undone = restoredKeys.has(`${item.resourceId}|${item.field}`);
+            const undone = restoredKeys.has(`${item.resourceId}|${item.field}|${item.mediaId || ""}`);
             const failed = item.status === "failed";
             return (
-              <tr key={`${item.resourceId}-${item.field}`}>
+              <tr key={`${item.resourceId}-${item.field}-${item.mediaId || ""}`}>
                 <td style={tdStyle}><Text as="span" fontWeight="semibold">{FIELD_LABELS[item.field] || item.field}</Text></td>
                 <td style={beforeCellStyle}>{displayValue(item.field, item.original)}</td>
                 <td style={failed ? tdStyle : undone ? beforeCellStyle : afterCellStyle}>

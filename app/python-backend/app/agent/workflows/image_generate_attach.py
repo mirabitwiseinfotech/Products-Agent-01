@@ -72,7 +72,7 @@ async def attach_generated_image(summary: dict, proposal_doc: dict | None, propo
     if _now - _started > _BATCH_BUDGET_SECONDS:
         logger.warning("Image batch time budget reached; left %s as a prompt card (use Generate Image).", summary.get("product_id"))
         return None
-    from app.services.merchant_image_generator.service import generate_and_store_product_image
+    from app.services.merchant_image_generator.service import generate_and_store_product_image, build_alt_text_from_summary  # option-b
 
     result = await generate_and_store_product_image(prompt=prompt, store_id=store, product_id=product_id)
     image_id = result["file_id"]
@@ -84,7 +84,7 @@ async def attach_generated_image(summary: dict, proposal_doc: dict | None, propo
         "status": "generated_pending_merchant_approval",
         "storage": "mongodb_gridfs",
         "shopify_uploaded": False,
-        "alt_text": summary.get("alt_text"),
+        "alt_text": summary.get("alt_text") or build_alt_text_from_summary(summary),
     }
     summary["generated_image"] = gen
 

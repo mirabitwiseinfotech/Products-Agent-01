@@ -158,6 +158,35 @@ def build_product_image_alt_text(product_title: str, prompt: str | None = None) 
     return alt[:250]
 
 
+def build_alt_text_from_summary(summary: dict) -> str:  # option-b
+    """Alt text from the product title plus up to two researched keywords the title does not already contain."""
+    s = summary or {}
+    title = " ".join(str(s.get("product_title") or "").split()).strip() or "Product"
+    kr = s.get("keyword_research") or s.get("seo_metadata") or {}
+    raw = []
+    if isinstance(kr, dict):
+        raw.append(kr.get("primary_keyword"))
+        raw.extend(kr.get("supporting_keywords") or [])
+    picked = []
+    low_title = title.casefold()
+    for k in raw:
+        k = " ".join(str(k or "").split()).strip()
+        if not k or k.casefold() in low_title:
+            continue
+        if any(k.casefold() in p.casefold() or p.casefold() in k.casefold() for p in picked):
+            continue
+        picked.append(k)
+        if len(picked) == 2:
+            break
+    while picked:
+        alt = f"{title} \u2013 {', '.join(picked)}"
+        if len(alt) <= 125:
+            return alt
+        picked.pop()
+    return build_product_image_alt_text(title, s.get("generation_prompt") or s.get("prompt"))
+
+
+
 def _sync_chat_message_generated_image(
     store_id: str,
     image_id: str,
@@ -217,6 +246,8 @@ async def approve_and_apply_product_image(
     product_id: str,
     store_id: str,
     shopify_client,
+    alt_text_override: str | None = None,  # option-b
+    require_empty_product: bool = False,
 ) -> dict:
     """
     Validate store/product ownership, upload GridFS JPEG to Shopify,
@@ -270,10 +301,21 @@ async def approve_and_apply_product_image(
             raise ValueError("Stored image is not a valid JPEG.")
 
         product_query = """
-        query FetchProductTitle($id: ID!) {
+        query FetchProductForImageApproval($id: ID!) {
             product(id: $id) {
                 id
                 title
+                images(first: 2) {
+                    nodes {
+                        id
+                    }
+                }
+                media(first: 250) {
+                    nodes {
+                        id
+                        mediaContentType
+                    }
+                }
             }
         }
         """
@@ -282,8 +324,22 @@ async def approve_and_apply_product_image(
         if not product_node or product_node.get("id") != product_gid:
             raise ValueError("Target Shopify product was not found in this store.")
 
+        if require_empty_product:
+            product_images = (product_node.get("images") or {}).get("nodes") or []
+            existing_images = [
+                node for node in ((product_node.get("media") or {}).get("nodes") or [])
+                if isinstance(node, dict) and node.get("mediaContentType") == "IMAGE"
+            ]
+            known_media_id = str(img_meta.get("shopify_media_id") or "")
+            known_image_is_attached = any(node.get("id") == known_media_id for node in existing_images)
+            if (
+                (known_media_id and (len(product_images) != 1 or not known_image_is_attached))
+                or (not known_media_id and bool(product_images))
+            ):
+                raise RuntimeError("The product now has other images; the generated image was not applied.")
+
         product_title = str(product_node.get("title") or "Product").strip()
-        alt_text = build_product_image_alt_text(product_title, img_meta.get("prompt"))
+        alt_text = (str(alt_text_override or "").strip()[:250]) or build_product_image_alt_text(product_title, img_meta.get("prompt"))  # option-b
 
         # A previous attempt may have created the media and then failed or timed
         # out. Reuse it so that a retry does not add a duplicate image.

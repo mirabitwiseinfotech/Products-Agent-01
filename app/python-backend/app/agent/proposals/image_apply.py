@@ -139,6 +139,7 @@ async def apply_generated_image_for_proposal(
                     product_id=pid,
                     store_id=store,
                     shopify_client=shopify_client,
+                    alt_text_override=gen.get("alt_text"),  # option-b
                 )
                 _say(f"product id form accepted: {pid}")
                 break

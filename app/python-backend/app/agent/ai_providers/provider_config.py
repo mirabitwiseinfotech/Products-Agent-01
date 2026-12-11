@@ -21,6 +21,15 @@ def _combined_values(primary, legacy):
     return tuple(dict.fromkeys((*_split_values(primary), *_split_values(legacy))))
 
 
+def _bool_setting(settings, name, default=False):
+    val = _setting(settings, name, None)
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass(frozen=True)
 class ProviderConfig:
     gemini_keys: tuple[str, ...]
@@ -32,10 +41,13 @@ class ProviderConfig:
     cooldown_seconds: int
     retry_delay_seconds: float
     max_retries_per_request: int
-    request_timeout_seconds: float = 30
+    request_timeout_seconds: float = 35
     groq_keys: tuple[str, ...] = ()
     groq_models: tuple[str, ...] = ()
     discovery_timeout_seconds: float = 12
+    ollama_enabled: bool = False
+    ollama_timeout_seconds: float = 12
+    max_total_attempts: int = 5
 
     @classmethod
     def from_settings(cls, settings):
@@ -48,9 +60,12 @@ class ProviderConfig:
             grok_models=_split_values(_setting(settings, "GROK_MODELS")),
             groq_keys=_combined_values(_setting(settings, "GROQ_API_KEYS"), _setting(settings, "GROQ_API_KEY")),
             groq_models=_combined_values( _setting(settings, "GROQ_MODELS"),_setting(settings, "GROQ_MODEL"),),
-            cooldown_seconds=min(3600, max(0, _setting(settings, "AI_PROVIDER_COOLDOWN_SECONDS", 60))),
-            retry_delay_seconds=min(30, max(0, _setting(settings, "AI_RETRY_DELAY_SECONDS", 1))),
-            max_retries_per_request=min(3, max(0, _setting(settings, "AI_MAX_RETRIES_PER_REQUEST", 1))),
-            request_timeout_seconds=max(1, _setting(settings, "AI_REQUEST_TIMEOUT_SECONDS", 30)),
-            discovery_timeout_seconds=max(1, _setting(settings, "AI_MODEL_DISCOVERY_TIMEOUT_SECONDS", 12)),
+            cooldown_seconds=min(3600, max(0, int(_setting(settings, "AI_PROVIDER_COOLDOWN_SECONDS", 60)))),
+            retry_delay_seconds=min(30.0, max(0.0, float(_setting(settings, "AI_RETRY_DELAY_SECONDS", 1)))),
+            max_retries_per_request=min(3, max(0, int(_setting(settings, "AI_MAX_RETRIES_PER_REQUEST", 1)))),
+            request_timeout_seconds=max(1.0, float(_setting(settings, "AI_REQUEST_TIMEOUT_SECONDS", 35))),
+            discovery_timeout_seconds=max(1.0, float(_setting(settings, "AI_MODEL_DISCOVERY_TIMEOUT_SECONDS", 12))),
+            ollama_enabled=_bool_setting(settings, "AI_OLLAMA_ENABLED", False),
+            ollama_timeout_seconds=min(20.0, max(2.0, float(_setting(settings, "AI_OLLAMA_TIMEOUT_SECONDS", 12)))),
+            max_total_attempts=min(20, max(1, int(_setting(settings, "AI_MAX_TOTAL_ATTEMPTS", 5)))),
         )
