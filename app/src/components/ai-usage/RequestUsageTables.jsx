@@ -47,7 +47,8 @@ function Pager({ page, total, onChange }) {
 }
 
 export default function RequestUsageTables() {
-  const fetcher = useFetcher();
+  const reqFetcher = useFetcher();
+  const callFetcher = useFetcher();
   const [days, setDays] = useState("30");
   const [requestPage, setRequestPage] = useState(1);
   const [callPage, setCallPage] = useState(1);
@@ -56,30 +57,38 @@ export default function RequestUsageTables() {
 
   useEffect(() => {
     const qs = new URLSearchParams({
+      only: "requests",
       days,
       tz_offset: String(new Date().getTimezoneOffset()),
       request_page: String(requestPage),
-      call_page: String(callPage),
     });
-    fetcher.load(`/app/ai-requests?${qs}`);
+    reqFetcher.load(`/app/ai-requests?${qs}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [days, requestPage, callPage, refresh]);
+  }, [days, requestPage, refresh]);
 
   useEffect(() => {
-    const reload = () => setRefresh((n) => n + 1);
-    window.addEventListener("ai-usage-updated", reload);
-    return () => window.removeEventListener("ai-usage-updated", reload);
-  }, []);
+    const qs = new URLSearchParams({
+      only: "calls",
+      days,
+      tz_offset: String(new Date().getTimezoneOffset()),
+      call_page: String(callPage),
+    });
+    callFetcher.load(`/app/ai-requests?${qs}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days, callPage, refresh]);
 
-  const data = fetcher.data;
-  const totals = data?.requests?.totals;
+  const requestsData = reqFetcher.data?.requests;
+  const callsData = callFetcher.data?.calls;
+  const error = reqFetcher.data?.error || callFetcher.data?.error;
+  const loading = reqFetcher.state !== "idle" || callFetcher.state !== "idle";
+  const totals = requestsData?.totals;
   const changeDays = (value) => {
     setDays(value);
     setRequestPage(1);
     setCallPage(1);
   };
 
-  const requestRows = (data?.requests?.rows || []).map((r) => [
+  const requestRows = (requestsData?.rows || []).map((r) => [
     when(r.created_at),
     <Button variant="plain" textAlign="start" onClick={() => setOpen(r)}>{short(r.request)}</Button>,
     r.agents.map((a) => a.split(".").pop()).join(", ") || "-",
@@ -95,13 +104,13 @@ export default function RequestUsageTables() {
       <InlineStack align="space-between" blockAlign="center" wrap>
         <SectionTitle icon={ListChecks} title="Request usage" />
         <InlineStack gap="200" blockAlign="center">
-          {fetcher.state !== "idle" && <Spinner size="small" accessibilityLabel="Loading request usage" />}
+          {loading && <Spinner size="small" accessibilityLabel="Loading request usage" />}
           <Select label="Period" labelInline options={PERIODS} value={days} onChange={changeDays} />
           <Button onClick={() => setRefresh((n) => n + 1)}>Refresh</Button>
         </InlineStack>
       </InlineStack>
 
-      {data?.error && <Banner tone="warning">{data.error}</Banner>}
+      {error && <Banner tone="warning">{error}</Banner>}
 
       {totals && (
         <>
@@ -112,7 +121,7 @@ export default function RequestUsageTables() {
           <DataCardTable
             icon={ListChecks}
             title="Agent request summary"
-            controls={<Pager page={requestPage} total={data.requests.total} onChange={setRequestPage} />}
+            controls={<Pager page={requestPage} total={requestsData.total} onChange={setRequestPage} />}
             resourceName={{ singular: "request", plural: "requests" }}
             columns={[
               { title: "Time" }, { title: "Request" }, { title: "Agents" },
@@ -125,10 +134,10 @@ export default function RequestUsageTables() {
           <DataCardTable
             icon={Cpu}
             title="Individual AI and image usage"
-            controls={<Pager page={callPage} total={data.calls.total} onChange={setCallPage} />}
+            controls={<Pager page={callPage} total={callsData?.total || 0} onChange={setCallPage} />}
             resourceName={{ singular: "call", plural: "calls" }}
             columns={CALL_COLUMNS}
-            rows={data.calls.rows.map(callRow)}
+            rows={(callsData?.rows || []).map(callRow)}
             emptyContent={<Text as="p" tone="subdued">No AI or image calls in this period.</Text>}
           />
         </>

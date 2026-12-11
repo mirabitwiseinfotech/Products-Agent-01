@@ -18,6 +18,7 @@ export default function GeneratedImagePreview({
   altText = null,
   onSendMessage,
   showActions = true,
+  onApproved,
 }) {
   const [displayUrl, setDisplayUrl] = useState(null)
   const [loadError, setLoadError] = useState(null)
@@ -82,6 +83,9 @@ export default function GeneratedImagePreview({
         shopifyImageUrl: res?.shopify_image_url || null,
         altText: res?.alt_text || null,
       })
+      if (typeof onApproved === 'function') {
+        onApproved(res)
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('proposals-updated'))
       }
@@ -100,6 +104,9 @@ export default function GeneratedImagePreview({
       const res = await rejectGeneratedProductImage(resolvedImageId, productId)
       setCurrentStatus(res?.status || 'rejected')
       setIsUploaded(false)
+      if (typeof onApproved === 'function') {
+        onApproved(res)
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('proposals-updated'))
       }

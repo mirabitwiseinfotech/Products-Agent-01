@@ -42,6 +42,7 @@ export function ImageProposalCard({
 }) {
   const [copied, setCopied] = useState(false)
   const [showPromptDetails, setShowPromptDetails] = useState(false)
+  const [localImageAdded, setLocalImageAdded] = useState(false)
 
   if (!proposal) return null
 
@@ -62,12 +63,38 @@ export function ImageProposalCard({
     ''
   const hasRealImage = Boolean(beforeUrl && beforeUrl.trim())
 
+  const rawStatus = (
+    proposal.status ||
+    proposal.lifecycle_status ||
+    proposal.approval_status ||
+    'pending'
+  ).toLowerCase()
+
+  const isVerified =
+    rawStatus === 'verified' ||
+    rawStatus === 'applied' ||
+    rawStatus === 'completed' ||
+    Boolean(proposal.verified) ||
+    Boolean(genImage?.shopify_uploaded) ||
+    genImage?.status === 'approved_applied' ||
+    localImageAdded
+  const isDeclined = rawStatus === 'declined' || rawStatus === 'rejected'
+  const isFailedState =
+    rawStatus === 'failed' ||
+    rawStatus === 'verification_failed' ||
+    rawStatus === 'error' ||
+    Boolean(proposal.error)
+  const isPending = !isVerified && !isDeclined && !isFailedState
+
   const isMissing = currentMedia.is_missing || !hasRealImage
-  const imageStatus = isMissing
+  const imageStatus = isVerified
+    ? 'Image added'
+    : isMissing
     ? 'Missing Image'
     : proposal.image_status === 'weak' || proposal.image_analysis?.is_weak
     ? 'Image Needs Improvement'
     : 'Image Present'
+  const imageStatusTone = isVerified ? 'success' : isMissing ? 'critical' : 'attention'
 
   const imagePrompt =
     proposal.generation_prompt ||
@@ -97,26 +124,7 @@ export function ImageProposalCard({
     ''
   const previewUrl = resolveImageUrl(rawPreviewUrl)
 
-  // Proposal state
-  const rawStatus = (
-    proposal.status ||
-    proposal.lifecycle_status ||
-    proposal.approval_status ||
-    'pending'
-  ).toLowerCase()
-
-  const isVerified =
-    rawStatus === 'verified' ||
-    rawStatus === 'applied' ||
-    rawStatus === 'completed' ||
-    Boolean(proposal.verified)
-  const isDeclined = rawStatus === 'declined' || rawStatus === 'rejected'
-  const isFailedState =
-    rawStatus === 'failed' ||
-    rawStatus === 'verification_failed' ||
-    rawStatus === 'error' ||
-    Boolean(proposal.error)
-  const isPending = !isVerified && !isDeclined && !isFailedState
+  // Proposal state (computed above)
 
   const isActualImageProposal = isOptionB(proposal) && Boolean(rawPreviewUrl)
 
@@ -339,7 +347,7 @@ export function ImageProposalCard({
                     <Badge tone="attention">Illustrative Candidate</Badge>
                   )}
                   {cleanPid && <Badge tone="subdued">#{cleanPid}</Badge>}
-                  <Badge tone={isMissing ? 'critical' : 'attention'}>{imageStatus}</Badge>
+                  <Badge tone={imageStatusTone}>{imageStatus}</Badge>
                   {genImage.mock_mode ? (
                     <Badge tone="attention">Mock Engine (Demo Only)</Badge>
                   ) : (
@@ -661,7 +669,7 @@ export function ImageProposalCard({
                 </Text>
                 <Badge tone="success">AI Generated Image</Badge>
                 {cleanPid && <Badge tone="subdued">#{cleanPid}</Badge>}
-                <Badge tone={isMissing ? 'critical' : 'attention'}>{imageStatus}</Badge>
+                <Badge tone={imageStatusTone}>{imageStatus}</Badge>
               </InlineStack>
               {adminUrl && (
                 <Button url={adminUrl} target="_blank" icon={<ExternalLink size={14} />}>
@@ -689,6 +697,7 @@ export function ImageProposalCard({
               shopifyImageUrl={genImage.shopify_image_url || null}
               altText={genImage.alt_text || altText || null}
               onSendMessage={onSendMessage}
+              onApproved={() => setLocalImageAdded(true)}
             />
           </BlockStack>
         </Card>
@@ -711,7 +720,7 @@ export function ImageProposalCard({
                 </Text>
                 <Badge tone="info">Option A: Commercial Prompt Brief</Badge>
                 {cleanPid && <Badge tone="subdued">#{cleanPid}</Badge>}
-                <Badge tone={isMissing ? 'critical' : 'attention'}>{imageStatus}</Badge>
+                <Badge tone={imageStatusTone}>{imageStatus}</Badge>
               </InlineStack>
               <Text variant="bodyXs" tone="subdued">
                 AI-crafted commercial e-commerce product photography prompt brief (read-only)

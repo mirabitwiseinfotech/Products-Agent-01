@@ -28,10 +28,12 @@ export const loader = async ({ request }) => {
     return res.json();
   };
 
+  const only = url.searchParams.get("only");
+
   try {
     const [requests, calls] = await Promise.all([
-      get("requests", url.searchParams.get("request_page")),
-      get("calls", url.searchParams.get("call_page")),
+      only === "calls" ? Promise.resolve(null) : get("requests", url.searchParams.get("request_page")),
+      only === "requests" ? Promise.resolve(null) : get("calls", url.searchParams.get("call_page")),
     ]);
     return Response.json({ requests, calls });
   } catch (err) {

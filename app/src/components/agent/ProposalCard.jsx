@@ -88,24 +88,32 @@ function ProposalCardInner({
     ['declined', 'rejected'].includes(lifecycle) ||
     ['declined', 'rejected'].includes(genStatus)
 
+  const isAppliedElsewhere =
+    lifecycle === 'applied_elsewhere' || genStatus === 'applied_elsewhere'
+
   const isApplied =
     !isVerified &&
+    !isAppliedElsewhere &&
     (lifecycle === 'applied' || genStatus === 'applied' || lifecycle === 'mutation_completed')
 
   const isApprovedOnly =
     !isVerified &&
     !isApplied &&
+    !isAppliedElsewhere &&
     !isFailed &&
     !isDeclined &&
     (approval === 'approved' || lifecycle === 'approved' || lifecycle === 'applying')
 
-  const isPending = !isVerified && !isApplied && !isFailed && !isDeclined && !isApprovedOnly
+  const isPending = !isVerified && !isApplied && !isAppliedElsewhere && !isFailed && !isDeclined && !isApprovedOnly
   const canAct = isPending && !superseded
 
   let statusLabel = 'Proposal ready — awaiting approval'
   let statusTone = 'warning'
   if (isVerified) {
     statusLabel = 'Verified — updated Shopify data confirmed'
+    statusTone = 'success'
+  } else if (isAppliedElsewhere) {
+    statusLabel = 'Already live in Shopify'
     statusTone = 'success'
   } else if (isApplied) {
     statusLabel = 'Applied — Shopify update successful'

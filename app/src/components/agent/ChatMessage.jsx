@@ -692,6 +692,16 @@ export function ChatMessage({
                   const isPromptOnlyBatch = proposals.every(
                     (p) => p.is_read_only || p.improvement_type === 'image' || !p.proposed_updates || Object.keys(p.proposed_updates).length === 0
                   )
+                  const generatedImagesCount = proposals.filter((p) => {
+                    const isFailed = p.status === 'failed' || p.prompt_status === 'Failed' || p.approval_status === 'failed'
+                    if (isFailed) return false
+                    return Boolean(
+                      p.preview_url ||
+                      p.generated_image?.image_url ||
+                      p.generated_image?.static_url ||
+                      p.proposed_updates?.media?.url
+                    )
+                  }).length
                   const successfulPrompts = proposals.filter((p) => {
                     const promptVal = p.generation_prompt || p.prompt
                     const isFailed = p.status === 'failed' || p.prompt_status === 'Failed' || p.approval_status === 'failed'
@@ -712,13 +722,15 @@ export function ChatMessage({
                               </Text>
                               <Text variant="bodyXs" tone="subdued">
                                 {isPromptOnlyBatch
-                                  ? failedPrompts.length > 0 && successfulPrompts.length > 0
-                                    ? `${successfulPrompts.length} of ${proposals.length} tailored photography prompt briefs generated (${failedPrompts.length} failed). Copy prompts below to use in your studio or AI image tools.`
-                                    : successfulPrompts.length === 0
-                                      ? failedPrompts.length === 0
-                                        ? 'No photography prompt briefs were needed. These products already meet readiness standards.'
-                                        : `Failed to generate photography prompt briefs for all ${proposals.length} products.`
-                                      : `${successfulPrompts.length} tailored photography prompt briefs generated. Copy prompts below to use in your studio or AI image tools.`
+                                  ? generatedImagesCount > 0
+                                    ? `${generatedImagesCount} ${generatedImagesCount === 1 ? 'image' : 'images'} generated for review`
+                                    : failedPrompts.length > 0 && successfulPrompts.length > 0
+                                      ? `${successfulPrompts.length} of ${proposals.length} tailored photography prompt briefs generated (${failedPrompts.length} failed). Copy prompts below to use in your studio or AI image tools.`
+                                      : successfulPrompts.length === 0
+                                        ? failedPrompts.length === 0
+                                          ? 'No photography prompt briefs were needed. These products already meet readiness standards.'
+                                          : `Failed to generate photography prompt briefs for all ${proposals.length} products.`
+                                        : `${successfulPrompts.length} tailored photography prompt briefs generated. Copy prompts below to use in your studio or AI image tools.`
                                   : `${eligibleProposals.length} proposals eligible for Shopify update. No changes are applied until you explicitly approve.`}
                               </Text>
                             </BlockStack>

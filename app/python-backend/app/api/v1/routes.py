@@ -1,3 +1,4 @@
+from typing import Any
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -395,6 +396,171 @@ async def create_proposal(
         )
 
 
+def _norm_tags_set(val: Any) -> set[str]:
+    if val is None:
+        return set()
+    items = val.split(",") if isinstance(val, str) else val
+    if not isinstance(items, (list, tuple, set)):
+        return set()
+    return {str(t).strip().lower() for t in items if str(t).strip()}
+
+
+def _extract_before_field(doc: dict[str, Any], field: str) -> Any:
+    current = doc.get("current_values") or {}
+    before_after = doc.get("before_and_after") or {}
+    if field in current:
+        return current.get(field)
+    if field in before_after and isinstance(before_after[field], dict):
+        return before_after[field].get("before")
+    if field == "seo_title":
+        return (current.get("seo") or {}).get("title") or (before_after.get("seo") or {}).get("before", {}).get("title")
+    if field == "seo_description":
+        return (current.get("seo") or {}).get("description") or (before_after.get("seo") or {}).get("before", {}).get("description")
+    if field == "description":
+        return current.get("descriptionHtml") or (before_after.get("descriptionHtml") or {}).get("before")
+    return None
+
+
+def _compare_live_field(field: str, proposed_val: Any, before_val: Any, live_product: dict[str, Any]) -> tuple[bool, bool, bool]:
+    """Return (comparable, matches_proposed, changed_from_before_and_proposed)."""
+    if field == "tags":
+        live_set = _norm_tags_set(live_product.get("tags"))
+        prop_set = _norm_tags_set(proposed_val)
+        if live_set == prop_set:
+            return True, True, False
+        if before_val is not None:
+            before_set = _norm_tags_set(before_val)
+            if live_set != before_set:
+                return True, False, True
+        return True, False, False
+
+    if field == "seo" and isinstance(proposed_val, dict):
+        live_seo = live_product.get("seo") or {}
+        before_seo = before_val if isinstance(before_val, dict) else {}
+        sub_keys = [k for k in ("title", "description") if k in proposed_val]
+        if not sub_keys:
+            return False, False, False
+        all_match = True
+        any_changed = False
+        for k in sub_keys:
+            lv = str(live_seo.get(k) or "").strip()
+            pv = str(proposed_val.get(k) or "").strip()
+            if lv != pv:
+                all_match = False
+                if k in before_seo and before_seo.get(k) is not None:
+                    bv = str(before_seo.get(k) or "").strip()
+                    if lv != bv:
+                        any_changed = True
+        return True, all_match, any_changed
+
+    live_map = {
+        "title": live_product.get("title"),
+        "descriptionHtml": live_product.get("descriptionHtml"),
+        "description": live_product.get("descriptionHtml"),
+        "productType": live_product.get("productType"),
+        "vendor": live_product.get("vendor"),
+        "handle": live_product.get("handle"),
+        "seo_title": (live_product.get("seo") or {}).get("title"),
+        "seo_description": (live_product.get("seo") or {}).get("description"),
+    }
+    if field not in live_map:
+        return False, False, False
+
+    lv = str(live_map[field] or "").strip()
+    pv = str(proposed_val or "").strip()
+    if lv == pv:
+        return True, True, False
+    if before_val is not None:
+        bv = str(before_val or "").strip()
+        if lv != bv:
+            return True, False, True
+    return True, False, False
+
+
+async def _reconcile_pending_with_shopify(
+    proposals_list: list[dict[str, Any]],
+    proposal_collection: Any,
+    application_id: str | None,
+    shop_domain: str | None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Check up to 20 pending proposals against live Shopify product values."""
+    if not proposals_list:
+        return proposals_list, 0
+    try:
+        from bson import ObjectId
+        from app.shopify.client_factory import get_shopify_client_for_store
+
+        client = get_shopify_client_for_store(
+            application_id=application_id,
+            shop_domain=shop_domain,
+        )
+    except Exception:
+        return proposals_list, 0
+
+    live_cache: dict[str, dict[str, Any] | None] = {}
+    kept: list[dict[str, Any]] = []
+    removed_count = 0
+
+    for idx, doc in enumerate(proposals_list):
+        if idx >= 20:
+            kept.append(doc)
+            continue
+        proposed_updates = doc.get("proposed_updates")
+        product_id = doc.get("product_id")
+        if not product_id or not isinstance(proposed_updates, dict) or not proposed_updates:
+            kept.append(doc)
+            continue
+
+        pid_key = str(product_id)
+        if pid_key not in live_cache:
+            try:
+                live_cache[pid_key] = await client.get_product_by_id(pid_key)
+            except Exception:
+                live_cache[pid_key] = None
+        live_product = live_cache[pid_key]
+        if not isinstance(live_product, dict):
+            kept.append(doc)
+            continue
+
+        comparable_count = 0
+        all_match = True
+        changed_in_shopify = False
+        for field, prop_val in proposed_updates.items():
+            before_val = _extract_before_field(doc, field)
+            comparable, matches, changed = _compare_live_field(field, prop_val, before_val, live_product)
+            if not comparable:
+                all_match = False
+                continue
+            comparable_count += 1
+            if not matches:
+                all_match = False
+            if changed:
+                changed_in_shopify = True
+
+        if comparable_count > 0 and all_match:
+            try:
+                proposal_collection.update_one(
+                    {"_id": ObjectId(doc["_id"])},
+                    {
+                        "$set": {
+                            "status": "applied_elsewhere",
+                            "lifecycle_status": "applied_elsewhere",
+                            "updated_at": datetime.now(timezone.utc),
+                        }
+                    },
+                )
+            except Exception:
+                pass
+            removed_count += 1
+            continue
+
+        if changed_in_shopify:
+            doc["changed_in_shopify"] = True
+        kept.append(doc)
+
+    return kept, removed_count
+
+
 @router.get("/proposals")
 async def list_proposals(
     product_id: str | None = None,
@@ -456,6 +622,15 @@ async def list_proposals(
         proposals_list.append(doc)
 
     total = proposal_collection.count_documents(query)
+    if pending_only and proposals_list:
+        proposals_list, removed_count = await _reconcile_pending_with_shopify(
+            proposals_list,
+            proposal_collection,
+            context.application_id,
+            resolved_store,
+        )
+        total = max(0, total - removed_count)
+
     response = {
         "proposals": proposals_list,
         "total": total,

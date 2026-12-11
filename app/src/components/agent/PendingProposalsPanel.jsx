@@ -426,6 +426,9 @@ export function PendingProposalsPanel({
                             </Badge>
                           ))}
                           <Badge tone="attention">Pending</Badge>
+                          {proposal.changed_in_shopify && (
+                            <Badge tone="warning">Changed in Shopify since proposal</Badge>
+                          )}
                         </InlineStack>
                       </BlockStack>
                     </InlineStack>
