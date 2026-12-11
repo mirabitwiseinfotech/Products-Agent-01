@@ -318,14 +318,27 @@ def _html_ok(field, value):
 
 
 def _merge_tags(existing, proposed):
-    merged = list(existing or [])
-    have = {str(t).lower() for t in merged}
-    for tag in proposed or []:
-        tag = str(tag).strip()
-        if tag and tag.lower() not in have:
+    def _split_clean(items):
+        for raw in items or []:
+            for part in str(raw or "").split(","):
+                tag = part.strip()
+                if tag:
+                    yield tag
+
+    merged, have = [], set()
+    for tag in _split_clean(existing):
+        key = tag.lower()
+        if key not in have:
             merged.append(tag)
-            have.add(tag.lower())
-    return merged
+            have.add(key)
+    added = False
+    for tag in _split_clean(proposed):
+        key = tag.lower()
+        if key not in have:
+            merged.append(tag)
+            have.add(key)
+            added = True
+    return merged if added else None
 
 
 def _why(prep) -> str:

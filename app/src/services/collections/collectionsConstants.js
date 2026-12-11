@@ -87,7 +87,16 @@ export function isEmptyValue(value) {
 
 export function valuesEqual(field, a, b) {
   if (field === "tags") {
-    const norm = (list) => (Array.isArray(list) ? list : []).map((t) => String(t).toLowerCase().trim()).sort().join("|");
+    const norm = (list) => {
+      const set = new Set();
+      for (const raw of Array.isArray(list) ? list : []) {
+        for (const part of String(raw ?? "").split(",")) {
+          const tag = part.trim().toLowerCase();
+          if (tag) set.add(tag);
+        }
+      }
+      return JSON.stringify(Array.from(set).sort());
+    };
     return norm(a) === norm(b);
   }
   if (field === "category") {
