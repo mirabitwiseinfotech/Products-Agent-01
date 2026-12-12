@@ -81,7 +81,7 @@ export default function Billing() {
     <Page title="Billing & plans">
       <BlockStack gap="400">
         {test && (
-          <Banner tone="warning" title="Demo mode">
+          <Banner tone="success" title="Demo mode">
             Shopify test billing. No real payment is made.
           </Banner>
         )}
