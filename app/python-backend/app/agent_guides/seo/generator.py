@@ -333,7 +333,21 @@ def validate_seo_proposal(
         errors.append("Generated SEO uses 'outdoor' which is not in the product's title or existing description.")
 
     if identity_profile is not None and identity_profile.get("supported_language", True) and needs_title and seo_title:
-        qual_check = check_qualifiers_in_text(seo_title, identity_profile, field_name="seo_title")
+        forbidden_qual_stems: set[str] = set()
+        if not has_indoor_src:
+            forbidden_qual_stems.add("indoor")
+        if not has_outdoor_src:
+            forbidden_qual_stems.add("outdoor")
+        if has_indoor_src and has_outdoor_src:
+            forbidden_qual_stems.update({"indoor", "outdoor"})
+        if not re.search(r"\bverified\b", (product_title or "").casefold()):
+            forbidden_qual_stems.add("verified")
+        qual_check = check_qualifiers_in_text(
+            seo_title,
+            identity_profile,
+            field_name="seo_title",
+            forbidden_stems=forbidden_qual_stems,
+        )
         errors.extend(qual_check["errors"])
         head_stem = identity_profile.get("head_noun_stem") or ""
         class_stems = identity_profile.get("class_stems") or set()

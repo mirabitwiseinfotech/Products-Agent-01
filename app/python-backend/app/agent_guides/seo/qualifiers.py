@@ -77,6 +77,7 @@ def build_product_identity_profile(
     product: dict[str, Any],
     *,
     collections: list[str] | None = None,
+    forbidden_stems: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """
     Build a product identity profile from independent Shopify signals:
@@ -191,12 +192,15 @@ def build_product_identity_profile(
             allowed_tokens.add(surf.casefold())
             allowed_stems.add(_stem(surf))
 
+    title_stems = _token_stems(title)
+    env_conflict_stems = {"indoor", "outdoor"} if {"indoor", "outdoor"} <= title_stems else set()
+    blocked_stems = env_conflict_stems | {_stem(s) for s in (forbidden_stems or ())}
     leaf_signal = f"category:{len(cat_segments) - 1}" if cat_segments else ""
     required_qualifiers: list[dict[str, Any]] = []
     for entry in qualifier_map.values():
         sigs = entry["signals"]
-        all_cat = all(s.startswith("category:") for s in sigs)
-        is_hard = len(sigs) >= 2 and (not all_cat or (leaf_signal in sigs))
+        # Only qualifiers in the product's own title (and not forbidden by another rule) are required.
+        is_hard = "title" in sigs and entry["stem"] not in blocked_stems
         required_qualifiers.append({**entry, "hard": is_hard})
 
     required_qualifiers.sort(
@@ -226,7 +230,7 @@ def build_product_identity_profile(
         "supported_language": True,
         "head_noun_term": head_noun_term,
         "head_noun_stem": _stem(head_noun_term) if head_noun_term else "",
-        "title_stems": _token_stems(title),
+        "title_stems": title_stems,
         "class_tokens": class_tokens,
         "class_stems": class_stems,
         "brand_stems": brand_stems,
@@ -243,23 +247,25 @@ def check_qualifiers_in_text(
     identity_profile: dict[str, Any],
     *,
     field_name: str = "seo_title",
+    forbidden_stems: set[str] | frozenset[str] | None = None,
 ) -> dict[str, list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
     if not text or not identity_profile.get("supported_language", True):
         return {"errors": errors, "warnings": warnings}
 
+    blocked_stems = {_stem(s) for s in (forbidden_stems or ())}
     text_stems = _token_stems(text)
     hard_count = 0
     for q in identity_profile.get("required_qualifiers") or []:
-        if q.get("hard"):
+        if q.get("hard") and q["stem"] not in blocked_stems:
             hard_count += 1
             if q["stem"] not in text_stems:
                 if hard_count <= _MAX_HARD_QUALIFIERS_IN_TITLE:
                     errors.append(f"Required qualifier '{q['term']}' is missing from {field_name}.")
                 else:
                     warnings.append(f"Additional qualifier '{q['term']}' is absent from {field_name}.")
-        elif q["stem"] not in text_stems:
+        elif q["stem"] not in text_stems and q["stem"] not in blocked_stems:
             warnings.append(f"Optional qualifier '{q['term']}' is absent from {field_name}.")
     return {"errors": errors, "warnings": warnings}
 
