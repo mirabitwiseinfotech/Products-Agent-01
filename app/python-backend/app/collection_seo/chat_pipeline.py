@@ -1013,6 +1013,8 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
 
                 cat_results = await asyncio.gather(*[_assess_category(item[0], item[1], item[7]) for item in audited_items])
                 cat_failed_count = 0
+                skipped_ai_count = 0
+                has_instructions = bool((req.instructions or "").strip())
 
                 for (p, product, status, found, other, missing_image, readiness, _), (category_result, uncat) in zip(audited_items, cat_results):
                     cat_status_code = None
@@ -1044,17 +1046,25 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                             c_lookup_warnings.append(msg)
 
                     status.update(issues=found, otherIssues=other, missingImage=missing_image, readiness=readiness)
-                    if found:
+                    skip_ai = bool(found) and not has_instructions and all(
+                        isinstance(i, dict) and i.get("status") == "Complete" for i in found
+                    )
+                    if skip_ai:
+                        skipped_ai_count += 1
+                    if found and not skip_ai:
                         status.update(state="fixing", statusCode="needs_proposal", label="Fixing: " + _label(found))
                     elif status["kept"]:
                         status.update(state="needs_attention", statusCode=cat_status_code or "review_required", label="Needs attention: " + _label(status["kept"]))
                     else:
                         status.update(state="already_good", statusCode="already_complete", label="Already good")
                     c_statuses.append(status)
-                    if found:
+                    if found and not skip_ai:
                         entries.append((p, product, [i.get("field") for i in found if isinstance(i, dict) and i.get("field")], status, category_result))
                     else:
                         progress_state["completed_products"] += 1
+
+                if skipped_ai_count > 0:
+                    log.info("%s collection=%s skipped AI for %d already-complete products", TAG, c.title, skipped_ai_count)
 
                 # 2) which collection fields need work (existing collection rule, no shared collection audit exists)
                 originals = {"title": c.title, "descriptionHtml": c.descriptionHtml, "seoTitle": c.seoTitle,
