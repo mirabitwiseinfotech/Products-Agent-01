@@ -380,6 +380,7 @@ export default function AgentChatPage() {
           (typeof data?.result?.summary === "string" ? data.result.summary : "") ||
           "",
         result: data?.result || data || null,
+        plan: data?.plan || null,
         taskId: data?.task_id || data?.result?.task_id || null,
         status: data?.status || data?.result?.status || null,
         timestamp: new Date().toISOString(),

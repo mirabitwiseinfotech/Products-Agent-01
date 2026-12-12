@@ -86,6 +86,34 @@ def _has_keyword_stuffing(text: str, primary_keyword: str) -> bool:
     return occurrences > 2
 
 
+def _clean_env_words(text: str, allow_indoor: bool, allow_outdoor: bool) -> str:
+    """Remove disallowed indoor/outdoor words (and never allow both) cleanly."""
+    if not text:
+        return text
+    has_in = bool(re.search(r"\bindoor\b", text, re.IGNORECASE))
+    has_out = bool(re.search(r"\boutdoor\b", text, re.IGNORECASE))
+    drop_in = has_in and not allow_indoor
+    drop_out = has_out and not allow_outdoor
+    if has_in and has_out and not drop_in and not drop_out:
+        in_pos = re.search(r"\bindoor\b", text, re.IGNORECASE).start()
+        out_pos = re.search(r"\boutdoor\b", text, re.IGNORECASE).start()
+        if in_pos <= out_pos:
+            drop_out = True
+        else:
+            drop_in = True
+    cleaned = text
+    if drop_in:
+        cleaned = re.sub(r"\bindoor\b", "", cleaned, flags=re.IGNORECASE)
+    if drop_out:
+        cleaned = re.sub(r"\boutdoor\b", "", cleaned, flags=re.IGNORECASE)
+    if drop_in or drop_out:
+        cleaned = re.sub(r"\s{2,}", " ", cleaned)
+        cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+        cleaned = re.sub(r"\s*([|\-/])\s*\1+", r" \1 ", cleaned)
+        cleaned = re.sub(r"^\s*[,|\-/]+\s*|\s*[,|\-/]+\s*$", "", cleaned).strip()
+    return cleaned
+
+
 _UNSUPPORTED_COMMERCIAL_CLAIMS = (
     "free shipping", "fast delivery", "same day delivery", "next day delivery",
     "money back guarantee", "money-back guarantee", "100% organic", "certified organic",
@@ -217,6 +245,7 @@ def validate_seo_proposal(
     facts_corpus: str = "",
     identity_profile: dict[str, Any] | None = None,
     product_title: str = "",
+    own_text_corpus: str | None = None,
 ) -> tuple[bool, list[str]]:
     """
     Phase 5 SEO validation:
@@ -291,16 +320,17 @@ def validate_seo_proposal(
     if re.search(r"\bverified\b", combined_l) and not re.search(r"\bverified\b", (product_title or "").casefold()):
         errors.append("Customer-facing SEO text must not contain internal wording such as 'verified'.")
 
-    has_indoor_src = bool(re.search(r"\bindoor\b", corpus_l))
-    has_outdoor_src = bool(re.search(r"\boutdoor\b", corpus_l))
+    own_l = (own_text_corpus if own_text_corpus is not None else corpus_l).casefold()
+    has_indoor_src = bool(re.search(r"\bindoor\b", own_l))
+    has_outdoor_src = bool(re.search(r"\boutdoor\b", own_l))
     has_indoor_out = bool(re.search(r"\bindoor\b", combined_l))
     has_outdoor_out = bool(re.search(r"\boutdoor\b", combined_l))
     if has_indoor_out and has_outdoor_out:
         errors.append("Generated SEO must not use both 'indoor' and 'outdoor'.")
     elif has_indoor_out and not has_indoor_src:
-        errors.append("Generated SEO uses 'indoor' which is not in the product's title, description, or tags.")
+        errors.append("Generated SEO uses 'indoor' which is not in the product's title or existing description.")
     elif has_outdoor_out and not has_outdoor_src:
-        errors.append("Generated SEO uses 'outdoor' which is not in the product's title, description, or tags.")
+        errors.append("Generated SEO uses 'outdoor' which is not in the product's title or existing description.")
 
     if identity_profile is not None and identity_profile.get("supported_language", True) and needs_title and seo_title:
         qual_check = check_qualifiers_in_text(seo_title, identity_profile, field_name="seo_title")
@@ -561,6 +591,10 @@ class SeoGenerator:
         primary_kw = selection.get("primary_keyword") or ""
         related_kws: list[str] = []
 
+        own_text = f"{title} {existing_desc}".casefold()
+        allow_indoor = bool(re.search(r"\bindoor\b", own_text))
+        allow_outdoor = bool(re.search(r"\boutdoor\b", own_text))
+
         max_attempts = 3  # unified-patch4
 
         def _kw_in_text(text: str, kw: str) -> bool:
@@ -596,7 +630,7 @@ class SeoGenerator:
                 "STRICT SEO RULES:\n"
                 f"- Keep the product name '{title}' exactly as written, as one unbroken phrase. Keywords may go before or after it, never inside it. If the full product name cannot fit within the 60-character SEO title limit, use a shortened name made of whole words in their original order.\n"
                 "- In SEO titles, do not stack keywords side by side; join them into a readable phrase or leave one out.\n"
-                "- Do not say indoor or outdoor unless the product's own title, description, or tags say so, and never both.\n"
+                "- Do not say indoor or outdoor unless the product's own title or existing description says so, and never both.\n"
                 "- Never include internal wording such as 'verified' in customer-facing text.\n"
                 "- If a keyword does not read naturally, leave it out.\n"
             )
@@ -678,8 +712,8 @@ class SeoGenerator:
                 seo_description=raw_desc if desc_eval["needs_improvement"] else None,
                 truncate_long_values=False,
             )
-            candidate_title = sanitized.get("seo_title") if title_eval["needs_improvement"] else None
-            candidate_desc = sanitized.get("seo_description") if desc_eval["needs_improvement"] else None
+            candidate_title = _clean_env_words(sanitized.get("seo_title") or "", allow_indoor, allow_outdoor) if title_eval["needs_improvement"] and sanitized.get("seo_title") else None
+            candidate_desc = _clean_env_words(sanitized.get("seo_description") or "", allow_indoor, allow_outdoor) if desc_eval["needs_improvement"] and sanitized.get("seo_description") else None
 
             is_valid, validation_errors = validate_seo_proposal(
                 seo_title=candidate_title,
@@ -692,6 +726,7 @@ class SeoGenerator:
                 facts_corpus=facts_corpus,
                 identity_profile=identity_profile,
                 product_title=title,
+                own_text_corpus=own_text,
             )
             if not is_valid:  # unified-patch4: keep any field that is valid on its own
                 try:
@@ -707,6 +742,7 @@ class SeoGenerator:
                             facts_corpus=facts_corpus,
                             identity_profile=identity_profile,
                             product_title=title,
+                            own_text_corpus=own_text,
                         )
                         if _ok_t:
                             _salv_title = candidate_title
@@ -722,6 +758,7 @@ class SeoGenerator:
                             facts_corpus=facts_corpus,
                             identity_profile=identity_profile,
                             product_title=title,
+                            own_text_corpus=own_text,
                         )
                         if _ok_d:
                             _salv_desc = candidate_desc
@@ -859,7 +896,7 @@ class SeoGenerator:
                 )
                 if isinstance(_regen_t, str) and _regen_t.strip():
                     _san_t = validate_seo_and_title_fields(product, seo_title=_regen_t.strip().strip('"\''), truncate_long_values=False)
-                    _cand_t = _san_t.get("seo_title")
+                    _cand_t = _clean_env_words(_san_t.get("seo_title") or "", allow_indoor, allow_outdoor) if _san_t.get("seo_title") else None
                     if _cand_t:
                         _ok_t, _ = validate_seo_proposal(
                             seo_title=_cand_t,
@@ -872,6 +909,7 @@ class SeoGenerator:
                             facts_corpus=facts_corpus,
                             identity_profile=identity_profile,
                             product_title=title,
+                            own_text_corpus=own_text,
                         )
                         if _ok_t and _within_improvement(_t_cnt, len(_matched_keywords(_cand_t, _all_target_kws)), _t_min, _t_max):
                             candidate_title = _cand_t
@@ -891,7 +929,7 @@ class SeoGenerator:
                 )
                 if isinstance(_regen_d, str) and _regen_d.strip():
                     _san_d = validate_seo_and_title_fields(product, seo_description=_regen_d.strip().strip('"\''), truncate_long_values=False)
-                    _cand_d = _san_d.get("seo_description")
+                    _cand_d = _clean_env_words(_san_d.get("seo_description") or "", allow_indoor, allow_outdoor) if _san_d.get("seo_description") else None
                     if _cand_d:
                         _ok_d, _ = validate_seo_proposal(
                             seo_title=None,
@@ -904,6 +942,7 @@ class SeoGenerator:
                             facts_corpus=facts_corpus,
                             identity_profile=identity_profile,
                             product_title=title,
+                            own_text_corpus=own_text,
                         )
                         if _ok_d and _within_improvement(_m_cnt, len(_matched_keywords(_cand_d, _all_target_kws)), _m_min, _m_max):
                             candidate_desc = _cand_d
@@ -911,15 +950,49 @@ class SeoGenerator:
         proposed_seo: dict[str, str] = {}
         field_reasons: dict[str, str] = {}
         if title_eval["needs_improvement"] and candidate_title:
-            proposed_seo["title"] = candidate_title
-            field_reasons["seo_title"] = (
-                f"Optimized SEO title ({len(candidate_title)} characters) within 30–60 character target."
-            )
+            candidate_title = _clean_env_words(candidate_title, allow_indoor, allow_outdoor)
+            if not (30 <= len(candidate_title) <= 60):
+                _t_retry = await _regenerate_short_field(
+                    "seo_title_suggestion",
+                    product_title=title,
+                    vendor=vendor,
+                    current_value=candidate_title,
+                    target_keywords=_all_target_kws or ([primary_kw] if primary_kw else []),
+                    min_kw=1,
+                    max_kw=2,
+                    facts_corpus=own_text,
+                )
+                if isinstance(_t_retry, str) and _t_retry.strip():
+                    _t_clean = _clean_env_words(_t_retry.strip().strip('"\''), allow_indoor, allow_outdoor)
+                    if 30 <= len(_t_clean) <= 60:
+                        candidate_title = _t_clean
+            if 30 <= len(candidate_title) <= 60:
+                proposed_seo["title"] = candidate_title
+                field_reasons["seo_title"] = (
+                    f"Optimized SEO title ({len(candidate_title)} characters) within 30–60 character target."
+                )
         if desc_eval["needs_improvement"] and candidate_desc:
-            proposed_seo["description"] = candidate_desc
-            field_reasons["seo_description"] = (
-                f"Formatted search engine meta description ({len(candidate_desc)} characters) within 120–155 character target."
-            )
+            candidate_desc = _clean_env_words(candidate_desc, allow_indoor, allow_outdoor)
+            if not (120 <= len(candidate_desc) <= 155):
+                _d_retry = await _regenerate_short_field(
+                    "seo_description_suggestion",
+                    product_title=title,
+                    vendor=vendor,
+                    current_value=candidate_desc,
+                    target_keywords=_all_target_kws or ([primary_kw] if primary_kw else []),
+                    min_kw=1,
+                    max_kw=2,
+                    facts_corpus=own_text,
+                )
+                if isinstance(_d_retry, str) and _d_retry.strip():
+                    _d_clean = _clean_env_words(_d_retry.strip().strip('"\''), allow_indoor, allow_outdoor)
+                    if 120 <= len(_d_clean) <= 155:
+                        candidate_desc = _d_clean
+            if 120 <= len(candidate_desc) <= 155:
+                proposed_seo["description"] = candidate_desc
+                field_reasons["seo_description"] = (
+                    f"Formatted search engine meta description ({len(candidate_desc)} characters) within 120–155 character target."
+                )
 
         raw_slug = re.sub(r"[^a-z0-9]+", "-", (title or "product").lower()).strip("-")
         suggested_handle = str(result.get("suggested_handle") or "").strip().lower()

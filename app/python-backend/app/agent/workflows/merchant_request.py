@@ -215,12 +215,28 @@ async def run_merchant_request(
 
     active_task = get_active_task_fn(conversation_id)
     selection_reply_is_valid = False
+    selected_by_id = None
     if active_task and active_task.get("status") == "awaiting_product_selection":
         selection_result = task_result_fn(active_task)
-        selection_reply_is_valid, _ = referenced_selected_candidate(
-            message,
-            selection_result.get("description_candidates") or [],
-        )
+        _sel_candidates = selection_result.get("description_candidates") or []
+        if len(raw_product_ids) == 1:
+            _want_pid = raw_product_ids[0]
+            for _cand in _sel_candidates:
+                _cand_pid = str(
+                    _cand.get("numeric_product_id")
+                    or _cand.get("product_id")
+                    or _cand.get("product_gid")
+                    or ""
+                ).rstrip("/").split("/")[-1].strip()
+                if _cand_pid and _cand_pid == _want_pid:
+                    selected_by_id = _cand
+                    selection_reply_is_valid = True
+                    break
+        if not selection_reply_is_valid:
+            selection_reply_is_valid, _ = referenced_selected_candidate(
+                message,
+                _sel_candidates,
+            )
 
     explicit_product_match = None
     explicit_product_matches = []
@@ -1326,10 +1342,13 @@ async def run_merchant_request(
     ):
         selection_result = task_result_fn(active_task)
         candidates = selection_result.get("description_candidates") or []
-        found, chosen = referenced_selected_candidate(
-            message,
-            candidates,
-        )
+        if selected_by_id is not None:
+            found, chosen = True, selected_by_id
+        else:
+            found, chosen = referenced_selected_candidate(
+                message,
+                candidates,
+            )
         if not found or not chosen:
             choices = "\n".join(
                 f"{index + 1}. {candidate.get('product_title')} "
@@ -1810,6 +1829,7 @@ async def run_merchant_request(
                 for candidate in match.get("matches", [])
             ]
             plan["product_selection_action"] = plan.get("task_type")
+            plan["original_message"] = message
             if seo_mode:  # seo-mode-flow
                 plan["seo_mode"] = seo_mode
             task_id = create_task_fn(message, plan, conversation_id=conversation_id)
@@ -1824,6 +1844,9 @@ async def run_merchant_request(
                 "task_type": "product_selection",
                 "message": reply,
                 "description_candidates": choices,
+                "original_message": message,
+                "target_fields": plan.get("target_fields"),
+                "seo_mode": seo_mode,
                 "shopify_updated": False,
             }
             update_task_fn(task_id, "awaiting_product_selection", result)
