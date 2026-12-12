@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import math
 from datetime import datetime, timedelta, timezone
@@ -9,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
 from bson.errors import InvalidId
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from app.db.mongodb import database
 from app.schemas.shopify_connection import normalize_shop_domain
@@ -30,6 +33,95 @@ _INDEXES_READY = False
 _STALE_CHECKED = False
 
 
+def _count_duplicate_client_requests() -> int:
+    try:
+        pipeline = [
+            {"$match": {"job_type": JOB_TYPE, "client_request_id": {"$type": "string"}}},
+            {
+                "$group": {
+                    "_id": {
+                        "store": "$store",
+                        "job_type": "$job_type",
+                        "client_request_id": "$client_request_id",
+                    },
+                    "count": {"$sum": 1},
+                }
+            },
+            {"$match": {"count": {"$gt": 1}}},
+            {"$group": {"_id": None, "extra": {"$sum": {"$subtract": ["$count", 1]}}}},
+        ]
+        res = list(_jobs_coll.aggregate(pipeline))
+        return int(res[0]["extra"]) if res else 0
+    except Exception:
+        return -1
+
+
+def _ensure_idempotency_index() -> None:
+    idx_name = "collection_seo_idempotency_idx"
+    keys = [("store", 1), ("job_type", 1), ("client_request_id", 1)]
+    partial = {"client_request_id": {"$type": "string"}}
+
+    existing_indexes = _jobs_coll.index_information()
+    existing = existing_indexes.get(idx_name)
+    if existing is not None:
+        if (
+            existing.get("unique") is True
+            and existing.get("partialFilterExpression") == partial
+            and list(existing.get("key") or []) == keys
+        ):
+            return
+        _jobs_coll.drop_index(idx_name)
+
+    def _create() -> None:
+        _jobs_coll.create_index(
+            keys,
+            name=idx_name,
+            unique=True,
+            partialFilterExpression=partial,
+        )
+
+    try:
+        _create()
+    except DuplicateKeyError:
+        dup_count = _count_duplicate_client_requests()
+        log.warning(
+            "[collection-job] unique index %s skipped: %s duplicate job document(s) exist",
+            idx_name,
+            dup_count if dup_count >= 0 else "unknown",
+        )
+    except OperationFailure as exc:
+        if exc.code in (85, 86) or "different options" in str(exc).lower():
+            _jobs_coll.drop_index(idx_name)
+            try:
+                _create()
+            except DuplicateKeyError:
+                dup_count = _count_duplicate_client_requests()
+                log.warning(
+                    "[collection-job] unique index %s skipped: %s duplicate job document(s) exist",
+                    idx_name,
+                    dup_count if dup_count >= 0 else "unknown",
+                )
+            except OperationFailure as retry_exc:
+                if retry_exc.code == 11000 or "duplicate key" in str(retry_exc).lower():
+                    dup_count = _count_duplicate_client_requests()
+                    log.warning(
+                        "[collection-job] unique index %s skipped: %s duplicate job document(s) exist",
+                        idx_name,
+                        dup_count if dup_count >= 0 else "unknown",
+                    )
+                else:
+                    raise
+        elif exc.code == 11000 or "duplicate key" in str(exc).lower():
+            dup_count = _count_duplicate_client_requests()
+            log.warning(
+                "[collection-job] unique index %s skipped: %s duplicate job document(s) exist",
+                idx_name,
+                dup_count if dup_count >= 0 else "unknown",
+            )
+        else:
+            raise
+
+
 def _ensure_indexes() -> None:
     global _INDEXES_READY
     if _INDEXES_READY:
@@ -37,7 +129,7 @@ def _ensure_indexes() -> None:
     try:
         # TTL on expires_at only affects docs that set expires_at (existing bulk_jobs docs are untouched).
         _jobs_coll.create_index("expires_at", expireAfterSeconds=0, name="collection_seo_job_ttl_idx")
-        _jobs_coll.create_index([("store", 1), ("job_type", 1), ("client_request_id", 1)], name="collection_seo_idempotency_idx")
+        _ensure_idempotency_index()
         _chunks_coll.create_index("expires_at", expireAfterSeconds=0, name="collection_seo_chunk_ttl_idx")
         _chunks_coll.create_index([("job_id", 1), ("kind", 1), ("chunk_index", 1)], name="collection_seo_chunk_lookup_idx")
         _INDEXES_READY = True
@@ -245,22 +337,37 @@ async def _run_job(job_id: str, shop: str, request: ProposeRequestV2) -> None:
         heartbeat.cancel()
 
 
-def _insert_or_get_job_doc(shop: str, request: ProposeRequestV2) -> tuple[str, str, bool]:
-    req_id = str(getattr(request, "clientRequestId", None) or "").strip()
-    if req_id:
-        existing = _jobs_coll.find_one(
-            {"store": shop, "job_type": JOB_TYPE, "client_request_id": req_id},
-            {"status": 1},
-        )
-        if existing:
-            return str(existing["_id"]), str(existing.get("status") or "queued"), True
+def _fallback_request_key(shop: str, request: ProposeRequestV2, now: datetime) -> str:
+    payload = {
+        "shop": shop,
+        "collections": sorted(str(c.id) for c in (request.collections or [])),
+        "collectionFields": sorted(str(f) for f in (request.collectionFields or [])),
+        "productFields": sorted(str(f) for f in (request.productFields or [])),
+        "products": sorted(str(p.id) for p in (request.products or [])),
+        "minuteBucket": int(now.timestamp() // 60),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
 
+
+def _insert_or_get_job_doc(shop: str, request: ProposeRequestV2) -> tuple[str, str, bool]:
+    _ensure_indexes()
     now = _now()
+    req_id = str(getattr(request, "clientRequestId", None) or "").strip() or _fallback_request_key(shop, request, now)
+    existing = _jobs_coll.find_one(
+        {"store": shop, "job_type": JOB_TYPE, "client_request_id": req_id},
+        {"status": 1},
+    )
+    if existing:
+        existing_id = str(existing["_id"])
+        log.info("[collection-pipeline] reusing existing job %s", existing_id)
+        return existing_id, str(existing.get("status") or "queued"), True
+
     expires_at = now + timedelta(seconds=JOB_TTL_SECONDS)
     doc = {
         "job_type": JOB_TYPE,
         "store": shop,
-        "client_request_id": req_id or None,
+        "client_request_id": req_id,
         "status": "queued",
         "progress": {
             "totalCollections": len(request.collections),
@@ -274,8 +381,19 @@ def _insert_or_get_job_doc(shop: str, request: ProposeRequestV2) -> tuple[str, s
         "updated_at": now,
         "expires_at": expires_at,
     }
-    res = _jobs_coll.insert_one(doc)
-    return str(res.inserted_id), "queued", False
+    try:
+        res = _jobs_coll.insert_one(doc)
+        return str(res.inserted_id), "queued", False
+    except DuplicateKeyError:
+        existing = _jobs_coll.find_one(
+            {"store": shop, "job_type": JOB_TYPE, "client_request_id": req_id},
+            {"status": 1},
+        )
+        if existing:
+            existing_id = str(existing["_id"])
+            log.info("[collection-pipeline] reusing existing job %s", existing_id)
+            return existing_id, str(existing.get("status") or "queued"), True
+        raise
 
 
 async def start_job(request: ProposeRequestV2) -> Dict[str, Any]:

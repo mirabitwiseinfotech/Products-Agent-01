@@ -93,6 +93,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
   const lastPayloadRef = useRef(null);
   const pollRetriesRef = useRef(0);
   const abortRef = useRef(null);
+  const generatingRef = useRef(false);
 
   const storageKey = shop ? `collection_seo_job_${shop}` : null;
   const { collections, products, history, historyError } = workspace;
@@ -302,176 +303,182 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
   }, [groups]);
 
   const generate = async () => {
-    abortRef.current?.abort();
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    setNotice(null);
-    setSlowNotice(false);
-    setWarnings([]);
-    setCategorySkipInfo(null);
-    setSkipDetailOpen(false);
-    setAuditSummary(null);
-    setNeedsCategoryRetry(false);
-    setJobId(null);
-    setJobProgress(null);
+    if (generatingRef.current) return;
+    generatingRef.current = true;
+    try {
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      setNotice(null);
+      setSlowNotice(false);
+      setWarnings([]);
+      setCategorySkipInfo(null);
+      setSkipDetailOpen(false);
+      setAuditSummary(null);
+      setNeedsCategoryRetry(false);
+      setJobId(null);
+      setJobProgress(null);
 
-    const selectedProductFields = includeProducts ? expandProductFields(productGroups) : [];
-    const candidatesById = {};
-    const isMissingCat = (p) => !p.category || !p.category.id || String(p.category.id).endsWith("/na") || String(p.category.name || "").trim().toLowerCase() === "uncategorized";
+      const selectedProductFields = includeProducts ? expandProductFields(productGroups) : [];
+      const candidatesById = {};
+      const isMissingCat = (p) => !p.category || !p.category.id || String(p.category.id).endsWith("/na") || String(p.category.name || "").trim().toLowerCase() === "uncategorized";
 
-    if (includeProducts && selectedProductFields.includes("category") && products.length > 0) {
-      const eligibleCatProducts = products.filter(isMissingCat);
-      if (eligibleCatProducts.length > 0) {
-        setPreparing(true);
-        setPrepareProgress({ done: 0, total: eligibleCatProducts.length });
-        const chunks = [];
-        for (let i = 0; i < eligibleCatProducts.length; i += 8) {
-          chunks.push(eligibleCatProducts.slice(i, i + 8));
-        }
-        let cursor = 0;
-        let doneCount = 0;
-        let skippedCount = 0;
-        let firstError = "";
+      if (includeProducts && selectedProductFields.includes("category") && products.length > 0) {
+        const eligibleCatProducts = products.filter(isMissingCat);
+        if (eligibleCatProducts.length > 0) {
+          setPreparing(true);
+          setPrepareProgress({ done: 0, total: eligibleCatProducts.length });
+          const chunks = [];
+          for (let i = 0; i < eligibleCatProducts.length; i += 8) {
+            chunks.push(eligibleCatProducts.slice(i, i + 8));
+          }
+          let cursor = 0;
+          let doneCount = 0;
+          let skippedCount = 0;
+          let firstError = "";
 
-        const runChunk = async (chunk, submitCat) => {
-          const slim = chunk.map((p) => ({
-            id: p.id, title: p.title, productType: p.productType, vendor: p.vendor,
-            tags: p.tags, descriptionHtml: p.descriptionHtml, category: p.category,
-          }));
-          let lastErr = "";
-          for (let attempt = 0; attempt < 3; attempt += 1) {
-            if (ctrl.signal.aborted) return;
-            const res = await submitCat("category_prepare", { products: slim });
-            if (ctrl.signal.aborted) return;
-            if (res?.candidatesById) {
-              Object.assign(candidatesById, res.candidatesById);
-              if (Array.isArray(res.warnings) && res.warnings.length && !firstError) {
-                firstError = res.warnings[0];
+          const runChunk = async (chunk, submitCat) => {
+            const slim = chunk.map((p) => ({
+              id: p.id, title: p.title, productType: p.productType, vendor: p.vendor,
+              tags: p.tags, descriptionHtml: p.descriptionHtml, category: p.category,
+            }));
+            let lastErr = "";
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+              if (ctrl.signal.aborted) return;
+              const res = await submitCat("category_prepare", { products: slim });
+              if (ctrl.signal.aborted) return;
+              if (res?.candidatesById) {
+                Object.assign(candidatesById, res.candidatesById);
+                if (Array.isArray(res.warnings) && res.warnings.length && !firstError) {
+                  firstError = res.warnings[0];
+                }
+                return;
               }
-              return;
+              lastErr = res?.error || (res?.gatewayTimeout ? `Gateway timeout (${res?.status || 524})` : `HTTP ${res?.status || "error"}`);
             }
-            lastErr = res?.error || (res?.gatewayTimeout ? `Gateway timeout (${res?.status || 524})` : `HTTP ${res?.status || "error"}`);
-          }
-          skippedCount += chunk.length;
-          if (!firstError && lastErr) firstError = lastErr;
-        };
+            skippedCount += chunk.length;
+            if (!firstError && lastErr) firstError = lastErr;
+          };
 
-        const catSubmitters = [catSubmit0, catSubmit1];
-        const workers = Array.from({ length: Math.min(2, chunks.length) }, async (_, workerIdx) => {
-          const submitCat = catSubmitters[workerIdx];
-          while (cursor < chunks.length && !ctrl.signal.aborted) {
-            const idx = cursor;
-            cursor += 1;
-            try {
-              await runChunk(chunks[idx], submitCat);
-            } catch (err) {
-              if (err?.name === "AbortError") return;
-              skippedCount += chunks[idx].length;
-              if (!firstError) firstError = err?.message || "Category chunk failed.";
+          const catSubmitters = [catSubmit0, catSubmit1];
+          const workers = Array.from({ length: Math.min(2, chunks.length) }, async (_, workerIdx) => {
+            const submitCat = catSubmitters[workerIdx];
+            while (cursor < chunks.length && !ctrl.signal.aborted) {
+              const idx = cursor;
+              cursor += 1;
+              try {
+                await runChunk(chunks[idx], submitCat);
+              } catch (err) {
+                if (err?.name === "AbortError") return;
+                skippedCount += chunks[idx].length;
+                if (!firstError) firstError = err?.message || "Category chunk failed.";
+              }
+              doneCount += chunks[idx].length;
+              if (!ctrl.signal.aborted) {
+                setPrepareProgress({ done: Math.min(doneCount, eligibleCatProducts.length), total: eligibleCatProducts.length });
+              }
             }
-            doneCount += chunks[idx].length;
-            if (!ctrl.signal.aborted) {
-              setPrepareProgress({ done: Math.min(doneCount, eligibleCatProducts.length), total: eligibleCatProducts.length });
-            }
+          });
+          await Promise.all(workers);
+          setPreparing(false);
+          setPrepareProgress(null);
+          if (ctrl.signal.aborted) return;
+          if (skippedCount > 0) {
+            setCategorySkipInfo({ count: skippedCount, detail: firstError || "Category lookup timed out." });
           }
-        });
-        await Promise.all(workers);
-        setPreparing(false);
-        setPrepareProgress(null);
-        if (ctrl.signal.aborted) return;
-        if (skippedCount > 0) {
-          setCategorySkipInfo({ count: skippedCount, detail: firstError || "Category lookup timed out." });
         }
       }
-    }
 
-    const needDesc = selectedProductFields.includes("descriptionHtml") || selectedProductFields.includes("generateImage") || selectedProductFields.includes("category");
-    const needAlt = selectedProductFields.includes("altText");
-    const slimProducts = includeProducts
-      ? products.map((p) => ({
-          id: p.id,
-          title: p.title,
-          handle: p.handle,
-          productType: p.productType,
-          vendor: p.vendor,
-          tags: p.tags,
-          descriptionHtml: needDesc ? p.descriptionHtml : "",
-          seoTitle: p.seoTitle,
-          seoDescription: p.seoDescription,
-          category: p.category,
-          hasImages: p.hasImages,
-          imageMediaId: p.imageMediaId,
-          altText: p.altText,
-          media: needAlt
-            ? (p.media || [])
-            : (p.media || []).slice(0, 3).map((m) => ({ mediaId: m.mediaId, url: "", alt: m.alt || "", position: m.position || 1 })),
-          collectionIds: p.collectionIds,
-          collectionTitles: p.collectionTitles,
-        }))
-      : [];
+      const needDesc = selectedProductFields.includes("descriptionHtml") || selectedProductFields.includes("generateImage") || selectedProductFields.includes("category");
+      const needAlt = selectedProductFields.includes("altText");
+      const slimProducts = includeProducts
+        ? products.map((p) => ({
+            id: p.id,
+            title: p.title,
+            handle: p.handle,
+            productType: p.productType,
+            vendor: p.vendor,
+            tags: p.tags,
+            descriptionHtml: needDesc ? p.descriptionHtml : "",
+            seoTitle: p.seoTitle,
+            seoDescription: p.seoDescription,
+            category: p.category,
+            hasImages: p.hasImages,
+            imageMediaId: p.imageMediaId,
+            altText: p.altText,
+            media: needAlt
+              ? (p.media || [])
+              : (p.media || []).slice(0, 3).map((m) => ({ mediaId: m.mediaId, url: "", alt: m.alt || "", position: m.position || 1 })),
+            collectionIds: p.collectionIds,
+            collectionTitles: p.collectionTitles,
+          }))
+        : [];
 
-    const clientRequestId = (typeof crypto !== "undefined" && crypto.randomUUID)
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const clientRequestId = (typeof crypto !== "undefined" && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-    const payload = {
-      clientRequestId,
-      collectionIds: collections.map((c) => c.id),
-      collections: collections.map((c) => ({
-        id: c.id, title: c.title, handle: c.handle, descriptionHtml: c.descriptionHtml,
-        seoTitle: c.seoTitle, seoDescription: c.seoDescription,
-      })),
-      products: slimProducts,
-      candidatesById,
-      collectionFields: [...collectionFields],
-      includeProducts,
-      productFields: selectedProductFields,
-      onlyMissing,
-      fillWeak,
-      instructions,
-    };
-    lastPayloadRef.current = payload;
+      const payload = {
+        clientRequestId,
+        collectionIds: collections.map((c) => c.id),
+        collections: collections.map((c) => ({
+          id: c.id, title: c.title, handle: c.handle, descriptionHtml: c.descriptionHtml,
+          seoTitle: c.seoTitle, seoDescription: c.seoDescription,
+        })),
+        products: slimProducts,
+        candidatesById,
+        collectionFields: [...collectionFields],
+        includeProducts,
+        productFields: selectedProductFields,
+        onlyMissing,
+        fillWeak,
+        instructions,
+      };
+      lastPayloadRef.current = payload;
 
-    let startRes = await startSubmit("propose_start", payload);
-    if (!ctrl.signal.aborted && startRes?.gatewayTimeout) {
-      setSlowNotice(true);
-      startRes = await startSubmit("propose_start", payload);
-    }
-    setSlowNotice(false);
-    if (ctrl.signal.aborted) return;
-    if (startRes?.fallbackSync) {
-      submitIntent(proposeFetcher, "propose", {
-        collectionIds: payload.collectionIds,
-        collectionFields: payload.collectionFields,
-        includeProducts: payload.includeProducts,
-        productFields: payload.productFields,
-        onlyMissing: payload.onlyMissing,
-        fillWeak: payload.fillWeak,
-        instructions: payload.instructions,
-      });
-      return;
-    }
-    if (startRes?.gatewayTimeout) {
-      setNotice({ tone: "warning", title: "Could not start proposal job", text: "Request timed out while starting. Please try again." });
-      return;
-    }
-    if (startRes?.error) {
-      setNotice({ tone: "critical", title: "Could not start proposal job", text: startRes.error });
-      return;
-    }
-    if (startRes?.jobId) {
-      pollRetriesRef.current = 0;
-      if (storageKey && typeof window !== "undefined") {
-        try { window.sessionStorage.setItem(storageKey, startRes.jobId); } catch {}
+      let startRes = await startSubmit("propose_start", payload);
+      if (!ctrl.signal.aborted && startRes?.gatewayTimeout) {
+        setSlowNotice(true);
+        startRes = await startSubmit("propose_start", payload);
       }
-      setJobId(startRes.jobId);
-      setJobProgress({
-        totalCollections: collections.length,
-        completedCollections: 0,
-        totalProducts: includeProducts ? products.length : 0,
-        completedProducts: 0,
-        currentCollection: "",
-      });
+      setSlowNotice(false);
+      if (ctrl.signal.aborted) return;
+      if (startRes?.fallbackSync) {
+        submitIntent(proposeFetcher, "propose", {
+          collectionIds: payload.collectionIds,
+          collectionFields: payload.collectionFields,
+          includeProducts: payload.includeProducts,
+          productFields: payload.productFields,
+          onlyMissing: payload.onlyMissing,
+          fillWeak: payload.fillWeak,
+          instructions: payload.instructions,
+        });
+        return;
+      }
+      if (startRes?.gatewayTimeout) {
+        setNotice({ tone: "warning", title: "Could not start proposal job", text: "Request timed out while starting. Please try again." });
+        return;
+      }
+      if (startRes?.error) {
+        setNotice({ tone: "critical", title: "Could not start proposal job", text: startRes.error });
+        return;
+      }
+      if (startRes?.jobId) {
+        pollRetriesRef.current = 0;
+        if (storageKey && typeof window !== "undefined") {
+          try { window.sessionStorage.setItem(storageKey, startRes.jobId); } catch {}
+        }
+        setJobId(startRes.jobId);
+        setJobProgress({
+          totalCollections: collections.length,
+          completedCollections: 0,
+          totalProducts: includeProducts ? products.length : 0,
+          completedProducts: 0,
+          currentCollection: "",
+        });
+      }
+    } finally {
+      generatingRef.current = false;
     }
   };
 
