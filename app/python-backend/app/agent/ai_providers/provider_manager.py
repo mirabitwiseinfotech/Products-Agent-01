@@ -24,6 +24,24 @@ from app.core.config import settings
 
 PROVIDER_ORDER = ("gemini", "groq", "ollama", "grok")
 
+_DISABLED_MODELS: set[tuple[str, str]] = set()
+_DISABLED_MODELS_LOCK = threading.Lock()
+
+
+def _disable_model(provider: str, model_name: str) -> None:
+    with _DISABLED_MODELS_LOCK:
+        is_new = (provider, model_name) not in _DISABLED_MODELS
+        _DISABLED_MODELS.add((provider, model_name))
+    if is_new:
+        print(f"[ai-skip] model {model_name} not found, disabled until restart", flush=True)
+
+
+def _is_model_disabled(provider: str, model_name: str | None) -> bool:
+    if not model_name:
+        return False
+    with _DISABLED_MODELS_LOCK:
+        return (provider, model_name) in _DISABLED_MODELS
+
 
 class ProviderManager:
     def __init__(
@@ -177,14 +195,23 @@ class ProviderManager:
         # Prefer configured ordering, then append discovered models.
         seen = set()
         result = []
+        blocklist = tuple(
+            b.lower()
+            for b in getattr(self.config, "ai_model_blocklist", ())
+            if b
+        )
 
         for item in (*configured, *discovered):
-            if item not in configured and any(
-                word in str(item.get("model", "")).lower()
-                for word in (
-                    "orpheus", "allam", "playai", "tts", "whisper", "guard", "embedding",
-                    "image", "audio", "speech", "deep-research", "antigravity", "banana", "live",
+            model_lower = str(item.get("model", "")).lower()
+            if item not in configured and (
+                any(
+                    word in model_lower
+                    for word in (
+                        "orpheus", "allam", "playai", "tts", "whisper", "guard", "embedding",
+                        "image", "audio", "speech", "deep-research", "antigravity", "banana", "live",
+                    )
                 )
+                or any(blocked in model_lower for blocked in blocklist)
             ):
                 continue
             identity = (item.get("api_key"), item["model"])
@@ -271,6 +298,9 @@ class ProviderManager:
                 if key and not self.health.key_available(provider, key):
                     continue
 
+                if _is_model_disabled(provider, model_name):
+                    continue
+
                 if model_name and hasattr(self.health, "model_available") and not self.health.model_available(provider, model_name):
                     continue
 
@@ -302,6 +332,8 @@ class ProviderManager:
                         else result
                     )
 
+                if soonest_model and failure["category"] == "model_not_found":
+                    _disable_model(soonest_provider, soonest_model)
                 failures.append(failure)
 
                 if key and failure["category"] == "invalid_key":
@@ -311,7 +343,9 @@ class ProviderManager:
                         self.config.cooldown_seconds,
                     )
 
-                if model_name and failure["category"] in ("quota", "model_not_found", "temporarily_unavailable", "timeout") and hasattr(self.health, "mark_model_unavailable"):
+                if model_name and failure["category"] == "model_not_found":
+                    _disable_model(provider, model_name)
+                elif model_name and failure["category"] in ("quota", "temporarily_unavailable", "timeout") and hasattr(self.health, "mark_model_unavailable"):
                     cooldown = getattr(self, "_model_cooldown_seconds", 60)
                     self.health.mark_model_unavailable(
                         provider,
@@ -335,6 +369,8 @@ class ProviderManager:
                     if key and not self.health.key_available(provider, key):
                         continue
                     model_name = combination.get("model")
+                    if _is_model_disabled(provider, model_name):
+                        continue
                     model_exp = getattr(self.health, "_model_cooldowns", {}).get((provider, model_name), 0)
                     prov_exp = getattr(self.health, "_provider_cooldowns", {}).get(provider, 0)
                     candidates.append((max(model_exp, prov_exp), provider, combination))
@@ -356,6 +392,8 @@ class ProviderManager:
                     if soonest_model and hasattr(self.health, "mark_model_healthy"):
                         self.health.mark_model_healthy(soonest_provider, soonest_model)
                     return result.text.strip() if hasattr(result, "text") else str(result).strip()
+                if soonest_model and failure["category"] == "model_not_found":
+                    _disable_model(soonest_provider, soonest_model)
                 failures.append(failure)
 
         if not failures and attempts >= attempt_cap:
@@ -396,6 +434,9 @@ class ProviderManager:
             if key and not self.health.key_available(provider, key):
                 continue
 
+            if _is_model_disabled(provider, model_name):
+                continue
+
             if model_name and hasattr(self.health, "model_available") and not self.health.model_available(provider, model_name):
                 continue
 
@@ -428,7 +469,9 @@ class ProviderManager:
                     self.config.cooldown_seconds,
                 )
 
-            if model_name and failure["category"] in ("quota", "model_not_found") and hasattr(self.health, "mark_model_unavailable"):
+            if model_name and failure["category"] == "model_not_found":
+                _disable_model(provider, model_name)
+            elif model_name and failure["category"] == "quota" and hasattr(self.health, "mark_model_unavailable"):
                 self.health.mark_model_unavailable(
                     provider,
                     model_name,

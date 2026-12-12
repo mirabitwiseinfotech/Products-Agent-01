@@ -48,6 +48,7 @@ class ProviderConfig:
     ollama_enabled: bool = False
     ollama_timeout_seconds: float = 12
     max_total_attempts: int = 5
+    ai_model_blocklist: tuple[str, ...] = ()
 
     @classmethod
     def from_settings(cls, settings):
@@ -68,4 +69,5 @@ class ProviderConfig:
             ollama_enabled=_bool_setting(settings, "AI_OLLAMA_ENABLED", False),
             ollama_timeout_seconds=min(20.0, max(2.0, float(_setting(settings, "AI_OLLAMA_TIMEOUT_SECONDS", 12)))),
             max_total_attempts=min(20, max(1, int(_setting(settings, "AI_MAX_TOTAL_ATTEMPTS", 5)))),
+            ai_model_blocklist=tuple(v.lower() for v in _split_values(_setting(settings, "AI_MODEL_BLOCKLIST", ""))),
         )
