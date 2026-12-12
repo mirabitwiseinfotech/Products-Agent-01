@@ -597,10 +597,6 @@ class SeoGenerator:
 
         max_attempts = 3  # unified-patch4
 
-        def _kw_in_text(text: str, kw: str) -> bool:
-            words = re.findall(r"[a-z0-9]+", str(kw).casefold())
-            have = set(re.findall(r"[a-z0-9]+", str(text).casefold()))
-            return bool(words) and all(w in have for w in words)
         best: dict[str, Any] | None = None
         _salv_title = None  # unified-patch4
         _salv_desc = None

@@ -111,22 +111,6 @@ def format_rich_description_html(text: str) -> str:
     return "".join(html_parts) if html_parts else f"<p>{html.escape(text)}</p>"
 
 
-def text_to_html(text: str) -> str:
-    """Convert customer-facing text into safe paragraph HTML."""
-
-    if not text:
-        return ""
-
-    text = html.unescape(str(text))
-    text = re.sub(r"<[^>]*>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-
-    if not text:
-        return ""
-
-    return f"<p>{html.escape(text)}</p>"
-
-
 def is_meaningful_description_improvement(current_desc: str, proposed_desc: str) -> bool:
     """
     Check if the proposed description is a substantive improvement rather than

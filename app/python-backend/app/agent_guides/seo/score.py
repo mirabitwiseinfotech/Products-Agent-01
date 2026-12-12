@@ -9,7 +9,7 @@ Design rules
   what can be counted: length, keyword placement, coverage, stuffing, wording.
 
 Usage
-    from .score import score_seo, score_seo_pair
+    from .score import score_seo
 
     result = score_seo(
         seo_title="Buy Gardening Tool Online | Khurpa Steel Handle GreenRoot",
@@ -278,21 +278,6 @@ def score_seo(
     }
 
 
-def score_seo_pair(
-    before: dict,
-    after: dict,
-    **common,
-) -> dict:
-    """Score current vs proposed values with identical rules.
-
-    before / after: {"seo_title": str, "meta_description": str}
-    common: name, brand, primary_keyword, supporting_keywords, kind
-    """
-    b = score_seo(before.get("seo_title", ""), before.get("meta_description", ""), **common)
-    a = score_seo(after.get("seo_title", ""), after.get("meta_description", ""), **common)
-    return {"before": b, "after": a, "delta": a["score"] - b["score"]}
-
-
 if __name__ == "__main__":
     demo = score_seo(
         seo_title="Buy Gardening Tool Online | Khurpa Steel Handle GreenRoot",
@@ -310,91 +295,3 @@ if __name__ == "__main__":
         print(f'  {row["points"]:>5}/{row["max"]:<3} {row["label"]}: {row["note"]}')
     for issue in demo["issues"]:
         print("  - " + issue)
-
-
-# ---------------- COMPLETE SEO SCORE (all generated fields) ----------------
-def score_complete_seo(
-    seo_title: str,
-    meta_description: str,
-    *,
-    name: str = "",
-    brand: str = "",
-    primary_keyword: str = "",
-    supporting_keywords: Iterable[str] | None = None,
-    description: str = "",
-    slug: str = "",
-    has_images: bool = True,
-    alt_text: str = "",
-    highlights: Iterable[str] | None = None,
-    faqs: Iterable[dict] | None = None,
-    facts: str = "",
-) -> dict:
-    """One final score. Same rules for every mode. Rule-based: it cannot judge truth."""
-    core = score_seo(seo_title, meta_description, name=name, brand=brand,
-                     primary_keyword=primary_keyword, supporting_keywords=supporting_keywords)
-    rows: list[dict] = []
-    issues = list(core["issues"])
-    name_words = set(_content_tokens(name))
-
-    def add(cid, label, weight, checks):
-        passed = [ok for ok, _ in checks]
-        rows.append(_criterion(cid, label, weight * sum(passed) / len(passed), weight,
-                               f"{sum(passed)} of {len(passed)} checks passed"))
-        issues.extend(f"{label}: {fix}" for ok, fix in checks if not ok)
-
-    def about_product(text):
-        return bool(name_words & set(_tokens(text))) if name_words else bool(text)
-
-    def not_stuffed(text):
-        total = len(_tokens(text))
-        key = _norm(primary_keyword)
-        if not total:
-            return False
-        return not key or _norm(text).count(key) <= max(2, total // 60)
-
-    rows.append(_criterion("title_meta", "Title, meta and keywords", core["score"] * 0.55, 55,
-                           f"{core['score']}/100 on title and meta rules"))
-
-    plain = " ".join(re.sub(r"<[^>]*>", " ", description or "").split())
-    sentences = [s.strip().lower() for s in re.split(r"[.!?]+", plain) if s.strip()]
-    add("description", "Product description", 18, [
-        (len(plain.split()) >= 50, "write at least 50 words on the product page"),
-        (len(sentences) >= 3 and len(sentences) == len(set(sentences)), "use 3 or more different sentences"),
-        (about_product(plain), "mention the product by name"),
-        (_has_all_tokens(plain, primary_keyword or name), "use the main keyword words"),
-        (not_stuffed(plain), "add it, or reduce repeated keywords"),
-    ])
-    if len(plain.split()) < 20:  # too thin to earn any description points
-        rows[-1]["points"] = 0.0
-    add("slug", "URL slug", 4, [
-        (about_product((slug or "").replace("-", " ")), "include the product name"),
-        (0 < len(slug or "") <= 60, "keep it under 60 characters"),
-    ])
-    if has_images:
-        add("alt_text", "Image alt text", 7, [
-            (about_product(alt_text), "name the product"),
-            (5 <= len((alt_text or "").split()) <= 20, "describe the image in 5-20 words"),
-            (not_stuffed(alt_text), "add it without repeating keywords"),
-        ])
-    points = [str(h).strip() for h in (highlights or []) if str(h).strip()]
-    add("highlights", "Product highlights", 6, [
-        (len(points) >= 3, "give at least 3"),
-        (bool(points) and len({_norm(h) for h in points}) == len(points), "make each one different"),
-        (bool(points) and all(4 <= len(h.split()) <= 25 for h in points), "keep each 4-25 words"),
-    ])
-    pairs = [f for f in (faqs or []) if f.get("question") and f.get("answer")]
-    add("faqs", "Customer FAQs", 6, [
-        (len(pairs) >= 2, "give at least 2"),
-        (bool(pairs) and len({_norm(f["question"]) for f in pairs}) == len(pairs), "do not repeat questions"),
-        (bool(pairs) and all(len(str(f["answer"]).split()) >= 6 for f in pairs), "give fuller answers"),
-    ])
-    generated = " ".join([seo_title or "", meta_description or "", alt_text or "", " ".join(points),
-                          " ".join(str(f["answer"]) for f in pairs)])
-    unknown = sorted(set(re.findall(r"\d+(?:\.\d+)?", generated)) - set(re.findall(r"\d+(?:\.\d+)?", facts or "")))
-    add("numbers", "Numbers match product data", 4, [
-        (not unknown, "check these numbers against the product: " + ", ".join(unknown)),
-    ])
-
-    total = int(round(100 * sum(r["points"] for r in rows) / sum(r["max"] for r in rows)))
-    return {"score": total, "max": MAX_SCORE, "label": f"{total}/{MAX_SCORE}",
-            "grade": _grade(total), "breakdown": rows, "issues": issues}

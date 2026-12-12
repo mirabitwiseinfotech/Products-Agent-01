@@ -94,10 +94,6 @@ def _differs(field, original, proposed):
     return str(original or "").strip() != str(proposed or "").strip()
 
 
-def _is_empty(value):
-    return not (value if isinstance(value, list) else html_to_text(value))
-
-
 def build_proposals(req: ProposeRequest) -> Tuple[List[Dict[str, Any]], List[str], bool]:
     proposals: List[Dict[str, Any]] = []
     warnings: List[str] = []

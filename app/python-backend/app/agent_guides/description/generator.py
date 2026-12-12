@@ -16,7 +16,6 @@ from app.agent.recommender import (
     clean_description,
     is_meaningful_description_improvement,
     parse_ai_json,
-    text_to_html,
 )
 from app.agent_guides.description.analyzer import DescriptionAnalyzer
 from app.agent_guides.missing_info import classify_product_field_completeness

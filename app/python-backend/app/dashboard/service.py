@@ -44,19 +44,6 @@ def derive_activity(products: list[dict[str, Any]], limit: int = 6) -> list[dict
     return [{"ts": p["updated_at"], "label": f"{p['title'][:48]} updated", "kind": "Shopify", "count": 1} for p in rows]
 
 
-def _scoped(scored, now, range_days):
-    """Products touched (updated in Shopify) inside the selected range. Agent changes land here."""
-    cutoff = now - timedelta(days=range_days)
-    out = []
-    for p in scored:
-        try:
-            u = datetime.fromisoformat((p.get("updated_at") or "").replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if u >= cutoff:
-            out.append(p)
-    return out
-
 def build_snapshot(
     *, shop: str, products: list[dict[str, Any]], billing: dict[str, Any], used_credits: float,
     history: list[dict[str, Any]], benchmark: dict[str, float], activity: list[dict[str, Any]],

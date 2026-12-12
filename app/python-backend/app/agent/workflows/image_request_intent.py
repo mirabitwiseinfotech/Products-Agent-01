@@ -54,15 +54,3 @@ def looks_like_pasted_image_prompt(message: str | None) -> bool:
     if _QUESTION_START.match(low):
         return False
     return sum(1 for cue in _PHOTO_CUES if cue in low) >= 4
-
-
-def extract_pasted_prompt(message: str) -> str:
-    """Remove a leading 'generate image from this prompt:' wrapper, keep the prompt itself."""
-    text = " ".join((message or "").split())
-    return re.sub(
-        r"^(?:please\s+)?(?:generate|create|make)\s+(?:an?\s+)?(?:actual\s+)?"
-        r"(?:image|photo)\s*(?:using|from|with|of)?\s*(?:this\s+)?(?:prompt)?\s*[:\-]?\s*",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    ).strip()

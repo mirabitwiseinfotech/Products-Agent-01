@@ -75,11 +75,3 @@ def classify_image_intent(message: str | None) -> str | None:
 def is_bulk_image_scope(message: str | None) -> bool:
     """True when no product name is left after removing scope/filler words ("my store", "all", typos)."""
     return not _leftover_tokens(message)
-
-
-def wants_real_image_for_product(message: str | None) -> bool:
-    return classify_image_intent(message) == "generate" and not is_bulk_image_scope(message)
-
-
-def wants_real_images_for_catalog(message: str | None) -> bool:
-    return classify_image_intent(message) == "generate" and is_bulk_image_scope(message)

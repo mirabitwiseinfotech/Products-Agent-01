@@ -66,45 +66,6 @@ def invalidate_audit_cache_for_product(saved_product: dict, resolved_store: str)
                     {"$set": {**summarize_catalog_results(_doc["results"]), "stale": False, "updated_at": _now}},
                 )
         return
-        now = datetime.now(timezone.utc)
-        audit_collection.update_many(
-            {"store": resolved_store, "results.product_id": prod_id},
-            {
-                "$set": {
-                    "results.$[elem]": fresh_audit,
-                    "stale": True,
-                    "invalidated_at": now,
-                    "updated_at": now,
-                }
-            },
-            array_filters=[{"elem.product_id": prod_id}],
-        )
-        if hasattr(audit_collection, "find"):
-            for doc in list(audit_collection.find({"store": resolved_store, "results.product_id": prod_id})):
-                results_list = doc.get("results") or []
-                if results_list:
-                    summary = summarize_catalog_results(results_list)
-                    audit_collection.update_one(
-                        {"_id": doc["_id"]},
-                        {
-                            "$set": {
-                                **summary,
-                                "stale": False,
-                                "updated_at": now,
-                            }
-                        },
-                    )
-        audit_collection.update_many(
-            {"store": resolved_store, "products.id": prod_id},
-            {
-                "$set": {
-                    "products.$[elem]": fresh_audit,
-                    "stale": True,
-                    "updated_at": now,
-                }
-            },
-            array_filters=[{"elem.id": prod_id}],
-        )
     except Exception:
         pass
 

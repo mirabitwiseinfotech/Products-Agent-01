@@ -103,11 +103,6 @@ def classify_keyword_intents(keyword: str, *, country: str = "IN") -> list[str]:
     return intents
 
 
-def classify_keyword_intent(keyword: str, *, country: str = "IN") -> str:
-    """Return the primary search intent for a keyword."""
-    return classify_keyword_intents(keyword, country=country)[0]
-
-
 def _strip_trends_prefix(raw_text: str) -> str:
     text = (raw_text or "").lstrip()
     if text.startswith(")]}'"):
