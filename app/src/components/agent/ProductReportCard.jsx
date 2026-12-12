@@ -173,7 +173,11 @@ function BulkReportView({ data, onProductReport, onSendMessage }) {
   const breakdownContentTypes = ['text', 'text', 'text', 'numeric', 'text']
 
   const breakdownRows = products.map((prod) => {
-    const rawId = prod.numeric_id || (prod.product_id ? String(prod.product_id).split('/').pop() : '—')
+    const rawId =
+      prod.numeric_id ||
+      prod.numeric_product_id ||
+      (prod.product_id ? String(prod.product_id).split('/').pop() : '') ||
+      (prod.id ? String(prod.id).split('/').pop() : '—')
     const title = prod.product_title || prod.title || 'Product'
     const score = prod.readiness_score !== undefined ? Math.round(prod.readiness_score) : 0
     const issues = prod.confirmed_issues || prod.missing_fields || []
@@ -321,7 +325,15 @@ function IndividualReportView({ data, onSendMessage }) {
   const audit = data.audit || data || {}
   const fields = audit.fields || {}
   const productTitle = audit.product_title || data.product_title || 'Product'
-  const rawId = audit.numeric_id || data.numeric_id || (audit.product_id ? String(audit.product_id).split('/').pop() : '—')
+  const rawId =
+    audit.numeric_id ||
+    data.numeric_id ||
+    audit.numeric_product_id ||
+    data.numeric_product_id ||
+    (audit.product_id ? String(audit.product_id).split('/').pop() : '') ||
+    (data.product_id ? String(data.product_id).split('/').pop() : '') ||
+    (audit.id ? String(audit.id).split('/').pop() : '') ||
+    (data.id ? String(data.id).split('/').pop() : '—')
   const altProductId = rawId && rawId !== '—' ? rawId : null
   const readinessScore = audit.readiness_score !== undefined ? Math.round(audit.readiness_score) : (data.readiness_score !== undefined ? Math.round(data.readiness_score) : 0)
   const isComplete = audit.is_complete ?? data.is_complete ?? false
@@ -410,7 +422,7 @@ function IndividualReportView({ data, onSendMessage }) {
 
   const handleFixAllIssues = async () => {
     if (!onSendMessage) return
-    const pid = /^\d+$/.test(String(rawId)) ? String(rawId) : ''
+    const pid = altProductId && /^\d+$/.test(String(altProductId)) ? String(altProductId) : ''
     const opts = pid ? { scope: 'specific_product', product_ids: [pid] } : undefined
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     await Promise.resolve(onSendMessage(`Fix all issues for ${productTitle}`, opts))

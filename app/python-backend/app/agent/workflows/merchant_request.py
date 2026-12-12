@@ -1424,6 +1424,7 @@ async def run_merchant_request(
     if (
         active_task
         and not explicit_product_match
+        and not raw_product_ids
         and not explicit_product_id_in_message
         and intent not in {
             "product_request",
@@ -1606,11 +1607,13 @@ async def run_merchant_request(
         elif scope == "specific_product" and product_ids:
             plan["product_id"] = product_ids[0]
             plan["selected_product_ids"] = [product_ids[0]]
-            plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
+            if not plan.get("resolved_products"):
+                plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
             plan["requires_research"] = False
         elif scope == "selected_products" and product_ids:
             plan["selected_product_ids"] = product_ids
-            plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
+            if not plan.get("resolved_products") or len(plan["resolved_products"]) != len(product_ids):
+                plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
             plan["requires_research"] = False
 
     if target_fields:
@@ -1722,11 +1725,13 @@ async def run_merchant_request(
         elif scope == "specific_product" and product_ids:
             plan["product_id"] = product_ids[0]
             plan["selected_product_ids"] = [product_ids[0]]
-            plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
+            if not plan.get("resolved_products"):
+                plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
             plan["requires_research"] = False
         elif scope == "selected_products" and product_ids:
             plan["selected_product_ids"] = product_ids
-            plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
+            if not plan.get("resolved_products") or len(plan["resolved_products"]) != len(product_ids):
+                plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
             plan["requires_research"] = False
 
     if target_fields:
@@ -1757,7 +1762,7 @@ async def run_merchant_request(
     elif product_id_in_message:
         plan["product_id"] = product_id_in_message.group(1)
         plan["scope"] = "specific_product"
-    elif not refers_to_saved_selection and (product_names or (
+    elif not raw_product_ids and not refers_to_saved_selection and (product_names or (
         plan.get("scope") == "specific_product"
         or plan.get("task_type") in {"inspect_product", "product_suggestions"}
     )):
@@ -2022,6 +2027,7 @@ async def run_merchant_request(
         and plan.get("task_type") != "compare_products"
         and plan.get("scope") != "all_products"
         and not explicit_product_match
+        and not raw_product_ids
         and not explicit_product_id_in_message
     )
     if implicit_product_context and not candidate_reference:
