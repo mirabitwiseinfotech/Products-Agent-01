@@ -105,23 +105,32 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
   const applyProposalResult = (data) => {
     setProposals(data.proposals || []);
     setSelected(new Set((data.proposals || []).map((p) => p.id)));
-    setWarnings((prev) => [...new Set([...prev, ...(data.warnings || [])])]);
+    const hasProviderFailures = Boolean(data.auditSummary?.failedCount) || (data.statuses || []).some(
+      (s) => s.statusCode === "generation_failed",
+    );
+    const filteredWarnings = (data.warnings || []).filter(
+      (w) => hasProviderFailures || !String(w || "").startsWith("No AI text was produced"),
+    );
+    setWarnings((prev) => [...new Set([...prev, ...filteredWarnings])]);
     setAuditSummary(data.auditSummary || null);
     const hasCatLookupErr = (data.statuses || []).some(
       (s) => s.statusCode === "lookup_failed" || (s.kept || []).some((k) => k.field === "category" && String(k.reason || "").toLowerCase().includes("lookup failed")),
     );
     setNeedsCategoryRetry(hasCatLookupErr);
     const count = (data.proposals || []).length;
+    const alreadyGoodCount = data.auditSummary?.alreadyCompleteCount ?? 0;
     setNotice(
       count
         ? { tone: "success", title: `Done: ${count} proposals ready` }
-        : { tone: "info", title: "Nothing to change", text: "No proposals were generated - the selected fields already look good." },
+        : !hasProviderFailures
+          ? { tone: "info", title: `Nothing to change - ${alreadyGoodCount} products already look good` }
+          : { tone: "info", title: "Nothing to change", text: "No proposals were generated - check the warnings below for details." },
     );
   };
 
   const clearSavedJob = () => {
     if (storageKey && typeof window !== "undefined") {
-      try { window.sessionStorage.removeItem(storageKey); } catch {}
+      try { window.sessionStorage.removeItem(storageKey); } catch { }
     }
   };
 
@@ -149,7 +158,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
   useEffect(() => {
     if (!storageKey || typeof window === "undefined") return;
     let saved = null;
-    try { saved = window.sessionStorage.getItem(storageKey); } catch {}
+    try { saved = window.sessionStorage.getItem(storageKey); } catch { }
     if (!saved) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -168,7 +177,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
       } else if (!st?.gatewayTimeout) {
         clearSavedJob();
       }
-    })().catch(() => {});
+    })().catch(() => { });
     return () => ctrl.abort();
   }, [storageKey]);
 
@@ -267,7 +276,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
     setSelected(new Set());
     const { verified, verification_required: needsCheck, failed } = data.summary;
     setNotice({
-      tone: failed || needsCheck ? "warning" : "success",
+      tone: failed || needsCheck ? "success" : "success",
       title: "Shopify update finished",
       text: `${verified} saved & verified, ${needsCheck} need verification, ${failed} failed.`,
     });
@@ -393,25 +402,25 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
       const needAlt = selectedProductFields.includes("altText");
       const slimProducts = includeProducts
         ? products.map((p) => ({
-            id: p.id,
-            title: p.title,
-            handle: p.handle,
-            productType: p.productType,
-            vendor: p.vendor,
-            tags: p.tags,
-            descriptionHtml: needDesc ? p.descriptionHtml : "",
-            seoTitle: p.seoTitle,
-            seoDescription: p.seoDescription,
-            category: p.category,
-            hasImages: p.hasImages,
-            imageMediaId: p.imageMediaId,
-            altText: p.altText,
-            media: needAlt
-              ? (p.media || [])
-              : (p.media || []).slice(0, 3).map((m) => ({ mediaId: m.mediaId, url: "", alt: m.alt || "", position: m.position || 1 })),
-            collectionIds: p.collectionIds,
-            collectionTitles: p.collectionTitles,
-          }))
+          id: p.id,
+          title: p.title,
+          handle: p.handle,
+          productType: p.productType,
+          vendor: p.vendor,
+          tags: p.tags,
+          descriptionHtml: needDesc ? p.descriptionHtml : "",
+          seoTitle: p.seoTitle,
+          seoDescription: p.seoDescription,
+          category: p.category,
+          hasImages: p.hasImages,
+          imageMediaId: p.imageMediaId,
+          altText: p.altText,
+          media: needAlt
+            ? (p.media || [])
+            : (p.media || []).slice(0, 3).map((m) => ({ mediaId: m.mediaId, url: "", alt: m.alt || "", position: m.position || 1 })),
+          collectionIds: p.collectionIds,
+          collectionTitles: p.collectionTitles,
+        }))
         : [];
 
       const clientRequestId = (typeof crypto !== "undefined" && crypto.randomUUID)
@@ -466,7 +475,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
       if (startRes?.jobId) {
         pollRetriesRef.current = 0;
         if (storageKey && typeof window !== "undefined") {
-          try { window.sessionStorage.setItem(storageKey, startRes.jobId); } catch {}
+          try { window.sessionStorage.setItem(storageKey, startRes.jobId); } catch { }
         }
         setJobId(startRes.jobId);
         setJobProgress({

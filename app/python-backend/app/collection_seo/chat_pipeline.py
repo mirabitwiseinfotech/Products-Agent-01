@@ -517,7 +517,7 @@ async def _generate_product(
 ) -> Dict[str, Any]:
     from .proposal_service import _differs
 
-    out: Dict[str, Any] = {"rows": [], "kept": [], "warnings": []}
+    out: Dict[str, Any] = {"rows": [], "kept": [], "warnings": [], "already_complete_text": False, "provider_error": False}
     text_fields = [f for f in wanted if f in TEXT_FIELDS]
     targets = []
     if "descriptionHtml" in text_fields:
@@ -543,9 +543,15 @@ async def _generate_product(
                 seo_mode="standard",
             )
         except Exception as exc:
-            log.warning("%s generation failed product=%s: %s", TAG, p.title, exc)
-            reason = str(exc) if isinstance(exc, ValueError) else "Generation failed (%s)" % type(exc).__name__
-            out["kept"] += [{"field": f, "label": LABELS[f], "reason": clip(reason, 240)} for f in text_fields]
+            msg = str(exc) or ""
+            if isinstance(exc, ValueError) and "no safe field changes can be prepared" in msg.lower():
+                out["already_complete_text"] = True
+            else:
+                log.warning("%s generation failed product=%s: %s", TAG, p.title, exc)
+                out["provider_error"] = True
+                reason = msg if isinstance(exc, ValueError) else "Generation failed (%s)" % type(exc).__name__
+                out["kept"] += [{"field": f, "label": LABELS[f], "reason": clip(reason, 240)} for f in text_fields]
+                out["warnings"].append("Product '%s': %s." % (p.title, clip(reason, 240)))
         if prep and prep.get("status") == "needs_information":
             out["kept"] += [{"field": f, "label": LABELS[f], "reason": clip(str(prep.get("reason") or "More product information is needed."), 240)} for f in text_fields]
             prep = None
@@ -931,6 +937,7 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
         c_lookup_warnings: List[str] = []
         c_failed_products: List[Dict[str, str]] = []
         c_ai_used = False
+        c_has_provider_error = False
         group = groups[c.id]
         cm = col_meta.get(c.id, {"totalProducts": len(group), "productsAudited": len(group), "alreadyComplete": 0, "needingByField": {}})
 
@@ -1106,6 +1113,7 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
 
                 for (p, product, wanted, status, category_result), out in zip(entries, outs):
                     if isinstance(out, BaseException):
+                        c_has_provider_error = True
                         reason = "timed out after %ds - run it again" % PRODUCT_TIMEOUT if isinstance(out, asyncio.TimeoutError) else "failed (%s)" % type(out).__name__
                         status.update(state="needs_attention", statusCode="generation_failed", label="Needs attention: " + reason)
                         c_warnings.append("Product '%s': %s." % (p.title, reason))
@@ -1114,11 +1122,20 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                     out_rows = out.get("rows") or []
                     out_kept = out.get("kept") or []
                     c_ai_used = c_ai_used or bool(out_rows)
+                    c_has_provider_error = c_has_provider_error or bool(out.get("provider_error"))
                     c_proposals.extend(out_rows)
                     c_warnings.extend(out.get("warnings") or [])
                     status["kept"].extend(out_kept)
                     if out_rows:
                         status.update(statusCode="completed")
+                    elif out.get("provider_error"):
+                        status.update(state="needs_attention", statusCode="generation_failed",
+                                      label="Needs attention: " + "; ".join(
+                                          "%s - %s" % (k.get("label") or k.get("field") or "Item", k.get("reason") or "")
+                                          for k in status["kept"][:3] if isinstance(k, dict)
+                                      ))
+                    elif out.get("already_complete_text") and not status["kept"]:
+                        status.update(state="already_good", statusCode="already_complete", label="Already good")
                     elif status["kept"]:
                         status.update(state="needs_attention", statusCode="review_required",
                                       label="Needs attention: " + "; ".join(
@@ -1132,6 +1149,7 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                         data = await _collection_text(c, group, kw, list(c_needed), req.instructions)
                     except Exception as exc:
                         log.warning("%s collection text failed collection=%s: %s", TAG, c.title, exc)
+                        c_has_provider_error = True
                         data = {}
                         c_warnings.append("Collection text for '%s' could not be generated (%s)." % (c.title, type(exc).__name__))
                     new_seo = {
@@ -1192,14 +1210,17 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
             "productsProcessed": len(entries), "proposalsGenerated": len(c_proposals),
             "lookupWarnings": c_lookup_warnings, "failedProducts": c_failed_products,
         }
-        return {"proposals": c_proposals, "warnings": c_warnings, "statuses": c_statuses, "summary": c_summary, "ai_used": c_ai_used, "collection_stat": col_stat}
+        return {"proposals": c_proposals, "warnings": c_warnings, "statuses": c_statuses, "summary": c_summary, "ai_used": c_ai_used, "has_provider_error": c_has_provider_error, "collection_stat": col_stat}
 
     col_results = await asyncio.gather(*[_process_collection(c) for c in req.collections], return_exceptions=True)
+    has_provider_error = False
     for c, col_res in zip(req.collections, col_results):
         if isinstance(col_res, BaseException):
+            has_provider_error = True
             warnings.append("Collection '%s' failed (%s)." % (c.title, type(col_res).__name__))
             continue
         ai_used = ai_used or bool(col_res.get("ai_used"))
+        has_provider_error = has_provider_error or bool(col_res.get("has_provider_error"))
         proposals.extend(col_res.get("proposals") or [])
         warnings.extend(col_res.get("warnings") or [])
         statuses.extend(col_res.get("statuses") or [])
@@ -1208,7 +1229,7 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
             collection_stats.append(col_res["collection_stat"])
 
     text_generation_requested = bool(c_fields or any(field in FIELD_MAP for field in selected))
-    if text_generation_requested and not ai_used:
+    if text_generation_requested and not ai_used and has_provider_error:
         warnings.append("No AI text was produced - check the Gemini key/quota and the backend log.")
     audit_summary = {
         "totalUniqueProducts": pre["total_unique_products"],
