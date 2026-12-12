@@ -57,14 +57,17 @@ function getFieldIcon(field) {
 
 function getFieldLabel(field) {
   const f = typeof field === 'string' ? field.toLowerCase() : ''
+  if (!f || f === 'combined') return null
   if (f.includes('category')) return 'Category'
-  if (f.includes('alt')) return 'Alt text'
+  if (f.includes('alt')) return 'Alt Text'
   if (f.includes('producttype') || f.includes('product_type')) return 'Product type'
+  if (f === 'generated_image') return 'Image'
   if (f.includes('image') || f.includes('media')) return 'Media'
   if (f.includes('seo')) return 'SEO'
   if (f.includes('tag')) return 'Tags'
   if (f.includes('title')) return 'Title'
-  return 'Description'
+  if (f.includes('description')) return 'Description'
+  return null
 }
 
 /**
@@ -362,7 +365,7 @@ export function PendingProposalsPanel({
               proposal.improvement_type ||
               (proposal.proposed_updates && typeof proposal.proposed_updates === 'object'
                 ? Object.keys(proposal.proposed_updates)[0]
-                : 'description')
+                : '')
 
             const imgUrl = resolveImageUrl(proposal)
             // Show the fields the proposal really changes (proposed_updates) before
@@ -370,10 +373,19 @@ export function PendingProposalsPanel({
             const fieldBadges = (() => {
               const u = proposal.proposed_updates
               const keys = u && typeof u === 'object' && !Array.isArray(u) ? Object.keys(u) : []
+              const realKeys = [...keys]
+              if (proposal.category_proposal) realKeys.push('category_proposal')
+              if (proposal.generated_image) realKeys.push('generated_image')
+              if (Array.isArray(proposal.alt_text_proposals) && proposal.alt_text_proposals.length > 0) {
+                realKeys.push('alt_text_proposals')
+              }
+              const candidates = realKeys.length > 0
+                ? realKeys
+                : (proposal.proposed_description ? ['description'] : [field])
               const out = []
-              for (const k of keys.length ? keys : [field]) {
+              for (const k of candidates) {
                 const label = getFieldLabel(k)
-                if (!out.some((b) => b.label === label)) out.push({ key: k, label })
+                if (label && !out.some((b) => b.label === label)) out.push({ key: k, label })
               }
               return out
             })()

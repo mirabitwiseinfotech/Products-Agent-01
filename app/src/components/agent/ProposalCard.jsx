@@ -67,7 +67,9 @@ function ProposalCardInner({
   const genStatus = (proposal.status || '').toLowerCase()
 
   // Never render an approval card when there are no safe proposed field updates
-  if ((targetFields.length === 0 && !generatedImage) || approval === 'needs_information' || lifecycle === 'needs_information') {
+  const hasCategoryProposal = Boolean(proposal.category_proposal)
+  const hasAltTextProposals = Array.isArray(proposal.alt_text_proposals) && proposal.alt_text_proposals.length > 0
+  if ((targetFields.length === 0 && !generatedImage && !hasCategoryProposal && !hasAltTextProposals) || approval === 'needs_information' || lifecycle === 'needs_information') {
     return null
   }
 
@@ -1003,10 +1005,15 @@ function ProposalCardInner({
           )}
 
           {/* 6. Unified Fix All extras: Shopify category and image alt text (applied by the same approval) */}
-          {(proposal.category_proposal?.proposed?.fullName || (proposal.alt_text_proposals || []).length > 0) && (
+          {(() => {
+            const catProposedName =
+              proposal.category_proposal?.proposed?.fullName ||
+              proposal.category_proposal?.proposed?.name ||
+              (typeof proposal.category_proposal?.proposed === 'string' ? proposal.category_proposal.proposed : '')
+            return (catProposedName || (proposal.alt_text_proposals || []).length > 0) && (
             <Box background="bg-surface-secondary" padding="200" borderRadius="100">
               <BlockStack gap="200">
-                {proposal.category_proposal?.proposed?.fullName && (
+                {catProposedName && (
                   <BlockStack gap="100">
                     <InlineStack align="space-between" blockAlign="center" wrap>
                       <Text variant="headingXs" as="h4">Product Category</Text>
@@ -1019,7 +1026,7 @@ function ProposalCardInner({
                         <strong>Current:</strong> {proposal.category_proposal.current?.fullName || 'Uncategorized'}
                       </Text>
                       <Text variant="bodySm" as="p">
-                        <strong>Proposed:</strong> {proposal.category_proposal.proposed.fullName}
+                        <strong>Proposed:</strong> {catProposedName}
                       </Text>
                     </InlineGrid>
                     {proposal.category_proposal.reason && (
@@ -1029,8 +1036,8 @@ function ProposalCardInner({
                     )}
                   </BlockStack>
                 )}
-                {(proposal.alt_text_proposals || []).map((altProposal) => (
-                  <BlockStack gap="100" key={altProposal.proposal_id}>
+                {(proposal.alt_text_proposals || []).map((altProposal, altIdx) => (
+                  <BlockStack gap="100" key={altProposal.proposal_id || altIdx}>
                     <InlineStack align="space-between" blockAlign="center" wrap>
                       <Text variant="headingXs" as="h4">Image Alt Text</Text>
                       <Badge tone={(proposal.extras_result?.alt_text || []).some((r) => r.verified) ? 'success' : 'attention'}>
@@ -1051,7 +1058,8 @@ function ProposalCardInner({
                 ))}
               </BlockStack>
             </Box>
-          )}
+            )
+          })()}
 
           {(proposal.extras_notes || []).length > 0 && isPending && (
             <Banner tone="info">

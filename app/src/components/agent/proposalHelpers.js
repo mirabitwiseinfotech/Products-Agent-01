@@ -211,6 +211,16 @@ export function extractProposalPreview(proposal) {
   if (proposal.reason) return normalizePreviewText(proposal.reason)
   if (proposal.message) return normalizePreviewText(proposal.message)
 
+  // Priority 5: Category proposal (only when no preview exists above)
+  if (proposal.category_proposal && typeof proposal.category_proposal === 'object') {
+    const catVal =
+      proposal.category_proposal.proposed?.fullName ||
+      proposal.category_proposal.proposed?.name ||
+      proposal.category_proposal.proposed
+    const catText = normalizePreviewText(catVal)
+    if (catText) return `Category: ${catText}`
+  }
+
   return normalizePreviewText(proposal)
 }
 
@@ -296,6 +306,8 @@ export function resolveImageUrl(proposal) {
     proposal.featuredImage ||
     proposal.current_values?.media?.url ||
     proposal.proposed_updates?.media?.url ||
+    proposal.generated_image?.shopify_image_url ||
+    proposal.generated_image?.image_url ||
     ''
 
   if (typeof candidate === 'string') {
