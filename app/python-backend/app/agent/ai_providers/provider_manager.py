@@ -332,8 +332,6 @@ class ProviderManager:
                         else result
                     )
 
-                if soonest_model and failure["category"] == "model_not_found":
-                    _disable_model(soonest_provider, soonest_model)
                 failures.append(failure)
 
                 if key and failure["category"] == "invalid_key":
