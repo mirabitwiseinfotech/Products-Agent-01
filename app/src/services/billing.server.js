@@ -118,8 +118,9 @@ function toView({ sub, plan, record }) {
 
 // Display only: credits the Python backend recorded for platform-key AI usage this period.
 const usageCache = new Map();
+const inFlightCredits = new Map();
 
-async function recordedPlatformCredits(admin, installationId, periodEnd) {
+async function recordedPlatformCredits(admin, installationId, periodEnd, planKey) {
   const hit = usageCache.get(installationId);
   if (hit && Date.now() - hit.at < 15000) return hit.used;
   try {
@@ -128,16 +129,30 @@ async function recordedPlatformCredits(admin, installationId, periodEnd) {
     if (!shop) return null;
     const base = (process.env.PYTHON_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
     const start = new Date(periodEnd).getTime() - 30 * 24 * 60 * 60 * 1000;
+    const since = new Date(start).toISOString();
     const days = Math.min(31, Math.max(1, Math.ceil((Date.now() - start) / 86400000)));
-    const res = await fetch(`${base}/api/v1/ai-usage/period-credits?days=${days}&since=${new Date(start).toISOString()}`, {
-      headers: { Accept: "application/json", "X-Shop-Domain": shop },
-      signal: AbortSignal.timeout(2500),
-    });
-    if (!res.ok) return null;
-    const used = Number((await res.json()).credits_used);
-    if (!Number.isFinite(used)) return null;
-    usageCache.set(installationId, { at: Date.now(), used });
-    return used;
+    const qs = new URLSearchParams({ days: String(days), since });
+    const key = `${shop}|${planKey || ""}|${qs.toString()}`;
+    if (inFlightCredits.has(key)) {
+      return await inFlightCredits.get(key);
+    }
+    const reqPromise = (async () => {
+      try {
+        const res = await fetch(`${base}/api/v1/ai-usage/period-credits?${qs.toString()}`, {
+          headers: { Accept: "application/json", "X-Shop-Domain": shop },
+          signal: AbortSignal.timeout(2500),
+        });
+        if (!res.ok) return null;
+        const used = Number((await res.json()).credits_used);
+        if (!Number.isFinite(used)) return null;
+        usageCache.set(installationId, { at: Date.now(), used });
+        return used;
+      } finally {
+        inFlightCredits.delete(key);
+      }
+    })();
+    inFlightCredits.set(key, reqPromise);
+    return await reqPromise;
   } catch (e) {
     console.error("[billing] recorded usage unavailable:", e.message);
     return null;
@@ -147,7 +162,7 @@ async function recordedPlatformCredits(admin, installationId, periodEnd) {
 export async function getBillingState(admin) {
   const state = await loadState(admin);
   const view = toView(state);
-  const used = await recordedPlatformCredits(admin, state.installationId, state.record.periodEnd);
+  const used = await recordedPlatformCredits(admin, state.installationId, state.record.periodEnd, state.plan.key);
   if (used !== null) {
     view.credits.remaining = Math.max(0, Math.floor(state.plan.credits - used));
   }

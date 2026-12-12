@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFetcher } from "react-router";
 import {
   Badge, BlockStack, Banner, InlineGrid, InlineStack, Select, Spinner, Text,
@@ -41,29 +41,56 @@ function Empty({ children }) {
 export default function AiUsageTable({ plans = [], currentPlanKey }) {
   const fetcher = useFetcher();
   const [days, setDays] = useState("30");
+  const inFlightRef = useRef(false);
+  const pendingRef = useRef(false);
+  const loadRef = useRef(null);
 
   useEffect(() => {
     const load = () => {
-      const tzOffset = new Date().getTimezoneOffset();
-      fetcher.load(`/app/ai-usage?days=${days}&tz_offset=${tzOffset}`);
+      if (inFlightRef.current) {
+        pendingRef.current = true;
+        return;
+      }
+      inFlightRef.current = true;
+      const qs = new URLSearchParams({
+        days,
+        tz_offset: String(new Date().getTimezoneOffset()),
+      });
+      fetcher.load(`/app/ai-usage?${qs.toString()}`);
     };
+    loadRef.current = load;
     load();
     const id = setInterval(() => {
       if (document.visibilityState === "visible") load();
-    }, 10000);
+    }, 60000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") load();
+    };
     const onUsageUpdated = () => load();
     const onStorage = (e) => {
       if (e.key === "ai_usage_last_updated") load();
     };
+    document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("ai-usage-updated", onUsageUpdated);
     window.addEventListener("storage", onStorage);
     return () => {
       clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("ai-usage-updated", onUsageUpdated);
       window.removeEventListener("storage", onStorage);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days]);
+
+  useEffect(() => {
+    if (fetcher.state === "idle" && inFlightRef.current) {
+      inFlightRef.current = false;
+      if (pendingRef.current) {
+        pendingRef.current = false;
+        loadRef.current?.();
+      }
+    }
+  }, [fetcher.state]);
 
   const data = fetcher.data;
   const loading = !data && fetcher.state !== "idle";
