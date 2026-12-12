@@ -162,14 +162,24 @@ async def _regenerate_short_field(
         spec = (
             f"Write ONE Shopify SEO title (30-60 characters) for '{product_title}' "
             f"(brand: '{vendor or 'N/A'}') that naturally includes {count_phrase} "
-            f"of these exact keywords: {kw_list}.{omit_note} Return JSON: {{\"seo_title_suggestion\": \"...\"}}"
+            f"of these exact keywords: {kw_list}.{omit_note} "
+            f"Keep '{product_title}' as one unbroken phrase (keywords before or after, never inside; if too long to fit, shorten using whole words in their original order). "
+            "Do not stack keywords side by side; join them into a readable phrase or leave one out. "
+            "Do not say indoor or outdoor unless the product facts say so, and never both. "
+            "Never use internal wording such as 'verified'. "
+            "If a keyword does not read naturally, leave it out. "
+            "Return JSON: {\"seo_title_suggestion\": \"...\"}"
         )
     elif field_key == "seo_description_suggestion":
         spec = (
             f"Write ONE complete Shopify meta description (120-155 characters, ending with a period) "
             f"for '{product_title}' (brand: '{vendor or 'N/A'}') that naturally includes {count_phrase} "
             f"of these exact keywords: {kw_list}.{omit_note} Include an action verb (Shop, Buy, Discover). "
-            f"Return JSON: {{\"seo_description_suggestion\": \"...\"}}"
+            f"Keep '{product_title}' as one unbroken phrase (keywords before or after, never inside). "
+            "Do not say indoor or outdoor unless the product facts say so, and never both. "
+            "Never use internal wording such as 'verified'. "
+            "If a keyword does not read naturally, leave it out. "
+            "Return JSON: {\"seo_description_suggestion\": \"...\"}"
         )
     elif field_key == "product_description_suggestion":
         spec = (
@@ -206,6 +216,7 @@ def validate_seo_proposal(
     primary_keyword: str,
     facts_corpus: str = "",
     identity_profile: dict[str, Any] | None = None,
+    product_title: str = "",
 ) -> tuple[bool, list[str]]:
     """
     Phase 5 SEO validation:
@@ -249,6 +260,47 @@ def validate_seo_proposal(
     for claim in _UNSUPPORTED_COMMERCIAL_CLAIMS:
         if claim in combined_l and claim not in corpus_l:
             errors.append(f"Unsupported claim '{claim}' is not verified in Shopify product data.")
+
+    clean_prod = re.sub(r"\s+", " ", (product_title or "").strip())
+    if clean_prod:
+        prod_l = clean_prod.casefold()
+        prod_words = re.findall(r"[a-z0-9]+", prod_l)
+        if needs_title and seo_title:
+            t_norm = re.sub(r"\s+", " ", seo_title.strip()).casefold()
+            if len(clean_prod) <= 40:
+                if prod_l not in t_norm:
+                    errors.append(f"Product name '{clean_prod}' must appear as one unbroken phrase in seo_title.")
+            elif prod_words:
+                t_words = re.findall(r"[a-z0-9]+", t_norm)
+                matched_in_order = 0
+                idx = 0
+                for tw in t_words:
+                    while idx < len(prod_words) and prod_words[idx] != tw:
+                        idx += 1
+                    if idx < len(prod_words):
+                        matched_in_order += 1
+                        idx += 1
+                if matched_in_order < min(2, len(prod_words)):
+                    errors.append(f"seo_title must keep whole words from '{clean_prod}' in their original order.")
+        if needs_description and seo_description and len(clean_prod) <= 55 and len(prod_words) >= 2:
+            d_norm = re.sub(r"\s+", " ", seo_description.strip()).casefold()
+            d_words = set(re.findall(r"[a-z0-9]+", d_norm))
+            if all(w in d_words for w in prod_words) and prod_l not in d_norm:
+                errors.append(f"Product name '{clean_prod}' must not be split in seo_description.")
+
+    if re.search(r"\bverified\b", combined_l) and not re.search(r"\bverified\b", (product_title or "").casefold()):
+        errors.append("Customer-facing SEO text must not contain internal wording such as 'verified'.")
+
+    has_indoor_src = bool(re.search(r"\bindoor\b", corpus_l))
+    has_outdoor_src = bool(re.search(r"\boutdoor\b", corpus_l))
+    has_indoor_out = bool(re.search(r"\bindoor\b", combined_l))
+    has_outdoor_out = bool(re.search(r"\boutdoor\b", combined_l))
+    if has_indoor_out and has_outdoor_out:
+        errors.append("Generated SEO must not use both 'indoor' and 'outdoor'.")
+    elif has_indoor_out and not has_indoor_src:
+        errors.append("Generated SEO uses 'indoor' which is not in the product's title, description, or tags.")
+    elif has_outdoor_out and not has_outdoor_src:
+        errors.append("Generated SEO uses 'outdoor' which is not in the product's title, description, or tags.")
 
     if identity_profile is not None and identity_profile.get("supported_language", True) and needs_title and seo_title:
         qual_check = check_qualifiers_in_text(seo_title, identity_profile, field_name="seo_title")
@@ -541,6 +593,12 @@ class SeoGenerator:
                 f"- seo_description_suggestion: {_rules['meta_description'][0]}-{_rules['meta_description'][1]} keywords\n"
                 f"- product_description_suggestion: {_rules['description'][0]}-{_rules['description'][1]} keywords\n"
                 f"- suggested_tags: {_rules['tags'][0]}-{_rules['tags'][1]} keywords\n"
+                "STRICT SEO RULES:\n"
+                f"- Keep the product name '{title}' exactly as written, as one unbroken phrase. Keywords may go before or after it, never inside it. If the full product name cannot fit within the 60-character SEO title limit, use a shortened name made of whole words in their original order.\n"
+                "- In SEO titles, do not stack keywords side by side; join them into a readable phrase or leave one out.\n"
+                "- Do not say indoor or outdoor unless the product's own title, description, or tags say so, and never both.\n"
+                "- Never include internal wording such as 'verified' in customer-facing text.\n"
+                "- If a keyword does not read naturally, leave it out.\n"
             )
             if seo_mode == "trending":
                 prompt += (
@@ -633,6 +691,7 @@ class SeoGenerator:
                 primary_keyword=primary_kw,
                 facts_corpus=facts_corpus,
                 identity_profile=identity_profile,
+                product_title=title,
             )
             if not is_valid:  # unified-patch4: keep any field that is valid on its own
                 try:
@@ -647,6 +706,7 @@ class SeoGenerator:
                             primary_keyword=primary_kw,
                             facts_corpus=facts_corpus,
                             identity_profile=identity_profile,
+                            product_title=title,
                         )
                         if _ok_t:
                             _salv_title = candidate_title
@@ -661,6 +721,7 @@ class SeoGenerator:
                             primary_keyword=primary_kw,
                             facts_corpus=facts_corpus,
                             identity_profile=identity_profile,
+                            product_title=title,
                         )
                         if _ok_d:
                             _salv_desc = candidate_desc
@@ -810,6 +871,7 @@ class SeoGenerator:
                             primary_keyword=primary_kw,
                             facts_corpus=facts_corpus,
                             identity_profile=identity_profile,
+                            product_title=title,
                         )
                         if _ok_t and _within_improvement(_t_cnt, len(_matched_keywords(_cand_t, _all_target_kws)), _t_min, _t_max):
                             candidate_title = _cand_t
@@ -841,6 +903,7 @@ class SeoGenerator:
                             primary_keyword=primary_kw,
                             facts_corpus=facts_corpus,
                             identity_profile=identity_profile,
+                            product_title=title,
                         )
                         if _ok_d and _within_improvement(_m_cnt, len(_matched_keywords(_cand_d, _all_target_kws)), _m_min, _m_max):
                             candidate_desc = _cand_d
