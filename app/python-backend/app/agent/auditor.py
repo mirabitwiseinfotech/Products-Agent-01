@@ -138,12 +138,15 @@ def audit_product(product: dict) -> dict:
     )
 
     # 3. Shopify category
-    category_name = category.get("fullName")
+    from app.metafield_enrichment.category import is_uncategorized
+
+    _cat_missing = is_uncategorized(category)
+    category_name = "" if _cat_missing else (category.get("fullName") or category.get("name") or "")
 
     add_field(
         "category",
         category_name,
-        "Product category is missing." if not category_name else None,
+        "Product category is missing." if _cat_missing else None,
         "Suggest a suitable Shopify product category.",
     )
 

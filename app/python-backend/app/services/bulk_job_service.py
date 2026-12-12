@@ -451,9 +451,9 @@ class BulkJobService:
                 if x
             }
 
-            # Resolve shopify_client lazily for live eligibility recheck on subsequent batches
+            # Resolve shopify_client lazily for live eligibility recheck on all batches (including batch 1)
             live_client = shopify_client
-            if live_client is None and recheck_eligibility and prev_batch_number >= 1 and application_id and store:
+            if live_client is None and recheck_eligibility and application_id and store:
                 try:
                     from app.agent.confirmation import get_shopify_client_for_store
                     live_client = get_shopify_client_for_store(application_id, store)
@@ -768,6 +768,35 @@ class BulkJobService:
                     p_status = proposal.get("approval_status")
                     is_image = imp_type == "image" or tgt_fields == ["media"] or proposal.get("improvement_type") == "image"
 
+                    _prod_obj = item.get("product") or {}
+                    _prod_imgs = _prod_obj.get("images")
+                    has_existing_image = bool(
+                        proposal_summary.get("current_image_urls")
+                        or (isinstance(_prod_imgs, dict) and _prod_imgs.get("nodes"))
+                        or (isinstance(_prod_imgs, list) and _prod_imgs)
+                    )
+                    if (
+                        not is_image
+                        and not has_existing_image
+                        and (imp_type == "combined" or proposal.get("improvement_type") == "combined")
+                        and (proposal.get("generation_prompt") or proposal.get("prompt"))
+                        and not proposal.get("generated_image")
+                    ):
+                        try:
+                            from app.agent.workflows.image_generate_attach import attach_generated_image
+                            _gen_res = await attach_generated_image(
+                                proposal_summary,
+                                proposal,
+                                proposal_collection,
+                                store,
+                                message,
+                                force_generate=True,
+                            )
+                            if _gen_res:
+                                proposal_summary["is_read_only"] = False
+                        except Exception as _gen_exc:
+                            logger.warning("Combined bulk image generation skipped for %s: %s", pid, _gen_exc)
+
                     if is_image:
                         prompt_val = proposal.get("generation_prompt") or proposal.get("prompt")
                         if prompt_val and str(prompt_val).strip():
@@ -782,10 +811,11 @@ class BulkJobService:
                             proposal_summary["status"] = "failed"
                             proposal_summary["approval_status"] = "failed"
                             return ("failed", pid, proposal_summary)
-                    elif p_status == "pending" and (
+                    elif (p_status == "pending" or proposal_summary.get("generated_image")) and (
                         proposal.get("proposed_updates")
                         or proposal.get("category_proposal")
                         or proposal.get("alt_text_proposals")
+                        or proposal_summary.get("generated_image")
                     ):
                         return ("completed", pid, proposal_summary)
                     elif p_status in {"already_good", "completed"} or proposal.get("is_already_good"):
@@ -1038,7 +1068,7 @@ class BulkJobService:
                         obj_ids.append(ObjectId(pid))
                     except Exception:
                         pass
-                pending_cursor = proposal_collection.find({
+                pend_q: dict[str, Any] = {
                     "store": resolved_store,
                     "approval_status": "pending",
                     "$or": [
@@ -1046,17 +1076,25 @@ class BulkJobService:
                         {"_id": {"$in": str_ids}},
                         {"proposal_id": {"$in": str_ids}},
                     ],
-                })
+                }
+                if application_id:
+                    pend_q["$and"] = [
+                        {"$or": [{"application_id": application_id}, {"application_id": None}, {"application_id": {"$exists": False}}]}
+                    ]
+                pending_cursor = proposal_collection.find(pend_q)
                 pending_proposals = list(pending_cursor)
 
         approved_results = []
         failed_results = []
         skipped_results = []
+        image_results = []
         applied_count = 0
         already_applied_count = 0
         attempted = 0
         remaining_pending = 0
         started_at = time.monotonic()
+
+        from app.agent.proposals.image_apply import apply_generated_image_for_proposal
 
         for prop in pending_proposals:
             prop_id = str(prop["_id"])
@@ -1065,6 +1103,14 @@ class BulkJobService:
             imp_type = prop.get("improvement_type")
             is_read_only = bool(prop.get("is_read_only")) or (imp_type == "image")
             proposed_updates = prop.get("proposed_updates") or {}
+            cat_prop = prop.get("category_proposal")
+            has_pending_category = isinstance(cat_prop, dict) and bool(cat_prop.get("proposal_id"))
+            gen_img = prop.get("generated_image")
+            has_pending_image = (
+                isinstance(gen_img, dict)
+                and bool(gen_img.get("image_id"))
+                and gen_img.get("shopify_uploaded") is False
+            )
 
             requires_sep = bool(
                 prop.get("requires_separate_approval")
@@ -1080,8 +1126,8 @@ class BulkJobService:
                 })
                 continue
 
-            # Check if proposal has proposed updates or is read-only image prompt
-            if is_read_only or not proposed_updates:
+            # Check if proposal has proposed updates, a pending generated image, a pending category, or is read-only
+            if not has_pending_image and not has_pending_category and (is_read_only or not proposed_updates):
                 skipped_results.append({
                     "proposal_id": prop_id,
                     "product_id": prod_id,
@@ -1095,6 +1141,144 @@ class BulkJobService:
                 remaining_pending += 1
                 continue
             attempted += 1
+
+            # Category-only proposal: apply through unified_extras / apply_category_proposal
+            if has_pending_category and not proposed_updates and not has_pending_image:
+                try:
+                    from app.agent.unified_extras import apply_extras_for_proposal_id
+
+                    _extras = await apply_extras_for_proposal_id(
+                        prop_id, client=shopify_client, store=resolved_store, application_id=application_id
+                    )
+                    _cat_res = (_extras or {}).get("category") or {}
+                    if _cat_res.get("verified") is True:
+                        proposal_collection.update_one(
+                            {"_id": prop["_id"]},
+                            {"$set": {
+                                "approval_status": "approved",
+                                "lifecycle_status": "verified",
+                                "status": "verified",
+                                "extras_result": _extras,
+                            }},
+                        )
+                        applied_count += 1
+                        approved_results.append({
+                            "proposal_id": prop_id,
+                            "product_id": prod_id,
+                            "product_title": prod_title,
+                            "status": "approved",
+                            "verified": True,
+                            "extras_result": _extras,
+                        })
+                    else:
+                        err_msg = _cat_res.get("message") or "Category update could not be verified on Shopify."
+                        failed_results.append({
+                            "proposal_id": prop_id,
+                            "product_id": prod_id,
+                            "product_title": prod_title,
+                            "status": "failed",
+                            "verified": False,
+                            "error": err_msg,
+                        })
+                except Exception as exc:
+                    logger.error("Failed to apply category proposal %s: %s", prop_id, exc)
+                    failed_results.append({
+                        "proposal_id": prop_id,
+                        "product_id": prod_id,
+                        "product_title": prod_title,
+                        "status": "failed",
+                        "verified": False,
+                        "error": str(exc),
+                    })
+                continue
+
+            # Image-only (or image + category) proposal: apply each once, mark approved only if all applied items are verified
+            if has_pending_image and (is_read_only or not proposed_updates):
+                _img = await apply_generated_image_for_proposal(
+                    prop_id, shopify_client=shopify_client, shop_domain=resolved_store
+                )
+                _img_ok = isinstance(_img, dict) and _img.get("shopify_uploaded") is True
+                _extras = None
+                _cat_ok = True
+                if has_pending_category:
+                    try:
+                        from app.agent.unified_extras import apply_extras_for_proposal_id
+
+                        _extras = await apply_extras_for_proposal_id(
+                            prop_id, client=shopify_client, store=resolved_store, application_id=application_id
+                        )
+                        _cat_ok = bool(((_extras or {}).get("category") or {}).get("verified") is True)
+                    except Exception as _cat_exc:
+                        _extras = {"category": {"status": "failed", "verified": False, "message": str(_cat_exc)}}
+                        _cat_ok = False
+
+                if _img_ok:
+                    image_results.append({
+                        "proposal_id": prop_id,
+                        "product_id": prod_id,
+                        "product_title": prod_title,
+                        "status": "applied",
+                        "shopify_uploaded": True,
+                        "generated_image": _img,
+                    })
+                else:
+                    img_err = (
+                        (_img.get("upload_error") if isinstance(_img, dict) else None)
+                        or "Image upload to Shopify failed."
+                    )
+                    image_results.append({
+                        "proposal_id": prop_id,
+                        "product_id": prod_id,
+                        "product_title": prod_title,
+                        "status": "failed",
+                        "shopify_uploaded": False,
+                        "error": img_err,
+                        "generated_image": _img if isinstance(_img, dict) else gen_img,
+                    })
+
+                if _img_ok and _cat_ok:
+                    _set_fields = {"approval_status": "approved", "lifecycle_status": "verified", "status": "verified"}
+                    if _extras:
+                        _set_fields["extras_result"] = _extras
+                    proposal_collection.update_one({"_id": prop["_id"]}, {"$set": _set_fields})
+                    applied_count += 1
+                    approved_results.append({
+                        "proposal_id": prop_id,
+                        "product_id": prod_id,
+                        "product_title": prod_title,
+                        "status": "approved",
+                        "verified": True,
+                        "image_only": not has_pending_category,
+                        "generated_image": _img,
+                        **({"extras_result": _extras} if _extras else {}),
+                    })
+                else:
+                    err_parts = []
+                    if not _img_ok:
+                        err_parts.append(
+                            (_img.get("upload_error") if isinstance(_img, dict) else None)
+                            or "Image upload to Shopify failed."
+                        )
+                    if not _cat_ok:
+                        err_parts.append(
+                            ((_extras or {}).get("category") or {}).get("message")
+                            or "Category update could not be verified on Shopify."
+                        )
+                    if _extras:
+                        proposal_collection.update_one({"_id": prop["_id"]}, {"$set": {"extras_result": _extras}})
+                    failed_results.append({
+                        "proposal_id": prop_id,
+                        "product_id": prod_id,
+                        "product_title": prod_title,
+                        "status": "failed",
+                        "approval_status": "pending",
+                        "verified": False,
+                        "image_only": not has_pending_category,
+                        "error": " ".join(err_parts),
+                        "generated_image": _img if isinstance(_img, dict) else gen_img,
+                        **({"extras_result": _extras} if _extras else {}),
+                    })
+                continue
 
             try:
                 target_task_id = prop.get("task_id") or effective_task_id or task_id
@@ -1136,6 +1320,53 @@ class BulkJobService:
                 else:
                     applied_count += 1
 
+                _img_out = None
+                if has_pending_image:
+                    _img = await apply_generated_image_for_proposal(
+                        prop_id, shopify_client=shopify_client, shop_domain=resolved_store
+                    )
+                    if isinstance(_img, dict) and _img.get("shopify_uploaded") is True:
+                        _img_out = _img
+                        image_results.append({
+                            "proposal_id": prop_id,
+                            "product_id": prod_id,
+                            "product_title": prod_title,
+                            "status": "applied",
+                            "shopify_uploaded": True,
+                            "generated_image": _img,
+                        })
+                    else:
+                        err_msg = (
+                            (_img.get("upload_error") if isinstance(_img, dict) else None)
+                            or "Image upload to Shopify failed."
+                        )
+                        _img_out = _img if isinstance(_img, dict) else gen_img
+                        image_results.append({
+                            "proposal_id": prop_id,
+                            "product_id": prod_id,
+                            "product_title": prod_title,
+                            "status": "failed",
+                            "shopify_uploaded": False,
+                            "error": err_msg,
+                            "generated_image": _img_out,
+                        })
+
+                _extras_out = None
+                if has_pending_category or prop.get("alt_text_proposals"):
+                    try:
+                        from app.agent.unified_extras import apply_extras_for_proposal_id
+
+                        _extras_out = await apply_extras_for_proposal_id(
+                            prop_id, client=shopify_client, store=resolved_store, application_id=application_id
+                        )
+                        if _extras_out:
+                            proposal_collection.update_one(
+                                {"_id": prop["_id"]},
+                                {"$set": {"extras_result": _extras_out}},
+                            )
+                    except Exception as exc:
+                        logger.warning("Bulk extras apply failed for %s: %s", prop_id, exc)
+
                 approved_results.append({
                     "proposal_id": prop_id,
                     "product_id": prod_id,
@@ -1143,6 +1374,12 @@ class BulkJobService:
                     "status": "approved",
                     "verified": True,
                     "idempotent": is_idempotent,
+                    **({"generated_image": _img_out} if _img_out else {}),
+                    **({"extras_result": _extras_out} if _extras_out else {}),
+                    **({"updated_product": res["product"]} if isinstance(res, dict) and res.get("product") else {}),
+                    **({"field_results": res["field_results"]} if isinstance(res, dict) and res.get("field_results") else {}),
+                    **({"verified_score": res["verified_score"]} if isinstance(res, dict) and res.get("verified_score") else {}),
+                    **({"previous_score": res["previous_score"]} if isinstance(res, dict) and res.get("previous_score") else {}),
                 })
             except Exception as exc:
                 logger.error("Failed to approve proposal %s: %s", prop_id, exc)
@@ -1177,6 +1414,7 @@ class BulkJobService:
             "failed_proposals": failed_results,
             "skipped": skipped_results,
             "skipped_proposals": skipped_results,
+            "image_results": image_results,
         }
 
     @classmethod

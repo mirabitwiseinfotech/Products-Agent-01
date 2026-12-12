@@ -232,6 +232,13 @@ def aggregate_bulk_report(
             "action_label": "Improve Titles",
             "default_action": "Refine product titles to be clear, descriptive, and unique.",
         },
+        {
+            "category": "Product Category",
+            "audit_fields": ["category"],
+            "action_id": "improve_category",
+            "action_label": "Assign Categories",
+            "default_action": "Assign a Shopify product category",
+        },
     ]
 
     total_failed_fields = 0
@@ -296,6 +303,8 @@ def aggregate_bulk_report(
                     p_missing_badges.append("Alt Text")
                 elif cat_name == "Product Title":
                     p_missing_badges.append("Title")
+                elif cat_name == "Product Category":
+                    p_missing_badges.append("Category")
 
         product_rows.append({
             "id": p_id,
@@ -346,6 +355,8 @@ def aggregate_bulk_report(
                 finding = "All products have appropriate tags assigned."
             elif cat_name == "Product Images":
                 finding = "All products include quality images."
+            elif cat_name == "Product Category":
+                finding = "All products have a Shopify category assigned."
             else:
                 finding = "All product titles are clear and formatted."
             rec_action = "No action needed."
@@ -361,6 +372,8 @@ def aggregate_bulk_report(
                 finding = f"{aff_cnt} of {total_count} products have no images."
             elif cat_name == "Image Alt Text":
                 finding = f"{aff_cnt} of {total_count} products have images without alt text."
+            elif cat_name == "Product Category":
+                finding = f"{aff_cnt} of {total_count} products have no category"
             else:
                 finding = f"{aff_cnt} of {total_count} products missing titles."
             rec_action = cdef["default_action"]
@@ -395,11 +408,12 @@ def aggregate_bulk_report(
         elif cat_name == "Product Title":
             cat_search_keys.extend(["title", "product title"])
 
-        for k in cat_search_keys:
-            if k in rec_by_field and rec_by_field[k] and aff_cnt > 0:
-                # Use Gemini-generated recommendation text
-                rec_action = rec_by_field[k][0]
-                break
+        if cat_name != "Product Category":
+            for k in cat_search_keys:
+                if k in rec_by_field and rec_by_field[k] and aff_cnt > 0:
+                    # Use Gemini-generated recommendation text
+                    rec_action = rec_by_field[k][0]
+                    break
 
         categories.append({
             "category": cat_name,
@@ -425,6 +439,8 @@ def aggregate_bulk_report(
                     if cdef["action_id"] == "improve_images"
                     else "Improve missing alt text in my store."
                     if cat_name == "Image Alt Text"
+                    else "Improve all issues for all incomplete products"
+                    if cdef["action_id"] == "improve_category"
                     else f"Improve titles for {total_count} products"
                 ),
             })

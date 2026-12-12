@@ -230,8 +230,10 @@ async def confirm_merchant_task(
         )
 
     permission_status = task.get("status")
-    # If a specific proposal is being approved/rejected and the proposal is valid, allow action even if task status completed
-    is_specific_proposal_action = bool(proposal_id and proposal_id != "all")
+    # If a specific proposal (or explicit proposal_ids for bulk approval) is targeted, allow action even if task was superseded/completed
+    is_specific_proposal_action = bool(proposal_id and proposal_id != "all") or bool(
+        approved and proposal_id == "all" and clean_proposal_ids
+    )
     if not is_specific_proposal_action and permission_status not in {
         "awaiting_confirmation",
         "awaiting_research_permission",
@@ -286,35 +288,67 @@ async def confirm_merchant_task(
                 skipped_count = bulk_res.get("skipped_count", 0)
                 remaining_pending = int(bulk_res.get("remaining_pending") or 0)
 
-                approved_ids = {str(a.get("proposal_id")) for a in (bulk_res.get("approved_proposals") or bulk_res.get("approved") or []) if a.get("status") == "approved"}
+                approved_items = {
+                    str(a.get("proposal_id")): a
+                    for a in (bulk_res.get("approved_proposals") or bulk_res.get("approved") or [])
+                    if a.get("status") == "approved"
+                }
+                approved_ids = set(approved_items.keys())
                 failed_items = {str(f.get("proposal_id")): f for f in (bulk_res.get("failed_proposals") or bulk_res.get("failed") or [])}
+                image_results = bulk_res.get("image_results") or []
+                image_by_id = {str(r.get("proposal_id")): r for r in image_results if r.get("proposal_id")}
 
                 updated_proposals = []
                 for prop in task_res.get("proposals", []):
                     if isinstance(prop, dict):
                         p_id = str(prop.get("proposal_id") or prop.get("_id") or "")
+                        img_res = image_by_id.get(p_id)
                         if p_id in approved_ids:
-                            updated_proposals.append({
+                            a_item = approved_items.get(p_id) or {}
+                            next_prop = {
                                 **prop,
                                 "approval_status": "approved",
                                 "lifecycle_status": "verified",
                                 "status": "verified",
                                 "verified": True,
-                            })
+                                **({"updated_product": a_item["updated_product"]} if a_item.get("updated_product") else {}),
+                                **({"field_results": a_item["field_results"]} if a_item.get("field_results") else {}),
+                                **({"verified_score": a_item["verified_score"]} if a_item.get("verified_score") else {}),
+                                **({"previous_score": a_item["previous_score"]} if a_item.get("previous_score") else {}),
+                                **({"extras_result": a_item["extras_result"]} if a_item.get("extras_result") else {}),
+                            }
+                            if img_res and isinstance(img_res.get("generated_image"), dict):
+                                next_prop["generated_image"] = img_res["generated_image"]
+                                if img_res.get("shopify_uploaded") is True:
+                                    next_prop.pop("generated_image_error", None)
+                                elif img_res.get("error"):
+                                    next_prop["generated_image_error"] = img_res["error"]
+                            updated_proposals.append(next_prop)
                         elif p_id in failed_items:
                             f_item = failed_items[p_id]
-                            updated_proposals.append({
-                                **prop,
-                                "approval_status": "failed",
-                                "lifecycle_status": "failed",
-                                "status": "failed",
-                                "verified": False,
-                                "error": f_item.get("error", "Shopify update failed"),
-                            })
+                            if f_item.get("image_only"):
+                                updated_proposals.append({
+                                    **prop,
+                                    "approval_status": "pending",
+                                    "lifecycle_status": "pending",
+                                    "status": "pending",
+                                    "verified": False,
+                                    "generated_image": f_item.get("generated_image") or prop.get("generated_image"),
+                                    "generated_image_error": f_item.get("error", "Image upload to Shopify failed."),
+                                })
+                            else:
+                                updated_proposals.append({
+                                    **prop,
+                                    "approval_status": "failed",
+                                    "lifecycle_status": "failed",
+                                    "status": "failed",
+                                    "verified": False,
+                                    "error": f_item.get("error", "Shopify update failed"),
+                                })
                         else:
                             updated_proposals.append(prop)
 
-                # Upload generated product images for proposals that were just approved and verified
+                # Apply companion category/alt-text for proposals that were just approved and verified
                 _img_client = client
                 if _img_client is None and application_id and task_store:
                     try:
@@ -322,23 +356,14 @@ async def confirm_merchant_task(
                     except Exception:
                         _img_client = None
                 try:
-                    from app.agent.proposals.image_apply import apply_generated_image_for_proposal
+                    from app.agent.proposals.companions import apply_companions
                     for _i, _p in enumerate(updated_proposals):
                         if not isinstance(_p, dict) or str(_p.get("status")) != "verified":
                             continue
                         _pid = str(_p.get("proposal_id") or _p.get("_id") or "")
                         if not _pid:
                             continue
-                        _img = await apply_generated_image_for_proposal(_pid, shopify_client=_img_client, shop_domain=task_store)
-                        if isinstance(_img, dict) and _img.get("image_id"):
-                            _p = {**_p, "generated_image": _img}
-                            if _img.get("upload_error"):
-                                _p["generated_image_error"] = _img["upload_error"]
-                            else:
-                                _p.pop("generated_image_error", None)
-                            updated_proposals[_i] = _p
                         try:
-                            from app.agent.proposals.companions import apply_companions
                             _comp = await apply_companions(_pid, client=_img_client, store=task_store, application_id=application_id)
                             if _comp:
                                 updated_proposals[_i] = {**updated_proposals[_i], **_comp}
@@ -352,7 +377,11 @@ async def confirm_merchant_task(
 
                 # Check if this bulk approval was strictly for descriptions
                 approved_proposals_list = bulk_res.get("approved_proposals") or bulk_res.get("approved") or []
-                successful_titles = [a.get("product_title") or "Product" for a in approved_proposals_list if a.get("status") == "approved"]
+                successful_titles = [
+                    a.get("product_title") or "Product"
+                    for a in approved_proposals_list
+                    if a.get("status") == "approved" and not a.get("image_only")
+                ]
                 is_description_only = task_res.get("improvement_type") == "description" or task_res.get("target_fields") == ["descriptionHtml"]
 
                 if is_description_only and failed_count == 0 and len(successful_titles) > 0 and remaining_pending == 0:
@@ -376,12 +405,14 @@ async def confirm_merchant_task(
                         "Successfully applied to Shopify: 0",
                         f"Failed updates: {failed_count}",
                     ]
-                    lines.append("")
-                    lines.append("Failed updates:")
-                    for f in bulk_res.get("failed_proposals") or bulk_res.get("failed") or []:
-                        prod_t = f.get("product_title", "Product")
-                        err_m = f.get("error", "Unknown error")
-                        lines.append(f"  • {prod_t}: {err_m}")
+                    text_failed = [f for f in (bulk_res.get("failed_proposals") or bulk_res.get("failed") or []) if not f.get("image_only")]
+                    if text_failed:
+                        lines.append("")
+                        lines.append("Failed updates:")
+                        for f in text_failed:
+                            prod_t = f.get("product_title", "Product")
+                            err_m = f.get("error", "Unknown error")
+                            lines.append(f"  • {prod_t}: {err_m}")
                     lines.append("")
                     lines.append("No modifications were made to your live Shopify catalog.")
                 elif applied_count > 0 and failed_count > 0:
@@ -399,12 +430,14 @@ async def confirm_merchant_task(
                         lines.append("Updated products:")
                         for idx, title in enumerate(successful_titles, start=1):
                             lines.append(f"{idx}. {title}")
-                    lines.append("")
-                    lines.append("Failed updates:")
-                    for f in bulk_res.get("failed_proposals") or bulk_res.get("failed") or []:
-                        prod_t = f.get("product_title", "Product")
-                        err_m = f.get("error", "Unknown error")
-                        lines.append(f"  • {prod_t}: {err_m}")
+                    text_failed2 = [f for f in (bulk_res.get("failed_proposals") or bulk_res.get("failed") or []) if not f.get("image_only")]
+                    if text_failed2:
+                        lines.append("")
+                        lines.append("Failed updates:")
+                        for f in text_failed2:
+                            prod_t = f.get("product_title", "Product")
+                            err_m = f.get("error", "Unknown error")
+                            lines.append(f"  • {prod_t}: {err_m}")
                     lines.append("")
                     lines.append("No unapproved changes were made.")
                 elif applied_count == 0 and failed_count == 0 and already_applied == 0:
@@ -440,6 +473,20 @@ async def confirm_merchant_task(
                     lines.append("")
                     lines.append("No unapproved changes were made.")
 
+                if image_results:
+                    img_applied = [r for r in image_results if r.get("shopify_uploaded") is True]
+                    img_failed = [r for r in image_results if not r.get("shopify_uploaded")]
+                    if img_applied:
+                        lines.append("")
+                        lines.append("Images applied to Shopify:")
+                        for idx, r in enumerate(img_applied, start=1):
+                            lines.append(f"{idx}. {r.get('product_title', 'Product')}")
+                    if img_failed:
+                        lines.append("")
+                        lines.append("Image uploads failed:")
+                        for r in img_failed:
+                            lines.append(f"  • {r.get('product_title', 'Product')}: {r.get('error', 'Image upload failed')}")
+
                 if remaining_pending > 0:
                     lines.append("")
                     lines.append(f"{applied_count + already_applied} pushed in this step, {remaining_pending} still pending. Continuing with the next 10.")
@@ -465,7 +512,12 @@ async def confirm_merchant_task(
                 msg = "\n".join(lines)
 
                 has_more_pending = any(
-                    isinstance(p, dict) and p.get("approval_status") == "pending" and not p.get("is_read_only") and p.get("improvement_type") != "image" and bool(p.get("proposed_updates"))
+                    isinstance(p, dict)
+                    and p.get("approval_status") == "pending"
+                    and (
+                        (not p.get("is_read_only") and p.get("improvement_type") != "image" and bool(p.get("proposed_updates")))
+                        or (isinstance(p.get("generated_image"), dict) and bool(p["generated_image"].get("image_id")) and p["generated_image"].get("shopify_uploaded") is False)
+                    )
                     for p in updated_proposals
                 ) or (remaining_products > 0) or (remaining_pending > 0)
 

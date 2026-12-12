@@ -38,11 +38,9 @@ def _gid(product_id: Any) -> str:
     return value if value.startswith("gid://") else f"gid://shopify/Product/{value}"
 
 
-def should_attach(improvement_type: str | None, message: str | None) -> bool:
-    """Single-product combined requests only; bulk runs keep their own flow."""
-    if (improvement_type or "").lower() not in {"combined", "all", "improve_all", "improve_all_issues"}:
-        return False
-    return not _COMBINED_BULK_RE.search(message or "")
+def should_attach(improvement_type: str | None, message: str | None = None) -> bool:
+    """Combined / Fix All requests."""
+    return (improvement_type or "").lower() in {"combined", "all", "improve_all", "improve_all_issues"}
 
 
 def _keyword_alt(title: Any, keyword_research: dict, index: int) -> str | None:
@@ -66,13 +64,14 @@ async def attach_unified_extras(
     store: str,
     application_id: str | None,
     proposal_collection: Any,
+    message: str | None = None,
 ) -> dict[str, Any]:
     """Attach category and alt text proposals to a pending combined proposal. Never raises."""
     notes: list[str] = []
     category_proposal = None
     alt_proposals: list[dict[str, Any]] = []
     try:
-        if not isinstance(proposal, dict) or proposal.get("approval_status") != "pending":
+        if not isinstance(proposal, dict) or proposal.get("approval_status") not in {"pending", "needs_information", "already_good"}:
             return proposal
         product_id = proposal.get("product_id")
         if not product_id or client is None:
@@ -113,39 +112,40 @@ async def attach_unified_extras(
                     )
                     category_proposal = serialize(doc)
                 else:
-                    notes.append("A Shopify category could not be suggested with enough confidence.")
+                    notes.append("No suitable Shopify category found")
         except Exception:
             logger.exception("Unified Fix All: category proposal failed")
             notes.append("The category proposal could not be prepared.")
 
-        # Alt text for existing images that have none
-        try:
-            from app.metafield_enrichment import alt_text as base
+        # Alt text for existing images that have none (single-product pending combined only)
+        if proposal.get("approval_status") == "pending" and not _COMBINED_BULK_RE.search(message or ""):
+            try:
+                from app.metafield_enrichment import alt_text as base
 
-            missing = base._missing_images((product.get("media") or {}).get("nodes"))
-            if missing:
-                images = []
-                for item in missing:
-                    proposed = _keyword_alt(product.get("title"), keyword_research, item.get("position") or 1) or base.build_alt_text(
-                        product.get("title"), product.get("productType"), product.get("vendor"), item.get("position") or 1
+                missing = base._missing_images((product.get("media") or {}).get("nodes"))
+                if missing:
+                    images = []
+                    for item in missing:
+                        proposed = _keyword_alt(product.get("title"), keyword_research, item.get("position") or 1) or base.build_alt_text(
+                            product.get("title"), product.get("productType"), product.get("vendor"), item.get("position") or 1
+                        )
+                        images.append({
+                            "media_id": item["media_id"],
+                            "image_url": item["image_url"],
+                            "current_alt": "",
+                            "proposed_alt": proposed,
+                        })
+                    doc = base.create_alt_text_proposal(
+                        store=store,
+                        application_id=application_id,
+                        product_id=product["id"],
+                        product_title=product.get("title"),
+                        images=images,
                     )
-                    images.append({
-                        "media_id": item["media_id"],
-                        "image_url": item["image_url"],
-                        "current_alt": "",
-                        "proposed_alt": proposed,
-                    })
-                doc = base.create_alt_text_proposal(
-                    store=store,
-                    application_id=application_id,
-                    product_id=product["id"],
-                    product_title=product.get("title"),
-                    images=images,
-                )
-                alt_proposals = [base.serialize(doc)]
-        except Exception:
-            logger.exception("Unified Fix All: alt text proposal failed")
-            notes.append("The image alt text proposal could not be prepared.")
+                    alt_proposals = [base.serialize(doc)]
+            except Exception:
+                logger.exception("Unified Fix All: alt text proposal failed")
+                notes.append("The image alt text proposal could not be prepared.")
 
         extras = {
             "category_proposal": category_proposal,
@@ -156,10 +156,53 @@ async def attach_unified_extras(
         try:
             from bson import ObjectId
 
-            proposal_collection.update_one(
-                {"_id": ObjectId(proposal["proposal_id"])},
-                {"$set": extras},
-            )
+            pid_str = proposal.get("proposal_id")
+            if not pid_str and (category_proposal or alt_proposals):
+                dup_q: dict[str, Any] = {
+                    "store": store,
+                    "product_id": product["id"],
+                    "approval_status": "pending",
+                }
+                if proposal.get("task_id"):
+                    dup_q["task_id"] = proposal["task_id"]
+                existing_doc = proposal_collection.find_one(dup_q)
+                if existing_doc:
+                    pid_str = str(existing_doc["_id"])
+                else:
+                    new_doc = {
+                        "store": store,
+                        "application_id": application_id,
+                        "product_id": product["id"],
+                        "product_title": product.get("title") or proposal.get("product_title"),
+                        "improvement_type": proposal.get("improvement_type") or "combined",
+                        "target_fields": proposal.get("target_fields") or [],
+                        "approval_status": "pending",
+                        "lifecycle_status": "pending",
+                        "status": "pending",
+                        "proposed_updates": proposal.get("proposed_updates") or {},
+                        "current_values": proposal.get("current_values") or {},
+                        **({"task_id": proposal["task_id"]} if proposal.get("task_id") else {}),
+                        **({"conversation_id": proposal["conversation_id"]} if proposal.get("conversation_id") else {}),
+                        **extras,
+                    }
+                    ins = proposal_collection.insert_one(new_doc)
+                    pid_str = str(ins.inserted_id)
+                proposal["proposal_id"] = pid_str
+                proposal["approval_status"] = "pending"
+                proposal["lifecycle_status"] = "pending"
+                proposal["status"] = "pending"
+                proposal["is_already_good"] = False
+            elif not pid_str and not category_proposal and not alt_proposals and notes and proposal.get("approval_status") == "already_good":
+                proposal["approval_status"] = "needs_information"
+                proposal["lifecycle_status"] = "needs_information"
+                proposal["status"] = "needs_information"
+                proposal["is_already_good"] = False
+                proposal["missing_information"] = list(dict.fromkeys([*(proposal.get("missing_information") or []), *notes]))
+            if pid_str:
+                proposal_collection.update_one(
+                    {"_id": ObjectId(pid_str)},
+                    {"$set": extras},
+                )
         except Exception:
             logger.exception("Unified Fix All: could not persist extras on the proposal")
     except Exception:

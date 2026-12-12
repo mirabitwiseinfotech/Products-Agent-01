@@ -203,6 +203,7 @@ async def create_shopify_facts_proposal_for_task(
             store=store,
             application_id=application_id,
             proposal_collection=proposal_collection,
+            message=message,
         )
         if (
             proposal.get("approval_status") == "pending"

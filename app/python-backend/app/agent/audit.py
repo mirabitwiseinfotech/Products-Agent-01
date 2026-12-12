@@ -429,6 +429,8 @@ def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
             "action": "Assign a Shopify standard category." if _cat_missing else None,
             "value": _cat_name,
         }
+        if _cat_missing:
+            confirmed_issues.append(fields["category"])
 
     # Consolidated Columns for the Bulk Markdown Table
     # Title column: OK / Missing / Weak
