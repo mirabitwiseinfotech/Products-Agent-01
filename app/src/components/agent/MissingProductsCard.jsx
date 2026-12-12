@@ -133,10 +133,24 @@ export function MissingProductsCard({
     const productIds = products
       .map((p) => p.product_id || p.id)
       .filter(Boolean)
+    const cleanIds = Array.from(
+      new Set(
+        products
+          .map((p) => {
+            const raw = p.numeric_product_id || p.numeric_id || p.product_id || p.id || ''
+            return String(raw).split('/').pop().trim()
+          })
+          .filter(Boolean)
+      )
+    )
     if (onBulkReport && productIds.length > 0) {
       onBulkReport(productIds)
     } else if (onSendMessage) {
-      onSendMessage('Improve all issues for all incomplete products')
+      const options =
+        cleanIds.length > 0
+          ? { scope: 'selected_products', product_ids: cleanIds }
+          : undefined
+      onSendMessage('Improve all issues for all incomplete products', options)
     }
   }
 

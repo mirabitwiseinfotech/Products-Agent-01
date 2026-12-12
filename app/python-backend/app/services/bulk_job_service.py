@@ -451,9 +451,9 @@ class BulkJobService:
                 if x
             }
 
-            # Resolve shopify_client lazily for live eligibility recheck on subsequent batches
+            # Resolve shopify_client lazily for live eligibility recheck on all batches (including batch 1)
             live_client = shopify_client
-            if live_client is None and recheck_eligibility and prev_batch_number >= 1 and application_id and store:
+            if live_client is None and recheck_eligibility and application_id and store:
                 try:
                     from app.agent.confirmation import get_shopify_client_for_store
                     live_client = get_shopify_client_for_store(application_id, store)
@@ -768,6 +768,35 @@ class BulkJobService:
                     p_status = proposal.get("approval_status")
                     is_image = imp_type == "image" or tgt_fields == ["media"] or proposal.get("improvement_type") == "image"
 
+                    _prod_obj = item.get("product") or {}
+                    _prod_imgs = _prod_obj.get("images")
+                    has_existing_image = bool(
+                        proposal_summary.get("current_image_urls")
+                        or (isinstance(_prod_imgs, dict) and _prod_imgs.get("nodes"))
+                        or (isinstance(_prod_imgs, list) and _prod_imgs)
+                    )
+                    if (
+                        not is_image
+                        and not has_existing_image
+                        and (imp_type == "combined" or proposal.get("improvement_type") == "combined")
+                        and (proposal.get("generation_prompt") or proposal.get("prompt"))
+                        and not proposal.get("generated_image")
+                    ):
+                        try:
+                            from app.agent.workflows.image_generate_attach import attach_generated_image
+                            _gen_res = await attach_generated_image(
+                                proposal_summary,
+                                proposal,
+                                proposal_collection,
+                                store,
+                                message,
+                                force_generate=True,
+                            )
+                            if _gen_res:
+                                proposal_summary["is_read_only"] = False
+                        except Exception as _gen_exc:
+                            logger.warning("Combined bulk image generation skipped for %s: %s", pid, _gen_exc)
+
                     if is_image:
                         prompt_val = proposal.get("generation_prompt") or proposal.get("prompt")
                         if prompt_val and str(prompt_val).strip():
@@ -782,10 +811,11 @@ class BulkJobService:
                             proposal_summary["status"] = "failed"
                             proposal_summary["approval_status"] = "failed"
                             return ("failed", pid, proposal_summary)
-                    elif p_status == "pending" and (
+                    elif (p_status == "pending" or proposal_summary.get("generated_image")) and (
                         proposal.get("proposed_updates")
                         or proposal.get("category_proposal")
                         or proposal.get("alt_text_proposals")
+                        or proposal_summary.get("generated_image")
                     ):
                         return ("completed", pid, proposal_summary)
                     elif p_status in {"already_good", "completed"} or proposal.get("is_already_good"):
@@ -1143,6 +1173,10 @@ class BulkJobService:
                     "status": "approved",
                     "verified": True,
                     "idempotent": is_idempotent,
+                    **({"updated_product": res["product"]} if isinstance(res, dict) and res.get("product") else {}),
+                    **({"field_results": res["field_results"]} if isinstance(res, dict) and res.get("field_results") else {}),
+                    **({"verified_score": res["verified_score"]} if isinstance(res, dict) and res.get("verified_score") else {}),
+                    **({"previous_score": res["previous_score"]} if isinstance(res, dict) and res.get("previous_score") else {}),
                 })
             except Exception as exc:
                 logger.error("Failed to approve proposal %s: %s", prop_id, exc)

@@ -276,7 +276,7 @@ async def run_merchant_request(
             if raw_product_ids:
                 # ID-first: when product_ids are known, resolve directly by ID and never match by name.
                 mentioned_products = []
-                for requested_pid in raw_product_ids[:10]:
+                for requested_pid in raw_product_ids:
                     resolved_item = None
                     try:
                         _insp = await inspect_product_tool_fn(f"gid://shopify/Product/{requested_pid}")
@@ -1216,7 +1216,7 @@ async def run_merchant_request(
     # A proposal request referring to the products just suggested must reuse
     # those exact Shopify IDs and titles. Do this before active-task handling
     # and before the planner can independently select a different product.
-    if is_selected_products_proposal_request_fn(message):
+    if is_selected_products_proposal_request_fn(message) and not raw_product_ids:
         latest_suggestion_task = get_latest_task_fn(conversation_id)
         selected_candidates = selected_candidates_from_suggestion_task_fn(
             latest_suggestion_task or {}
@@ -1610,7 +1610,15 @@ async def run_merchant_request(
             plan["requires_research"] = False
         elif scope == "selected_products" and product_ids:
             plan["selected_product_ids"] = product_ids
-            plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
+            existing_by_id = {
+                str(item.get("product_id")): item
+                for item in (plan.get("resolved_products") or [])
+                if isinstance(item, dict) and item.get("product_id")
+            }
+            plan["resolved_products"] = [
+                existing_by_id.get(str(pid), {"product_id": pid, "product_title": "Selected product"})
+                for pid in product_ids
+            ]
             plan["requires_research"] = False
 
     if target_fields:
@@ -1726,7 +1734,15 @@ async def run_merchant_request(
             plan["requires_research"] = False
         elif scope == "selected_products" and product_ids:
             plan["selected_product_ids"] = product_ids
-            plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
+            existing_by_id = {
+                str(item.get("product_id")): item
+                for item in (plan.get("resolved_products") or [])
+                if isinstance(item, dict) and item.get("product_id")
+            }
+            plan["resolved_products"] = [
+                existing_by_id.get(str(pid), {"product_id": pid, "product_title": "Selected product"})
+                for pid in product_ids
+            ]
             plan["requires_research"] = False
 
     if target_fields:
@@ -2097,7 +2113,7 @@ async def run_merchant_request(
             "result": selection_result,
         }
 
-    if candidate_reference:
+    if candidate_reference and not raw_product_ids:
         plan["product_id"] = str(referenced_candidate["product_id"])
         plan["scope"] = "specific_product"
         plan["context_product_title"] = referenced_candidate.get("product_title")
@@ -2112,7 +2128,7 @@ async def run_merchant_request(
             or implicit_product_context
         )
     )
-    if not is_catalog_wide_request and not plan.get("product_id") and explicit_context_reference:
+    if not is_catalog_wide_request and not plan.get("product_id") and not raw_product_ids and explicit_context_reference:
         resolved_product_id = (
             context_result.get("current_product_id")
             or context_result.get("product_id")

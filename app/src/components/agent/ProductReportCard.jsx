@@ -222,6 +222,30 @@ function BulkReportView({ data, onProductReport, onSendMessage }) {
     ]
   })
 
+  const flaggedProductIds = Array.from(
+    new Set(
+      products
+        .filter((p) => !p.is_complete || (p.confirmed_issues?.length || 0) > 0 || (p.missing_fields?.length || 0) > 0)
+        .map((p) => {
+          const raw = p.numeric_id || p.numeric_product_id || p.product_id || p.id || ''
+          const clean = String(raw).split('/').pop().trim()
+          return clean && clean !== '—' ? clean : ''
+        })
+        .filter(Boolean)
+    )
+  )
+
+  const bulkOptions = (extra = {}) => {
+    const base =
+      flaggedProductIds.length === 1
+        ? { scope: 'specific_product', product_ids: flaggedProductIds }
+        : flaggedProductIds.length > 1
+          ? { scope: 'selected_products', product_ids: flaggedProductIds }
+          : {}
+    const merged = { ...base, ...extra }
+    return Object.keys(merged).length > 0 ? merged : undefined
+  }
+
   return (
     <Card>
       <BlockStack gap="400">
@@ -291,22 +315,22 @@ function BulkReportView({ data, onProductReport, onSendMessage }) {
           <InlineStack gap="200" wrap>
             <Button
               variant="primary"
-              onClick={() => onSendMessage && onSendMessage('Fix all bulk issues')}
+              onClick={() => onSendMessage && onSendMessage('Fix all bulk issues', bulkOptions())}
             >
               Fix All Bulk Issues
             </Button>
             <Button
-              onClick={() => onSendMessage && onSendMessage('Improve descriptions for all incomplete products')}
+              onClick={() => onSendMessage && onSendMessage('Improve descriptions for all incomplete products', bulkOptions({ target_fields: ['descriptionHtml'] }))}
             >
               Generate Descriptions
             </Button>
             <Button
-              onClick={() => onSendMessage && onSendMessage('Improve SEO and titles for all incomplete products')}
+              onClick={() => onSendMessage && onSendMessage('Improve SEO and titles for all incomplete products', bulkOptions({ target_fields: ['seo', 'title'] }))}
             >
               Fix SEO & Titles
             </Button>
             <Button
-              onClick={() => onSendMessage && onSendMessage('Improve tags for all incomplete products')}
+              onClick={() => onSendMessage && onSendMessage('Improve tags for all incomplete products', bulkOptions({ target_fields: ['tags'] }))}
             >
               Auto-Tag Products
             </Button>

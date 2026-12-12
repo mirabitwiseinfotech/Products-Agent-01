@@ -286,7 +286,12 @@ async def confirm_merchant_task(
                 skipped_count = bulk_res.get("skipped_count", 0)
                 remaining_pending = int(bulk_res.get("remaining_pending") or 0)
 
-                approved_ids = {str(a.get("proposal_id")) for a in (bulk_res.get("approved_proposals") or bulk_res.get("approved") or []) if a.get("status") == "approved"}
+                approved_items = {
+                    str(a.get("proposal_id")): a
+                    for a in (bulk_res.get("approved_proposals") or bulk_res.get("approved") or [])
+                    if a.get("status") == "approved"
+                }
+                approved_ids = set(approved_items.keys())
                 failed_items = {str(f.get("proposal_id")): f for f in (bulk_res.get("failed_proposals") or bulk_res.get("failed") or [])}
 
                 updated_proposals = []
@@ -294,12 +299,17 @@ async def confirm_merchant_task(
                     if isinstance(prop, dict):
                         p_id = str(prop.get("proposal_id") or prop.get("_id") or "")
                         if p_id in approved_ids:
+                            a_item = approved_items.get(p_id) or {}
                             updated_proposals.append({
                                 **prop,
                                 "approval_status": "approved",
                                 "lifecycle_status": "verified",
                                 "status": "verified",
                                 "verified": True,
+                                **({"updated_product": a_item["updated_product"]} if a_item.get("updated_product") else {}),
+                                **({"field_results": a_item["field_results"]} if a_item.get("field_results") else {}),
+                                **({"verified_score": a_item["verified_score"]} if a_item.get("verified_score") else {}),
+                                **({"previous_score": a_item["previous_score"]} if a_item.get("previous_score") else {}),
                             })
                         elif p_id in failed_items:
                             f_item = failed_items[p_id]

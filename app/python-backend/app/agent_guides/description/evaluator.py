@@ -101,6 +101,26 @@ class DescriptionEvaluator:
                 }
 
         # 4. Check Weaknesses
+        generic_phrases = (
+            "best quality",
+            "premium quality",
+            "good product",
+            "high quality product",
+            "best product",
+        )
+        clean_lower = clean_text.lower()
+        if any(phrase in clean_lower for phrase in generic_phrases):
+            issues.append("Description contains generic promotional phrases.")
+            return {
+                "status": FieldQualityStatus.WEAK.value,
+                "word_count": word_count,
+                "needs_improvement": True,
+                "is_already_good": False,
+                "issues": issues,
+                "strengths": strengths,
+                "raw_text": clean_text,
+            }
+
         sentences = [s.strip() for s in re.split(r"[.!?]+", clean_text) if s.strip()]
 
         if word_count < 20 or (len(sentences) <= 1 and word_count < 25):

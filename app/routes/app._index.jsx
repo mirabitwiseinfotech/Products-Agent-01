@@ -352,17 +352,47 @@ export default function AgentChatPage() {
     if (!text?.trim() || loading) return;
     setError(null);
 
+    let effectiveOptions = options;
+    if (
+      text.trim().toLowerCase() === "improve all issues for all incomplete products" &&
+      (!options?.product_ids || options.product_ids.length === 0)
+    ) {
+      const latestAudit = [...messages].reverse().find(
+        (m) => Array.isArray(m?.result?.results) || Array.isArray(m?.result?.audited_products)
+      );
+      const auditProducts = latestAudit?.result?.results || latestAudit?.result?.audited_products || [];
+      const flaggedIds = Array.from(
+        new Set(
+          auditProducts
+            .filter((p) => !p.is_complete || (p.confirmed_issues?.length || 0) > 0 || (p.missing_fields?.length || 0) > 0)
+            .map((p) => {
+              const raw = p.numeric_id || p.numeric_product_id || p.product_id || p.id || "";
+              const clean = String(raw).split("/").pop().trim();
+              return clean && clean !== "—" ? clean : "";
+            })
+            .filter(Boolean)
+        )
+      );
+      if (flaggedIds.length > 0) {
+        effectiveOptions = {
+          ...options,
+          scope: "selected_products",
+          product_ids: flaggedIds,
+        };
+      }
+    }
+
     const userMsg = {
       id: `local_user_${Date.now()}`,
       role: "merchant",
       content: text.trim(),
       timestamp: new Date().toISOString(),
     };
-    if (!options?.silent) setMessages((prev) => [...prev, userMsg]);
+    if (!effectiveOptions?.silent) setMessages((prev) => [...prev, userMsg]);
     setLoading(true);
 
     try {
-      const data = await sendAgentMessage(text.trim(), conversationId, options);
+      const data = await sendAgentMessage(text.trim(), conversationId, effectiveOptions);
       if (data?.conversation_id && data.conversation_id !== conversationId) {
         setConversationId(data.conversation_id);
         if (typeof window !== "undefined") {

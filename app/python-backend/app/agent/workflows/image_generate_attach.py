@@ -41,14 +41,23 @@ def _job_already_generating(summary: dict, proposal_collection: Any) -> bool:
     except Exception:
         return False
 
-async def attach_generated_image(summary: dict, proposal_doc: dict | None, proposal_collection: Any, store: str, message: str | None):
-    from app.agent.workflows.image_intent_router import classify_image_intent
+async def attach_generated_image(
+    summary: dict,
+    proposal_doc: dict | None,
+    proposal_collection: Any,
+    store: str,
+    message: str | None,
+    *,
+    force_generate: bool = False,
+):
+    if not force_generate:
+        from app.agent.workflows.image_intent_router import classify_image_intent
 
-    intent = classify_image_intent(message)
-    if intent in ("prompt_only", "analyze", "pasted_prompt"):
-        return None
-    if intent != "generate" and not _job_already_generating(summary, proposal_collection):
-        return None
+        intent = classify_image_intent(message)
+        if intent in ("prompt_only", "analyze", "pasted_prompt"):
+            return None
+        if intent != "generate" and not _job_already_generating(summary, proposal_collection):
+            return None
 
     # never generate twice for the same proposal
     existing = (proposal_doc or {}).get("generated_image")

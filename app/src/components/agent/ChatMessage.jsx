@@ -689,6 +689,33 @@ export function ChatMessage({
                   const eligibleProposals = proposals.filter(isEligible)
                   const eligibleIds = eligibleProposals.map((p) => p.proposal_id || p._id).filter(Boolean)
                   const pendingProposals = proposals.filter((p) => p.approval_status === 'pending')
+                  const isImagePending = (p) => {
+                    if (!p?.generated_image || p.generated_image.shopify_uploaded !== false) return false
+                    const appSt = String(p.approval_status || '').toLowerCase()
+                    const st = String(p.status || '').toLowerCase()
+                    const genSt = String(p.generated_image.status || '').toLowerCase()
+                    if (
+                      ['rejected', 'declined', 'failed', 'approved', 'verified'].includes(appSt) ||
+                      ['rejected', 'declined', 'failed', 'approved', 'verified'].includes(st) ||
+                      ['approved_applied', 'failed'].includes(genSt)
+                    ) {
+                      return false
+                    }
+                    return (
+                      (!appSt && !st) ||
+                      appSt === 'pending' ||
+                      st === 'pending' ||
+                      genSt === 'generated_pending_merchant_approval'
+                    )
+                  }
+                  const imagePendingProposals = proposals.filter(isImagePending)
+                  const totalPendingProposals = proposals.filter((p) => {
+                    if (!p) return false
+                    if (p.generated_image && Object.keys(p.proposed_updates || {}).length === 0) {
+                      return isImagePending(p)
+                    }
+                    return p.approval_status === 'pending' || isImagePending(p)
+                  })
                   const isPromptOnlyBatch = proposals.every(
                     (p) => p.is_read_only || p.improvement_type === 'image' || !p.proposed_updates || Object.keys(p.proposed_updates).length === 0
                   )
@@ -721,7 +748,7 @@ export function ChatMessage({
                                 Bulk Proposal Review Center
                               </Text>
                               <Text variant="bodyXs" tone="subdued">
-                                {isPromptOnlyBatch
+                                {isPromptOnlyBatch && imagePendingProposals.length === 0
                                   ? generatedImagesCount > 0
                                     ? `${generatedImagesCount} ${generatedImagesCount === 1 ? 'image' : 'images'} generated for review`
                                     : failedPrompts.length > 0 && successfulPrompts.length > 0
@@ -731,7 +758,7 @@ export function ChatMessage({
                                           ? 'No photography prompt briefs were needed. These products already meet readiness standards.'
                                           : `Failed to generate photography prompt briefs for all ${proposals.length} products.`
                                         : `${successfulPrompts.length} tailored photography prompt briefs generated. Copy prompts below to use in your studio or AI image tools.`
-                                  : `${eligibleProposals.length} proposals eligible for Shopify update. No changes are applied until you explicitly approve.`}
+                                  : `Bulk approval eligible: ${eligibleProposals.length} · Image approvals pending: ${imagePendingProposals.length} · Total pending proposals: ${totalPendingProposals.length}`}
                               </Text>
                             </BlockStack>
                             <InlineStack gap="200">
