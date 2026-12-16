@@ -6,11 +6,13 @@ import {
   BlockStack,
   Box,
   Button,
+  Frame,
   InlineGrid,
   InlineStack,
   Modal,
   Page,
   Text,
+  Toast,
 } from "@shopify/polaris";
 import {
   Bot,
@@ -28,6 +30,7 @@ import {
   sendAgentMessage,
   confirmAgentTask,
   fetchNextBulkBatch,
+  retryBulkBatch,
   getConversationMessages,
   deleteConversationMessage,
   deleteConversation,
@@ -105,6 +108,7 @@ export default function AgentChatPage() {
   const [confirming, setConfirming] = useState(false);
   const [nextBatchLoading, setNextBatchLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [toastState, setToastState] = useState(null);
   const [isHealthy, setIsHealthy] = useState(true);
   const [shopifyStatus, setShopifyStatus] = useState("connected");
   const [shopifyError, setShopifyError] = useState(null);
@@ -116,6 +120,7 @@ export default function AgentChatPage() {
   const [proposalsTotal, setProposalsTotal] = useState(0);
   const [proposalsError, setProposalsError] = useState(null);
   const [proposalActionLoading, setProposalActionLoading] = useState(false);
+  const [identityConfirmModal, setIdentityConfirmModal] = useState(null);
   const [messageToDelete, setMessageToDelete] = useState(null);
   const [deletingMessage, setDeletingMessage] = useState(false);
 
@@ -142,6 +147,10 @@ export default function AgentChatPage() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    setMessages([]);
+    setPendingProposals([]);
+    setRecentConversations([]);
+    setError(null);
     const saved = window.localStorage.getItem(getConversationStorageKey(shop));
     if (saved) {
       setConversationId(saved);
@@ -498,7 +507,10 @@ export default function AgentChatPage() {
 
     let autoContinue = null;
     try {
-      const data = await confirmAgentTask(taskId, approved, proposalId, proposalIds, confirmIdentityChange, proposalVersion);
+      const sanitizedProposalIds = Array.isArray(proposalIds)
+        ? proposalIds.filter((id) => Boolean(id) && !String(id).startsWith("failed_"))
+        : proposalIds;
+      const data = await confirmAgentTask(taskId, approved, proposalId, sanitizedProposalIds, confirmIdentityChange, proposalVersion);
       const targetIds = new Set(
         [
           ...(proposalId ? [String(proposalId)] : []),
@@ -522,13 +534,14 @@ export default function AgentChatPage() {
           .filter((r) => r?.proposal_id)
           .map((r) => [String(r.proposal_id), r])
       );
+      const isBulkConfirm = proposalId === "all" || (Array.isArray(proposalIds) && proposalIds.length > 1);
       const nextFallbackStatus = approved
-        ? (singleVerified ? "approved" : (data?.result?.approval_status || "failed"))
+        ? (singleVerified ? "approved" : (data?.result?.approval_status || (isBulkConfirm ? "pending" : "failed")))
         : "declined";
 
       const skippedFlagged = (bulkResult.skipped_proposals || bulkResult.skipped || [])
         .filter((s) => s?.reason === "requires_separate_approval");
-      const baseContent = data?.response || data?.message || (approved ? "Proposal decision recorded." : "Proposal rejected.");
+      const baseContent = data?.response || data?.message || data?.result?.message || (approved ? "Proposal decision recorded." : "Proposal rejected.");
       const skippedNote = skippedFlagged.length > 0
         ? ` Skipped ${skippedFlagged.length} proposal(s) requiring separate identity confirmation.`
         : "";
@@ -556,7 +569,7 @@ export default function AgentChatPage() {
             if (returnedMap.has(pid) && !failedMap.has(pid)) {
               const returned = returnedMap.get(pid);
               const returnedState = String(returned?.status || returned?.lifecycle_status || returned?.approval_status || "").toLowerCase();
-              if (["verified", "approved", "applied", "declined", "rejected"].includes(returnedState)) {
+              if (["verified", "approved", "applied", "declined", "rejected"].includes(returnedState) || returned?.generated_image_error || returned?.error) {
                 return { ...p, ...returned };
               }
             }
@@ -566,9 +579,19 @@ export default function AgentChatPage() {
             }
             if (failedMap.has(pid)) {
               const info = failedMap.get(pid);
-              return { ...p, approval_status: "failed", status: "failed", verified: false, error: info?.error };
+              const keepPending = info?.approval_status === "pending" || info?.image_only;
+              return {
+                ...p,
+                approval_status: keepPending ? "pending" : "failed",
+                lifecycle_status: keepPending ? "pending" : "failed",
+                status: keepPending ? "pending" : "failed",
+                verified: false,
+                error: info?.error,
+                ...(info?.image_only ? { generated_image_error: info?.error || "Image upload to Shopify failed." } : {}),
+                ...(info?.generated_image ? { generated_image: info.generated_image } : {}),
+              };
             }
-            if (targetIds.size > 0 ? targetIds.has(pid) : matchesTask && (p?.approval_status === "pending" || !p?.approval_status)) {
+            if (!isBulkConfirm && (targetIds.size > 0 ? targetIds.has(pid) : matchesTask && (p?.approval_status === "pending" || !p?.approval_status))) {
               return { ...p, approval_status: nextFallbackStatus, lifecycle_status: approved && singleVerified ? "verified" : nextFallbackStatus, status: approved && singleVerified ? "verified" : nextFallbackStatus, verified: nextFallbackStatus === "approved" };
             }
             return p;
@@ -578,6 +601,8 @@ export default function AgentChatPage() {
             result: {
               ...msg.result,
               proposals: updatedProposals,
+              ...(data?.result?.batch_gate ? { batch_gate: data.result.batch_gate } : {}),
+              ...(data?.result?.progress_counts ? { progress_counts: data.result.progress_counts } : {}),
             },
           };
         }),
@@ -601,7 +626,29 @@ export default function AgentChatPage() {
         }
       }
     } catch (err) {
-      setError(getFriendlyErrorMessage(err, "proposal confirmation"));
+      const detailMsg = String(err?.response?.data?.detail || err?.message || "");
+      if (
+        approved &&
+        !confirmIdentityChange &&
+        /modifies product identity|requires explicit confirmation/i.test(detailMsg)
+      ) {
+        let matchedProp = null;
+        for (const m of messages) {
+          const hit = Array.isArray(m?.result?.proposals)
+            ? m.result.proposals.find((p) => String(p?.proposal_id || p?.id || "") === String(proposalId || ""))
+            : null;
+          if (hit) { matchedProp = hit; break; }
+        }
+        setIdentityConfirmModal({
+          title: matchedProp?.product_title || "Confirm Product Identity / Keyword Change",
+          currentWording: matchedProp?.current_values?.title || "(current product title)",
+          proposedWording: matchedProp?.proposed_updates?.seo?.title || matchedProp?.proposed_updates?.title || "(proposed SEO title)",
+          warnings: matchedProp?.validation_warnings || matchedProp?.seo_metadata?.validation_warnings || [detailMsg],
+          onConfirm: () => handleConfirmTask(taskId, true, proposalId, proposalIds, true, proposalVersion),
+        });
+      } else {
+        setError(getFriendlyErrorMessage(err, "proposal confirmation"));
+      }
     } finally {
       setConfirming(false);
       if (autoContinue) {
@@ -610,59 +657,95 @@ export default function AgentChatPage() {
     }
   };
 
-  const handleNextBatch = async (taskId, jobId = null) => {
+  const handleNextBatch = async (taskId, jobId = null, options = {}) => {
     if (nextBatchLoading || loading) return;
     setNextBatchLoading(true);
     setError(null);
 
     try {
-      const data = await fetchNextBulkBatch(taskId, jobId, conversationId);
+      const data = await fetchNextBulkBatch(taskId, jobId, conversationId, options?.seo_mode || null);
       const nextResult = data?.result || data || null;
       if (!nextResult) return;
 
       const resolvedTaskId = data?.task_id || taskId;
       const resolvedJobId = data?.job_id || nextResult?.job_id || jobId;
 
-      setMessages((prev) => {
-        let updatedAny = false;
-        const nextMessages = prev.map((msg) => {
-          const matchesTask = resolvedTaskId && msg.taskId === resolvedTaskId;
-          const matchesJob = resolvedJobId && msg?.result?.job_id === resolvedJobId;
-          if ((matchesTask || matchesJob) && Array.isArray(msg?.result?.proposals)) {
-            updatedAny = true;
-            return {
-              ...msg,
-              content: nextResult.message || msg.content,
-              status: data?.status || msg.status,
-              result: {
-                ...msg.result,
-                ...nextResult,
-              },
-            };
-          }
-          return msg;
-        });
-
-        if (!updatedAny) {
-          return [
-            ...nextMessages,
-            {
-              id: `next_batch_${Date.now()}`,
-              role: "agent",
-              content: nextResult.message || "Next batch generated.",
-              result: nextResult,
-              taskId: resolvedTaskId || null,
-              status: data?.status || null,
-              timestamp: new Date().toISOString(),
-            },
-          ];
-        }
-        return nextMessages;
-      });
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `next_batch_msg_${Date.now()}`,
+          role: "agent",
+          content: nextResult.message || "Next batch generated.",
+          result: nextResult,
+          taskId: resolvedTaskId || null,
+          status: data?.status || null,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
       loadConversations();
       loadProposals();
     } catch (err) {
       setError(getFriendlyErrorMessage(err, "next batch request"));
+    } finally {
+      setNextBatchLoading(false);
+    }
+  };
+
+  const handleRetryBatch = async (taskId, jobId = null) => {
+    if (nextBatchLoading || loading || confirming) return;
+    setNextBatchLoading(true);
+    setError(null);
+
+    try {
+      const data = await retryBulkBatch(taskId, jobId, conversationId);
+      const retryResult = data?.result || data || null;
+      if (!retryResult) return;
+
+      const resolvedTaskId = data?.task_id || taskId;
+      const resolvedJobId = data?.job_id || retryResult?.job_id || jobId;
+
+      setMessages((prev) =>
+        prev.map((msg) => {
+          const matchesTask = resolvedTaskId && msg.taskId === resolvedTaskId;
+          const matchesJob = resolvedJobId && msg?.result?.job_id === resolvedJobId;
+          if ((matchesTask || matchesJob) && Array.isArray(msg?.result?.proposals)) {
+            return {
+              ...msg,
+              content: retryResult.message || msg.content,
+              status: data?.status || msg.status,
+              result: {
+                ...msg.result,
+                ...retryResult,
+              },
+            };
+          }
+          return msg;
+        })
+      );
+      loadConversations();
+      loadProposals();
+      const stillFailedIds = Array.isArray(retryResult.still_failed_ids) ? retryResult.still_failed_ids : [];
+      const retriedCount = Number(retryResult.retried_count || 0);
+      if (stillFailedIds.length > 0) {
+        const stillNorm = new Set(stillFailedIds.map((id) => String(id).split("/").pop()));
+        const failReasons = (Array.isArray(retryResult.proposals) ? retryResult.proposals : [])
+          .filter((p) => p && stillNorm.has(String(p.product_id || "").split("/").pop()))
+          .map((p) => `${p.product_title || p.product_id}: ${p.reason || p.error || "failed"}`);
+        const detail = failReasons.length > 0 ? ` (${failReasons.slice(0, 2).join("; ")})` : "";
+        setToastState({
+          content: `${retryResult.message || `Retried ${retriedCount} item(s); ${stillFailedIds.length} still failed.`}${detail}`,
+          error: true,
+        });
+      } else {
+        setToastState({
+          content: retryResult.message || (retriedCount > 0 ? `Retried ${retriedCount} failed product(s) successfully.` : "No failed items required retrying."),
+          error: false,
+        });
+      }
+    } catch (err) {
+      const friendly = getFriendlyErrorMessage(err, "retry failed items");
+      setError(friendly);
+      setToastState({ content: friendly, error: true });
     } finally {
       setNextBatchLoading(false);
     }
@@ -696,7 +779,7 @@ export default function AgentChatPage() {
     );
   };
 
-  const handleApproveProposal = async (proposal) => {
+  const handleApproveProposal = async (proposal, confirmIdentityChange = false) => {
     const pid = proposal._id || proposal.proposal_id || proposal.id;
     if (!pid || proposalActionLoading) return;
 
@@ -709,10 +792,13 @@ export default function AgentChatPage() {
         proposal_version: proposal.proposal_version || 1,
         approved_fields: proposal.proposed_updates || (proposal.proposed_description ? { descriptionHtml: proposal.proposed_description } : {}),
         task_id: proposal.task_id || null,
+        ...(confirmIdentityChange ? { confirm_identity_change: true } : {}),
       };
 
       const res = await approveDescriptionProposal(pid, actionContext);
       if (res?.verified !== false) {
+        setPendingProposals((prev) => prev.filter((item) => String(item._id || item.proposal_id || item.id) !== String(pid)));
+        setProposalsTotal((prev) => Math.max(0, prev - 1));
         updateProposalStatusInMessages([pid], {
           approval_status: "approved",
           lifecycle_status: "verified",
@@ -721,11 +807,26 @@ export default function AgentChatPage() {
         });
       }
 
+      const detailParts = [];
+      if (res?.message) {
+        detailParts.push(res.message);
+      } else if (res?.verified === false) {
+        detailParts.push(`Changes for "${proposal.product_title || 'product'}" could not be fully verified on Shopify and remain pending.`);
+      } else {
+        detailParts.push(`Successfully approved and pushed changes for "${proposal.product_title || 'product'}" to Shopify. Verified in live store.`);
+      }
+      if (res?.image_result?.shopify_uploaded === true && !detailParts[0].toLowerCase().includes("image:")) {
+        detailParts.push("Image: uploaded and verified on Shopify.");
+      }
+      if (res?.extras_warning && !detailParts[0].includes(res.extras_warning)) {
+        detailParts.push(`Warning: ${res.extras_warning}`);
+      }
+
       // Add feedback message in conversation
       const successMsg = {
         id: `approved_${Date.now()}`,
         role: "agent",
-        content: `Successfully approved and pushed changes for "${proposal.product_title || 'product'}" to Shopify. Verified in live store.`,
+        content: detailParts.join("\n\n"),
         result: res,
         timestamp: new Date().toISOString(),
       };
@@ -734,9 +835,23 @@ export default function AgentChatPage() {
       await loadProposals();
       loadConversations();
     } catch (err) {
-      setError(getFriendlyErrorMessage(err, "proposal approval and push to Shopify"));
-      // A 409 usually means the proposal was already processed; resync the list.
-      await loadProposals();
+      const detailMsg = String(err?.response?.data?.detail || err?.message || "");
+      if (
+        !confirmIdentityChange &&
+        /modifies product identity|requires explicit confirmation/i.test(detailMsg)
+      ) {
+        setIdentityConfirmModal({
+          title: proposal.product_title || "Confirm Product Identity / Keyword Change",
+          currentWording: proposal.current_values?.title || "(current product title)",
+          proposedWording: proposal.proposed_updates?.seo?.title || proposal.proposed_updates?.title || "(proposed SEO title)",
+          warnings: proposal.validation_warnings || proposal.seo_metadata?.validation_warnings || [detailMsg],
+          onConfirm: () => handleApproveProposal(proposal, true),
+        });
+      } else {
+        setError(getFriendlyErrorMessage(err, "proposal approval and push to Shopify"));
+        // A 409 usually means the proposal was already processed; resync the list.
+        await loadProposals();
+      }
     } finally {
       setProposalActionLoading(false);
     }
@@ -758,6 +873,8 @@ export default function AgentChatPage() {
       };
 
       await rejectDescriptionProposal(pid, actionContext);
+      setPendingProposals((prev) => prev.filter((item) => String(item._id || item.proposal_id || item.id) !== String(pid)));
+      setProposalsTotal((prev) => Math.max(0, prev - 1));
       updateProposalStatusInMessages([pid], {
         approval_status: "declined",
         lifecycle_status: "declined",
@@ -793,6 +910,7 @@ export default function AgentChatPage() {
     let failedCount = 0;
     let skippedFlaggedCount = 0;
     const approvedIds = [];
+    const bulkWarnings = [];
 
     for (const prop of proposalsToApprove) {
       const pid = prop._id || prop.proposal_id || prop.id;
@@ -808,11 +926,20 @@ export default function AgentChatPage() {
           approved_fields: prop.proposed_updates || (prop.proposed_description ? { descriptionHtml: prop.proposed_description } : {}),
           task_id: prop.task_id || null,
         };
-        await approveDescriptionProposal(pid, actionContext);
-        approvedCount++;
-        approvedIds.push(pid);
-      } catch {
+        const res = await approveDescriptionProposal(pid, actionContext);
+        if (res?.verified === false) {
+          failedCount++;
+          bulkWarnings.push(`${prop.product_title || "Product"}: ${res.extras_warning || res.message || "Verification failed; remains pending."}`);
+        } else {
+          approvedCount++;
+          approvedIds.push(pid);
+          if (res?.extras_warning) {
+            bulkWarnings.push(`${prop.product_title || "Product"}: ${res.extras_warning}`);
+          }
+        }
+      } catch (err) {
         failedCount++;
+        bulkWarnings.push(`${prop.product_title || "Product"}: ${err?.message || "Approval failed."}`);
       }
     }
 
@@ -826,7 +953,7 @@ export default function AgentChatPage() {
     const bulkMsg = {
       id: `bulk_approve_${Date.now()}`,
       role: "agent",
-      content: `Bulk push completed: ${approvedCount} proposal(s) pushed to live Shopify store.${skippedFlaggedCount > 0 ? ` ${skippedFlaggedCount} flagged proposal(s) skipped (require separate confirmation).` : ''}${failedCount > 0 ? ` ${failedCount} proposal(s) failed or require attention.` : ''}`,
+      content: `Bulk push completed: ${approvedCount} proposal(s) verified on live Shopify store.${skippedFlaggedCount > 0 ? ` ${skippedFlaggedCount} flagged proposal(s) skipped (require separate confirmation).` : ''}${failedCount > 0 ? ` ${failedCount} proposal(s) failed or remain pending.` : ''}${bulkWarnings.length > 0 ? `\n\nDetails:\n${bulkWarnings.map((w) => `• ${w}`).join("\n")}` : ''}`,
       timestamp: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, bulkMsg]);
@@ -862,6 +989,7 @@ export default function AgentChatPage() {
       onSendMessage={handleSendMessage}
       onConfirmTask={handleConfirmTask}
       onNextBatch={handleNextBatch}
+      onRetryBatch={handleRetryBatch}
       onBulkReport={handleBulkReport}
       onViewReport={handleViewReport}
       loading={loading}
@@ -949,6 +1077,14 @@ export default function AgentChatPage() {
   );
 
   return (
+    <Frame>
+      {toastState && (
+        <Toast
+          content={toastState.content}
+          error={Boolean(toastState.error)}
+          onDismiss={() => setToastState(null)}
+        />
+      )}
       <Page
         fullWidth
         title="Product Growth Agent"
@@ -1033,7 +1169,43 @@ export default function AgentChatPage() {
             </Modal.Section>
           </Modal>
         )}
+        {identityConfirmModal && (
+          <Modal
+            open
+            onClose={() => setIdentityConfirmModal(null)}
+            title={`Confirm identity/keyword change: ${identityConfirmModal.title}`}
+            primaryAction={{
+              content: "Confirm & Apply to Shopify",
+              onAction: async () => {
+                const fn = identityConfirmModal.onConfirm;
+                setIdentityConfirmModal(null);
+                if (typeof fn === "function") await fn();
+              },
+            }}
+            secondaryActions={[
+              {
+                content: "Cancel",
+                onAction: () => setIdentityConfirmModal(null),
+              },
+            ]}
+          >
+            <Modal.Section>
+              <BlockStack gap="300">
+                <Text as="p" variant="bodyMd">
+                  This proposal modifies product identity/keywords and requires explicit confirmation before applying to Shopify.
+                </Text>
+                <Box background="bg-surface-secondary" padding="200" borderRadius="100">
+                  <BlockStack gap="100">
+                    <Text as="p" variant="bodySm"><strong>Current wording:</strong> {identityConfirmModal.currentWording}</Text>
+                    <Text as="p" variant="bodySm"><strong>Proposed wording:</strong> {identityConfirmModal.proposedWording}</Text>
+                  </BlockStack>
+                </Box>
+              </BlockStack>
+            </Modal.Section>
+          </Modal>
+        )}
       </Page>
+    </Frame>
   );
 }
 

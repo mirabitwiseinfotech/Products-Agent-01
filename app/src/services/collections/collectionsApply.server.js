@@ -28,12 +28,12 @@ async function fetchCurrent(admin, scope, id) {
   return scope === "collection" ? fetchCollection(admin, id) : fetchProduct(admin, id);
 }
 
-async function writeValues(admin, scope, id, values) {
+async function writeValues(admin, scope, id, values, before = null) {
   const errors = {};
   if (Object.keys(values).length) {
     try {
-      if (scope === "collection") await updateCollection(admin, id, values);
-      else await updateProduct(admin, id, values);
+      if (scope === "collection") await updateCollection(admin, id, values, before);
+      else await updateProduct(admin, id, values, before);
     } catch (error) {
       Object.keys(values).forEach((field) => (errors[field] = error.message));
     }
@@ -171,7 +171,7 @@ export async function applyProposals(admin, shop, proposals, imageResults = []) 
         eligibleRegularProposals.push(p);
         values[p.field] = p.proposed;
       });
-      const writeErrors = await writeValues(admin, scope, resourceId, values);
+      const writeErrors = await writeValues(admin, scope, resourceId, values, before);
       const altWriteErrors = new Map();
       const missingAltImages = new Set();
       for (const p of altProposals) {
@@ -212,10 +212,17 @@ export async function applyProposals(admin, shop, proposals, imageResults = []) 
           items.push({ ...base(p), status: "verification_required", error: "The saved image could not be found during Shopify read-back" });
           return;
         }
+        const otherSeoField = p.field === "seoTitle" ? "seoDescription" : (p.field === "seoDescription" ? "seoTitle" : null);
+        const otherPreserved =
+          !otherSeoField ||
+          values[otherSeoField] !== undefined ||
+          valuesEqual(otherSeoField, readField(after, otherSeoField), readField(before, otherSeoField));
+        const verified = valuesEqual(p.field, saved, p.proposed) && otherPreserved;
         items.push({
           ...base(p),
           saved,
-          status: valuesEqual(p.field, saved, p.proposed) ? "verified" : "verification_required",
+          status: verified ? "verified" : "verification_required",
+          ...(!otherPreserved ? { error: `Shopify read-back showed ${otherSeoField} was not preserved.` } : {}),
         });
       });
     }
@@ -352,7 +359,7 @@ export async function undoAudit(admin, shop, auditId) {
           toRestore.push(i);
         });
         if (toRestore.length) {
-          const writeErrors = await writeValues(admin, scope, resourceId, values);
+          const writeErrors = await writeValues(admin, scope, resourceId, values, current);
           let after = null;
           try {
             after = await fetchCurrent(admin, scope, resourceId);
@@ -361,9 +368,14 @@ export async function undoAudit(admin, shop, auditId) {
           }
           toRestore.forEach((i) => {
             const row = { resourceId, resourceTitle: i.resourceTitle, scope, field: i.field, restoredTo: values[i.field] };
+            const otherSeoField = i.field === "seoTitle" ? "seoDescription" : (i.field === "seoDescription" ? "seoTitle" : null);
+            const otherPreserved =
+              !otherSeoField ||
+              values[otherSeoField] !== undefined ||
+              (after && valuesEqual(otherSeoField, readField(after, otherSeoField), readField(current, otherSeoField)));
             if (writeErrors[i.field]) results.push({ ...row, status: "failed", error: writeErrors[i.field] });
-            else if (after && valuesEqual(i.field, readField(after, i.field), values[i.field])) results.push({ ...row, status: "restored" });
-            else results.push({ ...row, status: "verification_required", error: "Restored value could not be confirmed" });
+            else if (after && valuesEqual(i.field, readField(after, i.field), values[i.field]) && otherPreserved) results.push({ ...row, status: "restored" });
+            else results.push({ ...row, status: "verification_required", error: otherPreserved ? "Restored value could not be confirmed" : `Restored value could not be confirmed (${otherSeoField} changed unexpectedly)` });
           });
         }
       }

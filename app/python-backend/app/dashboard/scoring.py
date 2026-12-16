@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.agent_guides.seo.rubric import is_weak_seo
+
 WEIGHTS = {
     "description": 25,
     "images": 15,
@@ -71,11 +73,10 @@ def score_product(p: dict[str, Any]) -> dict[str, Any]:
     title_ok = TITLE_MIN <= len(title) <= TITLE_MAX and not PLACEHOLDER_TITLE.search(title) and not (len(title) > 5 and title.isupper())
     parts["title"] = WEIGHTS["title"] if title_ok else (round(WEIGHTS["title"] * 0.5) if title else 0)
 
-    seo_ok = SEO_T_MIN <= len(seo_title) <= SEO_T_MAX and SEO_D_MIN <= len(seo_desc) <= SEO_D_MAX
     issues = {
         "missing_description": len(desc.split()) < MIN_DESC_WORDS,
         "missing_images": media == 0,
-        "weak_seo": not seo_ok,
+        "weak_seo": is_weak_seo(p),
         "missing_tags": not tags,
         "poor_title": not title_ok,
         "missing_alt_text": int(p.get("missing_alt_images") or 0) > 0,

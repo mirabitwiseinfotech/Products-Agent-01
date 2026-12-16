@@ -70,9 +70,7 @@ def ai_usage_table_by_plan(
     """Same usage as /table, split per billing plan (pandas and numpy)."""
     from app.key_usage.plan_usage import build_plan_usage
 
-    raw_shop = request.headers.get("x-shop-domain")
-    if not raw_shop:
-        raise HTTPException(status_code=400, detail="Missing X-Shop-Domain header.")
+    shop = _request_shop(request)
 
     def credits_fn(provider, model, prompt_tokens, completion_tokens, est_cost_usd):
         cost = estimate_cost(model, prompt_tokens, completion_tokens) if provider == "gemini" else est_cost_usd
@@ -80,7 +78,7 @@ def ai_usage_table_by_plan(
 
     plan_key = (plan or "").strip().lower() or None
     return build_plan_usage(
-        raw_shop,
+        shop,
         days=days,
         feature=feature,
         plan=plan_key,
@@ -136,9 +134,13 @@ def ai_usage_period_credits(request: _PeriodRequest, days: int = 30):
     """Credits recorded for platform-key requests over the last N days (display only)."""
     from app.key_usage.request_tables import credits_by_group
 
-    shop = request.headers.get("x-shop-domain") or request.headers.get("X-Shop-Domain")
-    if not shop:
+    raw_shop = request.headers.get("x-shop-domain") or request.headers.get("X-Shop-Domain")
+    if not raw_shop:
         return {"credits_used": 0, "days": 0}
+    try:
+        shop = normalize_shop_domain(raw_shop)
+    except Exception:
+        shop = raw_shop.strip().lower()
     start_text = request.query_params.get("since")
     if start_text:
         from app.key_usage.credit_limit import credits_since, parse_time

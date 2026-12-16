@@ -32,6 +32,7 @@ class AgentMessageRequest(BaseModel):
     product_ids: list[str] | None = None
     target_fields: list[str] | None = None
     seo_mode: Literal["standard", "trending"] | None = None
+    replace_proposal_id: str | None = None
 
 
 class AgentConfirmationRequest(BaseModel):
@@ -63,6 +64,7 @@ class AgentNextBatchRequest(BaseModel):
     task_id: str | None = None
     job_id: str | None = None
     conversation_id: str | None = None
+    seo_mode: Literal["standard", "trending"] | None = None
 
     @model_validator(mode="after")
     def validate_task_or_job(self):

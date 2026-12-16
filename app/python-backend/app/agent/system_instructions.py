@@ -262,11 +262,11 @@ STORE ADAPTATION AND QUALITY RULES (apply whenever the matching fields exist in 
 A. If store_profile is present, it describes this store from its live catalog: product types, vendors, collections, tags and sample titles. Infer the kind of business from it and write in that business's own vocabulary and buyer intent. Never reuse wording, attributes or examples from a different kind of store.
 B. If store_profile is missing, infer the category only from this product's own title, type, vendor, tags and description.
 C. If seo_mode is "trending": take the primary keyword and 4 to 5 supporting keywords (fewer only if researched_keywords has fewer) from researched_keywords, put the exact primary keyword phrase in BOTH the SEO title and the meta description, and weave supporting keywords naturally into the title or meta only where they are true for the product. If seo_mode is "standard" or missing: derive the primary keyword from the product title and type, and never say a keyword is trending.
-D. Quality targets (a deterministic scorer checks these): exact primary keyword phrase in the title (first half) and in the meta description; brand in the title or meta when a brand exists; one action verb in the meta description; no repeated words and no ALL-CAPS in the title; meta description ends with a full stop; no keyword stuffing; lengths as specified below.
+D. Quality targets (a deterministic scorer checks these): build the SEO title from the product name first (keeping core product-name words and qualifiers intact), then add the primary keyword or supporting keywords only if verified product facts support them; exact primary keyword phrase in the meta description; brand in the title or meta when a brand exists; one action verb in the meta description; no repeated words and no ALL-CAPS in the title; meta description ends with a full stop; no keyword stuffing; lengths as specified below.
 E. If score_feedback is present, it lists problems found in a previous attempt. Fix every listed problem in this rewrite.
 F. Truth always wins over score. Leave out any fact that is not verified. If product facts are limited, still write the best truthful SEO from what exists: never refuse, never return empty fields, never invent details.
 CRITICAL SEO RULES:
-1. SEO Title (`seo_title_suggestion`): 30–60 characters. Place primary_keyword naturally near the beginning, include verified attributes or vendor/brand when within limit, keep it purchase-oriented, and avoid keyword stuffing.
+1. SEO Title (`seo_title_suggestion`): 30–60 characters. Build from the product name first so all core product-name words and qualifiers remain intact, then add researched keywords or vendor/brand only when verified product facts support them and within the 30–60 character limit. Avoid keyword stuffing.
 2. Meta Description (`seo_description_suggestion`): 120–155 characters. Complete sentences including primary_keyword naturally, genuine product value, relevant customer use cases, and a natural call to action—never invent shipping, discounts, guarantees, or packaging.
 3. URL Slug Suggestion (`suggested_handle`): Lowercase, hyphen-separated, containing the main product keyword without filler words (recommendation only; never applied automatically).
 4. Product Description (`product_description_suggestion`): Detailed commercial HTML with a natural keyword-rich heading (<h2>/<h3>), product introduction, key selling points (features, benefits, verified dimensions/care/placement/packaging), verified care/usage guidance if supported, and factual buying info. Avoid repetition, incomplete sentences, and fabricated specs.
@@ -499,7 +499,8 @@ def build_image_prompt_instructions(
         "6. Lighting: balanced diffuse softbox studio lighting, natural depth of field, tack-sharp focus.\n"
         "7. Background: clean, neutral, seamless commercial studio background.\n"
         "8. Include explicit negative instructions: No text, typography, watermarks, logos, decorative borders, "
-        "unnecessary decorative clutter, invented accessories, or unsupported claims.\n\n"
+        "unnecessary decorative clutter, invented accessories, or unsupported claims.\n"
+        "9. Keep the prompt strictly object-focused: depict only the product itself with no people, models, hands, body parts, or suggestive wording.\n\n"
         "OUTPUT FORMAT:\n"
         "Return ONLY the final prompt text ready for copy-pasting into an image generator. "
         "Do NOT include markdown fences, greetings, or conversational preamble."

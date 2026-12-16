@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
-import { useFetcher } from "react-router";
+import { useEffect, useRef, useState } from "react";
 import {
   Badge, Banner, BlockStack, Button, InlineStack, Modal, Pagination, Select, Spinner, Text,
 } from "@shopify/polaris";
 import { Cpu, ListChecks } from "lucide-react";
 import DataCardTable from "../common/DataCardTable";
 import SectionTitle from "../common/SectionTitle";
+import { fetchUsageJson, getLastUsageEventTime, invalidateUsageCache } from "./usageClient";
 
 const PAGE_SIZE = 25;
 const nf = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
@@ -47,40 +47,100 @@ function Pager({ page, total, onChange }) {
 }
 
 export default function RequestUsageTables() {
-  const reqFetcher = useFetcher();
-  const callFetcher = useFetcher();
   const [days, setDays] = useState("30");
   const [requestPage, setRequestPage] = useState(1);
   const [callPage, setCallPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
   const [open, setOpen] = useState(null);
+  const [reqState, setReqState] = useState({ data: null, loading: true, error: null });
+  const [callState, setCallState] = useState({ data: null, loading: true, error: null });
+  const lastLoadedAtRef = useRef(0);
 
   useEffect(() => {
+    let cancelled = false;
     const qs = new URLSearchParams({
       only: "requests",
       days,
       tz_offset: String(new Date().getTimezoneOffset()),
       request_page: String(requestPage),
     });
-    reqFetcher.load(`/app/ai-requests?${qs}`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const url = `/app/ai-requests?${qs}`;
+
+    setReqState((prev) => ({ ...prev, loading: true, error: null }));
+    fetchUsageJson(url, { force: false })
+      .then((res) => {
+        if (!cancelled) {
+          lastLoadedAtRef.current = Date.now();
+          setReqState({ data: res?.requests || null, loading: false, error: res?.error || null });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setReqState((prev) => ({ ...prev, loading: false, error: "Could not load request usage. Please try again." }));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [days, requestPage, refresh]);
 
   useEffect(() => {
+    let cancelled = false;
     const qs = new URLSearchParams({
       only: "calls",
       days,
       tz_offset: String(new Date().getTimezoneOffset()),
       call_page: String(callPage),
     });
-    callFetcher.load(`/app/ai-requests?${qs}`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const url = `/app/ai-requests?${qs}`;
+
+    setCallState((prev) => ({ ...prev, loading: true, error: null }));
+    fetchUsageJson(url, { force: false })
+      .then((res) => {
+        if (!cancelled) {
+          lastLoadedAtRef.current = Date.now();
+          setCallState({ data: res?.calls || null, loading: false, error: res?.error || null });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCallState((prev) => ({ ...prev, loading: false, error: "Could not load AI call usage. Please try again." }));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [days, callPage, refresh]);
 
-  const requestsData = reqFetcher.data?.requests;
-  const callsData = callFetcher.data?.calls;
-  const error = reqFetcher.data?.error || callFetcher.data?.error;
-  const loading = reqFetcher.state !== "idle" || callFetcher.state !== "idle";
+  useEffect(() => {
+    const triggerRefresh = () => {
+      invalidateUsageCache("/app/ai-requests");
+      setRefresh((n) => n + 1);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && getLastUsageEventTime() > lastLoadedAtRef.current) {
+        triggerRefresh();
+      }
+    };
+    const onStorage = (e) => {
+      if (e.key === "ai_usage_last_updated") triggerRefresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("ai-usage-updated", triggerRefresh);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("ai-usage-updated", triggerRefresh);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  const requestsData = reqState.data;
+  const callsData = callState.data;
+  const error = reqState.error || callState.error;
+  const loading = reqState.loading || callState.loading;
   const totals = requestsData?.totals;
   const changeDays = (value) => {
     setDays(value);
@@ -106,7 +166,7 @@ export default function RequestUsageTables() {
         <InlineStack gap="200" blockAlign="center">
           {loading && <Spinner size="small" accessibilityLabel="Loading request usage" />}
           <Select label="Period" labelInline options={PERIODS} value={days} onChange={changeDays} />
-          <Button onClick={() => setRefresh((n) => n + 1)}>Refresh</Button>
+          <Button onClick={() => { invalidateUsageCache("/app/ai-requests"); setRefresh((n) => n + 1); }}>Refresh</Button>
         </InlineStack>
       </InlineStack>
 

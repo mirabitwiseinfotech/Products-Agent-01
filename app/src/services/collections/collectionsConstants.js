@@ -2,6 +2,7 @@
 
 export const PAGE_SIZE = 10;
 export const MAX_SELECTED_COLLECTIONS = 10;
+export const COLLECTION_PRODUCT_BATCH_SIZE = 50;
 
 export const COLLECTION_FIELDS = [
   { key: "title", label: "Collection title" },

@@ -88,6 +88,7 @@ export function AgentChat({
   onSendMessage,
   onConfirmTask,
   onNextBatch,
+  onRetryBatch,
   onViewReport,
   onBulkReport,
   loading = false,
@@ -119,7 +120,25 @@ export function AgentChat({
       setTimeout(() => setLoadingStageIndex(3), 6000),
     ]
 
-    return () => {
+    const verifiedProductIds = (() => {
+    const set = new Set()
+    for (const m of messages) {
+      const props = m?.result?.proposals
+      if (!Array.isArray(props)) continue
+      for (const p of props) {
+        if (!p) continue
+        const st = String(p.approval_status || p.status || '').toLowerCase()
+        const life = String(p.lifecycle_status || '').toLowerCase()
+        if (p.verified === true || st === 'approved' || st === 'verified' || life === 'verified') {
+          const nid = normProductId(p.product_id)
+          if (nid) set.add(nid)
+        }
+      }
+    }
+    return set
+  })()
+
+  return () => {
       timers.forEach(clearTimeout)
     }
   }, [loading])
@@ -130,6 +149,24 @@ export function AgentChat({
     if (!area || (messages.length === 0 && !loading)) return
     area.scrollTo({ top: area.scrollHeight, behavior: 'smooth' })
   }, [messages, loading, loadingStageIndex])
+
+  const verifiedProductIds = (() => {
+    const set = new Set()
+    for (const m of messages) {
+      const props = m?.result?.proposals
+      if (!Array.isArray(props)) continue
+      for (const p of props) {
+        if (!p) continue
+        const st = String(p.approval_status || p.status || '').toLowerCase()
+        const life = String(p.lifecycle_status || '').toLowerCase()
+        if (p.verified === true || st === 'approved' || st === 'verified' || life === 'verified') {
+          const nid = normProductId(p.product_id)
+          if (nid) set.add(nid)
+        }
+      }
+    }
+    return set
+  })()
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 110px)', minHeight: '480px' }}>
@@ -220,7 +257,25 @@ export function AgentChat({
               <InlineGrid columns={{ xs: 1, sm: 2 }} gap="400">
                 {WELCOME_PROMPT_CARDS.map((card) => {
                   const IconComponent = card.Icon
-                  return (
+                  const verifiedProductIds = (() => {
+    const set = new Set()
+    for (const m of messages) {
+      const props = m?.result?.proposals
+      if (!Array.isArray(props)) continue
+      for (const p of props) {
+        if (!p) continue
+        const st = String(p.approval_status || p.status || '').toLowerCase()
+        const life = String(p.lifecycle_status || '').toLowerCase()
+        if (p.verified === true || st === 'approved' || st === 'verified' || life === 'verified') {
+          const nid = normProductId(p.product_id)
+          if (nid) set.add(nid)
+        }
+      }
+    }
+    return set
+  })()
+
+  return (
                     <Card key={card.title} background="bg-surface-secondary" padding="400">
                       <BlockStack gap="200">
                         <InlineStack align="start">
@@ -252,6 +307,7 @@ export function AgentChat({
                 message={msg}
                 onConfirmTask={onConfirmTask}
                 onNextBatch={onNextBatch}
+                onRetryBatch={onRetryBatch}
                 confirming={confirming}
                 nextBatchLoading={nextBatchLoading}
                 loading={loading}
@@ -260,6 +316,7 @@ export function AgentChat({
                 onBulkReport={onBulkReport}
                 onDeleteMessage={onDeleteMessage}
                 supersededIds={supersededIds}
+                verifiedProductIds={verifiedProductIds}
               />
             ))}
 

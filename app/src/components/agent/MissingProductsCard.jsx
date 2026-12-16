@@ -4,6 +4,8 @@ import { FolderTree, ImageOff } from 'lucide-react'
 
 export function MissingProductsCard({
   products: rawProducts = [],
+  remainingCount: remainingCountProp = null,
+  verifiedProductIds = null,
   title = 'Products Requiring Attention',
   messageText = '',
   filterField = null,
@@ -17,6 +19,9 @@ export function MissingProductsCard({
   const products = useMemo(() => {
     const realFields = new Set(['title', 'description', 'category', 'tags', 'images', 'seo', 'seo_title', 'seo_description'])
     return (rawProducts || []).reduce((acc, prod) => {
+      if (prod && prod.weak_seo === false) {
+        return acc
+      }
       if (!Array.isArray(prod && prod.issues)) {
         acc.push(prod)
         return acc
@@ -35,9 +40,25 @@ export function MissingProductsCard({
 
   if (!products || products.length === 0) return null
 
+  const unverifiedProducts = verifiedProductIds && verifiedProductIds.size > 0
+    ? products.filter((p) => {
+        const raw = p.numeric_product_id || p.numeric_id || p.product_id || p.id || ''
+        const nid = String(raw).split('/').pop().trim()
+        return !nid || !verifiedProductIds.has(nid)
+      })
+    : products
+  const liveCount = unverifiedProducts.length
+  const isProductNeedsInfo = (prod) => Boolean(
+    prod?.needs_info ||
+    prod?.seo_needs_info ||
+    prod?.seo_improvable === false ||
+    prod?.seo_no_improvement_reason ||
+    ['needs_information', 'needs_info', 'conflicting_information'].includes(String(prod?.approval_status || prod?.status || '').toLowerCase())
+  )
+
   // Show up to 6 products inline with quick actions
-  const displayItems = products.slice(0, 6)
-  const remainingCount = products.length - displayItems.length
+  const displayItems = unverifiedProducts.slice(0, 6)
+  const remainingCount = Math.max(0, liveCount - displayItems.length)
 
   const lowerFilter = (filterField || '').toLowerCase()
   const lowerTitle = `${title || ''} ${messageText || ''}`.toLowerCase()
@@ -54,7 +75,9 @@ export function MissingProductsCard({
         ? 'weak_description'
         : lowerFilter === 'image' || lowerFilter === 'images' || lowerTitle.includes('image') || lowerTitle.includes('photo')
           ? 'image'
-          : lowerFilter === 'seo' || lowerTitle.includes('seo')
+          : lowerFilter === 'category' || lowerFilter === 'categories' || lowerTitle.includes('categor')
+            ? 'category'
+            : lowerFilter === 'seo' || lowerTitle.includes('seo')
             ? 'seo'
             : lowerFilter === 'title' || lowerTitle.includes('title')
               ? 'title'
@@ -64,39 +87,55 @@ export function MissingProductsCard({
                   ? 'description'
                   : 'all'
 
-  // Dynamic bulk button label and prompt based on issue type and filtered product count
-  let bulkActionLabel = `Improve all issues for ${products.length} products`
-  let bulkActionPrompt = 'Improve all issues for all incomplete products'
-
-  if (activeFilter === 'alt_text') {
-    bulkActionLabel = `Add alt text for ${products.length} products`
-    bulkActionPrompt = 'Improve missing alt text in my store.'
-  } else if (activeFilter === 'missing_description') {
-    bulkActionLabel = `Improve descriptions for ${products.length} products`
-    bulkActionPrompt = `Improve descriptions for all ${products.length} products with missing descriptions.`
-  } else if (activeFilter === 'weak_description') {
-    bulkActionLabel = `Improve descriptions for ${products.length} products`
-    bulkActionPrompt = `Improve descriptions for all ${products.length} products with weak descriptions.`
-  } else if (activeFilter === 'description') {
-    bulkActionLabel = `Improve descriptions for ${products.length} products`
-    bulkActionPrompt = `Improve descriptions for all ${products.length} products with description issues.`
-  } else if (activeFilter === 'seo') {
-    bulkActionLabel = `Improve SEO for ${products.length} products`
-    bulkActionPrompt = `Improve SEO for all ${products.length} products with SEO issues.`
-  } else if (activeFilter === 'image') {
-    bulkActionLabel = `Improve images for ${products.length} products`
-    bulkActionPrompt = `Improve images for all ${products.length} products with missing images.`
-  } else if (activeFilter === 'tags') {
-    bulkActionLabel = `Improve tags for ${products.length} products`
-    bulkActionPrompt = `Improve tags for all ${products.length} products with missing tags.`
-  } else if (activeFilter === 'title') {
-    bulkActionLabel = `Improve titles for ${products.length} products`
-    bulkActionPrompt = `Improve titles for all ${products.length} products with title issues.`
+  const formatBatchLabel = (verb, count) => {
+    if (!count || count <= 0) return null
+    if (count <= 10) return `${verb} for ${count} ${count === 1 ? 'product' : 'products'}`
+    return `${verb} for next 10 of ${count} products`
   }
 
+  const improvableProducts = activeFilter === 'seo'
+    ? unverifiedProducts.filter((p) => !isProductNeedsInfo(p))
+    : unverifiedProducts
+  const actionableCount = improvableProducts.length
+
+  // Dynamic bulk button label and prompt based on issue type and live remaining count
+  let bulkActionLabel = formatBatchLabel('Improve all issues', liveCount)
+  let bulkActionPrompt = 'Improve issues for 10 incomplete products'
+
+  if (activeFilter === 'alt_text') {
+    bulkActionLabel = formatBatchLabel('Add alt text', liveCount)
+    bulkActionPrompt = 'Improve missing alt text in my store.'
+  } else if (activeFilter === 'missing_description') {
+    bulkActionLabel = formatBatchLabel('Improve descriptions', liveCount)
+    bulkActionPrompt = `Improve descriptions for all ${liveCount} products with missing descriptions.`
+  } else if (activeFilter === 'weak_description') {
+    bulkActionLabel = formatBatchLabel('Improve descriptions', liveCount)
+    bulkActionPrompt = `Improve descriptions for all ${liveCount} products with weak descriptions.`
+  } else if (activeFilter === 'description') {
+    bulkActionLabel = formatBatchLabel('Improve descriptions', liveCount)
+    bulkActionPrompt = `Improve descriptions for all ${liveCount} products with description issues.`
+  } else if (activeFilter === 'seo') {
+    bulkActionLabel = actionableCount > 0 ? formatBatchLabel('Improve SEO', actionableCount) : 'Improve SEO for 0 products'
+    bulkActionPrompt = `Improve SEO for all ${actionableCount} products with SEO issues.`
+  } else if (activeFilter === 'image') {
+    bulkActionLabel = formatBatchLabel('Improve images', liveCount)
+    bulkActionPrompt = `Improve images for all ${liveCount} products with missing images.`
+  } else if (activeFilter === 'tags') {
+    bulkActionLabel = formatBatchLabel('Improve tags', liveCount)
+    bulkActionPrompt = `Improve tags for all ${liveCount} products with missing tags.`
+  } else if (activeFilter === 'title') {
+    bulkActionLabel = formatBatchLabel('Improve titles', liveCount)
+    bulkActionPrompt = `Improve titles for all ${liveCount} products with title issues.`
+  } else if (activeFilter === 'category') {
+    bulkActionLabel = formatBatchLabel('Fix categories', liveCount)
+    bulkActionPrompt = `Fix missing categories for all ${liveCount} products.`
+  }
+
+  const allIssuesLabel = formatBatchLabel('Improve all issues', liveCount)
+
   const handleBulkClick = () => {
-    if (onSendMessage && !disabled) {
-      const productIds = products
+    if (onSendMessage && !disabled && improvableProducts.length > 0) {
+      const productIds = improvableProducts
         .map((p) => {
           const raw = p.numeric_product_id || p.numeric_id || p.product_id || p.id || ''
           return String(raw).split('/').pop().trim()
@@ -111,6 +150,7 @@ export function MissingProductsCard({
         image: ['media'],
         tags: ['tags'],
         title: ['title'],
+        category: ['category'],
       }
       const targetFields = targetFieldsMap[activeFilter]
       const options = {}
@@ -129,15 +169,24 @@ export function MissingProductsCard({
   }
 
   const handleBulkAllIssuesClick = () => {
-    if (disabled) return
-    const productIds = products
-      .map((p) => p.product_id || p.id)
-      .filter(Boolean)
-    if (onBulkReport && productIds.length > 0) {
-      onBulkReport(productIds)
-    } else if (onSendMessage) {
-      onSendMessage('Improve all issues for all incomplete products')
+    if (disabled || !onSendMessage || unverifiedProducts.length === 0) return
+    const seen = new Set()
+    const productIds = []
+    for (const p of unverifiedProducts) {
+      const raw = p.numeric_product_id || p.numeric_id || p.product_id || p.id || ''
+      const id = String(raw).split('/').pop().trim()
+      if (id && !seen.has(id)) {
+        seen.add(id)
+        productIds.push(id)
+      }
     }
+    const options =
+      productIds.length === 1
+        ? { scope: 'specific_product', product_ids: productIds }
+        : productIds.length > 1
+          ? { scope: 'selected_products', product_ids: productIds }
+          : undefined
+    onSendMessage('Improve issues for 10 incomplete products', options)
   }
 
   return (
@@ -150,39 +199,58 @@ export function MissingProductsCard({
               <Text variant="headingSm" as="h4">
                 {title}
               </Text>
-              <Badge tone="attention">{`${products.length} Products`}</Badge>
+              <Badge tone={liveCount > 0 ? 'attention' : 'success'}>{`${liveCount} Products`}</Badge>
             </InlineStack>
 
-            <InlineStack gap="200" wrap>
-              {activeFilter !== 'all' ? (
-                <>
-                  <Button
-                    variant="primary"
-                    size="slim"
-                    disabled={disabled}
-                    onClick={handleBulkClick}
-                  >
-                    {bulkActionLabel}
-                  </Button>
-                  <Button
-                    size="slim"
-                    disabled={disabled}
-                    onClick={handleBulkAllIssuesClick}
-                  >
-                    Improve all issues for all incomplete products
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  variant="primary"
-                  size="slim"
-                  disabled={disabled}
-                  onClick={handleBulkAllIssuesClick}
-                >
-                  Improve all issues for all incomplete products
-                </Button>
-              )}
-            </InlineStack>
+            {liveCount > 0 && (
+              <InlineStack gap="200" wrap>
+                {activeFilter !== 'all' ? (
+                  <>
+                    {bulkActionLabel && (
+                      <Button
+                        variant="primary"
+                        size="slim"
+                        disabled={disabled || (activeFilter === 'seo' && actionableCount === 0)}
+                        onClick={handleBulkClick}
+                      >
+                        {bulkActionLabel}
+                      </Button>
+                    )}
+                    {allIssuesLabel && (
+                      <Button
+                        size="slim"
+                        disabled={disabled}
+                        onClick={handleBulkAllIssuesClick}
+                      >
+                        {allIssuesLabel}
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {allIssuesLabel && (
+                      <Button
+                        variant="primary"
+                        size="slim"
+                        disabled={disabled}
+                        onClick={handleBulkAllIssuesClick}
+                      >
+                        {allIssuesLabel}
+                      </Button>
+                    )}
+                    {onSendMessage && (
+                      <Button
+                        size="slim"
+                        disabled={disabled}
+                        onClick={() => onSendMessage('Improve issues for 10 incomplete products', { seo_mode: 'trending' })}
+                      >
+                        Improve 10 (Trending SEO)
+                      </Button>
+                    )}
+                  </>
+                )}
+              </InlineStack>
+            )}
           </InlineStack>
 
           <Divider />
@@ -190,7 +258,7 @@ export function MissingProductsCard({
           {/* List of Affected Products */}
           <BlockStack gap="300">
             {displayItems.map((prod, idx) => {
-              const productTitle = prod.title || prod.product_title || `Product #${prod.product_id || idx + 1}`
+              const productTitle = prod.title || prod.product_title || prod.name || `Product #${prod.product_id || idx + 1}`
               const score = prod.readiness_score !== undefined ? Math.round(prod.readiness_score) : null
               const rawId = prod.numeric_product_id || (prod.product_id ? String(prod.product_id).split('/').pop() : '')
               const issueFields = prod.issue_fields || []
@@ -203,8 +271,16 @@ export function MissingProductsCard({
               const missingImg = prod.has_images === false || prod.images_missing === true || prod.images_count === 0 || issuesList.some(i => i.field === 'images' && String(i.issue || '').toLowerCase().includes('no images'))
               const isMissingTags = (prod.tags && prod.tags.length === 0) || issuesList.some(i => i.field === 'tags')
               const hasSeoIssue = issuesList.some(i => ['seo', 'seo_title', 'seo_description'].includes(i.field)) || issueFields.some(f => ['seo', 'seo_title', 'seo_description'].includes(f))
+              const prodNeedsInfo = isProductNeedsInfo(prod)
+              const seoScoreVal = prod.seo_score !== undefined && prod.seo_score !== null ? Math.round(prod.seo_score) : null
+              const noImpReason = prod.seo_no_improvement_reason || prod.reason || (Array.isArray(prod.missing_information) && prod.missing_information[0]) || ''
+              const noImprovementText = prodNeedsInfo
+                ? (seoScoreVal !== null
+                  ? `score ${seoScoreVal}, no improvement possible: ${noImpReason || 'missing required product details'}`
+                  : `no improvement possible: ${noImpReason || 'missing required product details'}`)
+                : ''
 
-              const issueExpl = issuesList.map(i => i.issue).filter(Boolean).join(' · ') || prod.recommended_action || ''
+              const issueExpl = noImprovementText || issuesList.map(i => i.issue).filter(Boolean).join(' · ') || prod.recommended_action || ''
 
               return (
                 <Box
@@ -255,7 +331,7 @@ export function MissingProductsCard({
                         <Button
                           size="micro"
                           variant="primary"
-                          disabled={disabled}
+                          disabled={disabled || prodNeedsInfo}
                           onClick={() => onImproveProduct(prod, 'improve_all_issues')}
                         >
                           Improve All Issues
@@ -276,7 +352,7 @@ export function MissingProductsCard({
                         </Button>
                         <Button
                           size="micro"
-                          disabled={disabled}
+                          disabled={disabled || prodNeedsInfo}
                           onClick={() => onImproveProduct(prod, 'seo')}
                         >
                           SEO

@@ -5,6 +5,8 @@ or models change. More specific names must come first.
 """
 
 PRICES = [
+    ("gemini-4-hydrogen", 1.50, 7.50),
+    ("4-hydrogen", 1.50, 7.50),
     ("2.0-flash-lite", 0.075, 0.30),
     ("2.0-flash", 0.10, 0.40),
     ("2.5-flash-lite", 0.10, 0.40),

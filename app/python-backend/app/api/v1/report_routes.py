@@ -23,7 +23,6 @@ from app.agent.report import (
 from app.api.v1.agent_chat_dependencies import StoreContext, catalog_read_context
 from app.api.v1.agent_chat_helpers import _save_simple_chat_message
 from app.core.config import settings
-from app.shopify.access import shopify_client as default_shopify_client
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +57,10 @@ class ProductReportRequest(BaseModel):
 def _resolve_client(context: StoreContext | None):
     if context and getattr(context, "shopify_client", None):
         return context.shopify_client
-    return default_shopify_client
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="No authenticated Shopify store client is available.",
+    )
 
 
 @router.post("/product")
@@ -158,6 +160,18 @@ async def generate_product_report(
 async def generate_bulk_report(
     request: BulkReportRequest,
     context: StoreContext = Depends(catalog_read_context),
+):
+    from app.api.v1.agent_chat_routes import _run_with_background_fallback
+    return await _run_with_background_fallback(
+        _generate_bulk_report_impl(request=request, context=context),
+        context.shop_domain,
+        getattr(request, "conversation_id", None),
+    )
+
+
+async def _generate_bulk_report_impl(
+    request: BulkReportRequest,
+    context: StoreContext,
 ):
     """Generate a consolidated All-Issues report for a scoped set of incomplete products.
 

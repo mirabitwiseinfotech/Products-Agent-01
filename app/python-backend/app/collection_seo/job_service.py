@@ -270,16 +270,27 @@ async def _run_job(job_id: str, shop: str, request: ProposeRequestV2) -> None:
         statuses = result.get("statuses") or []
         warnings = result.get("warnings") or []
 
-        # If every collection failed with a collection-level error, mark the job failed
+        # If every collection failed with a collection-level error, or no proposals were produced due to failures, mark failed
+        audit_summary = result.get("auditSummary") or {}
+        unresolved_failures = int(audit_summary.get("unresolvedFailureCount") or audit_summary.get("failedCount") or 0)
         failed_col_warnings = [w for w in warnings if isinstance(w, str) and w.startswith("Collection '") and " failed (" in w]
+        terminal_status = result.get("terminalStatus") or "completed"
         if request.collections and len(failed_col_warnings) >= len(request.collections) and not proposals:
+            terminal_status = "failed"
+        elif not proposals and unresolved_failures > 0:
+            terminal_status = "failed"
+        elif proposals and (unresolved_failures > 0 or len(failed_col_warnings) > 0):
+            terminal_status = "partial_success"
+
+        if terminal_status == "failed" and not proposals:
+            err_summary = "; ".join(failed_col_warnings[:3]) if failed_col_warnings else (warnings[0] if warnings else "Generation failed for all requested items.")
             def _mark_all_failed() -> None:
                 _jobs_coll.update_one(
                     {"_id": oid, "store": shop},
                     {
                         "$set": {
                             "status": "failed",
-                            "error": "; ".join(failed_col_warnings[:3]),
+                            "error": err_summary,
                             "updated_at": _now(),
                         }
                     },
@@ -294,7 +305,7 @@ async def _run_job(job_id: str, shop: str, request: ProposeRequestV2) -> None:
                 {"_id": oid, "store": shop},
                 {
                     "$set": {
-                        "status": "completed",
+                        "status": terminal_status,
                         "progress": {
                             "totalCollections": len(request.collections),
                             "completedCollections": len(request.collections),
@@ -442,7 +453,7 @@ def get_job_result(
     if not doc:
         return None
     status = doc.get("status") or "failed"
-    if status != "completed":
+    if status not in ("completed", "partial_success"):
         return {"jobId": job_id, "status": status, "error": doc.get("error")}
     meta = doc.get("summary_result") or {}
     proposals = _load_chunks(job_id, norm_shop, "proposals", offset=offset, limit=limit)
@@ -450,6 +461,7 @@ def get_job_result(
     total_proposals = meta.get("totalProposals", len(proposals))
     next_offset = offset + len(proposals)
     return {
+        "status": status,
         "proposals": proposals,
         "warnings": meta.get("warnings") or [],
         "aiUsed": bool(meta.get("aiUsed")),

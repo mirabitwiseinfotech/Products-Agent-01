@@ -42,6 +42,61 @@ COLLECTION_FIELDS = ["title", "descriptionHtml", "seoTitle", "seoDescription", "
 MAX_PARALLEL = 3
 COLLECTION_MAX_PARALLEL = max(1, int(os.getenv("COLLECTION_SEO_MAX_PARALLEL_COLLECTIONS", "3") or "3"))
 PRODUCT_TIMEOUT = 100
+RETRY_PASSES = min(3, max(0, int(os.getenv("COLLECTION_SEO_RETRY_PASSES", "2") or "2")))
+RETRY_WAIT_SECONDS = max(1.0, float(os.getenv("COLLECTION_SEO_RETRY_WAIT_SECONDS", "20") or "20"))
+
+
+async def _retry_recoverable_items(
+    pending_items,
+    call_fn,
+    is_recoverable_fn,
+    *,
+    passes=RETRY_PASSES,
+    default_wait=RETRY_WAIT_SECONDS,
+    sleep_fn=asyncio.sleep,
+    max_total_seconds=None,
+    clock=time.monotonic,
+):
+    """Retry only recoverable failed items across bounded async passes."""
+    results = {}
+    pending = list(pending_items)
+    max_passes = max(0, min(3, int(passes)))
+    started = clock()
+
+    for _ in range(max_passes):
+        if not pending:
+            break
+        if max_total_seconds is not None and (clock() - started) >= max_total_seconds:
+            break
+
+        retry_hints = []
+        for _, _, last_out in pending:
+            val = getattr(last_out, "retry_after_seconds", None) if isinstance(last_out, BaseException) else (last_out.get("retry_after_seconds") if isinstance(last_out, dict) else None)
+            if isinstance(val, (int, float)) and val >= 0:
+                retry_hints.append(float(val))
+        raw_wait = max(retry_hints) if retry_hints else float(default_wait)
+        wait_s = max(5.0, min(60.0, raw_wait))
+
+        if max_total_seconds is not None:
+            remaining = max_total_seconds - (clock() - started)
+            if remaining <= 0:
+                break
+            wait_s = min(wait_s, remaining)
+
+        await sleep_fn(wait_s)
+        outs = await asyncio.gather(
+            *[call_fn(item) for _, item, _ in pending],
+            return_exceptions=True,
+        )
+
+        next_pending = []
+        for (key, item, _), out in zip(pending, outs):
+            results[key] = out
+            if is_recoverable_fn(out):
+                next_pending.append((key, item, out))
+        pending = next_pending
+
+    return results
 
 _SHARED: contextvars.ContextVar = contextvars.ContextVar("collection_shared_research", default=None)
 
@@ -80,7 +135,13 @@ def _install_override():
                 out["available"] = False
                 out["status"] = out["research_status"] = getattr(kws, "STATUS_SHOPIFY_ONLY", out.get("status"))
                 out["reason"] = "No researched keyword matched this product's own name, so Shopify product facts were used."
-        shared["reuse_count"] += 1
+        reused_set = shared.setdefault("reused_products", set())
+        pid_key = str((product or {}).get("id") or "")
+        if pid_key:
+            reused_set.add(pid_key)
+            shared["reuse_count"] = len(reused_set)
+        else:
+            shared["reuse_count"] += 1
         log.info("%s keyword research REUSED collection=%s product=%s reuse=%d",
                  TAG, shared["collection"], out["product_title"], shared["reuse_count"])
         return out
@@ -517,7 +578,22 @@ async def _generate_product(
 ) -> Dict[str, Any]:
     from .proposal_service import _differs
 
-    out: Dict[str, Any] = {"rows": [], "kept": [], "warnings": [], "already_complete_text": False, "provider_error": False}
+    out: Dict[str, Any] = {
+        "rows": [],
+        "kept": [],
+        "warnings": [],
+        "already_complete_text": False,
+        "provider_error": False,
+        "failed_fields": [],
+    }
+    shared = _SHARED.get()
+    if shared is not None and (shared.get("research") or {}).get("available") and any(f in RESEARCH_FIELDS for f in wanted):
+        reused_set = shared.setdefault("reused_products", set())
+        pid_key = str(p.id or "")
+        if pid_key and pid_key not in reused_set:
+            reused_set.add(pid_key)
+            shared["reuse_count"] = len(reused_set)
+
     text_fields = [f for f in wanted if f in TEXT_FIELDS]
     targets = []
     if "descriptionHtml" in text_fields:
@@ -532,25 +608,41 @@ async def _generate_product(
     if targets:
         from app.agent.recommender import prepare_description_proposal
 
+        prompt_ctx = _context(c.title, others, req.instructions)
+        if collection_keywords and collection_keywords.get("primary"):
+            kw_line = "Collection primary keyword: %s." % collection_keywords["primary"]
+            supp = [k for k in (collection_keywords.get("supporting") or []) if k][:3]
+            if supp:
+                kw_line += " Supporting: %s." % ", ".join(supp)
+            prompt_ctx = prompt_ctx + "\n" + kw_line
+
         try:
             prep = await prepare_description_proposal(
                 product,
                 evidence={"validation_status": "shopify_data_only"},
-                prompt_context=_context(c.title, others, req.instructions),
+                prompt_context=prompt_ctx,
                 target_fields=targets,
                 message=_message(req.instructions, req.onlyMissing),
                 shop_domain=req.shop,
                 seo_mode="standard",
             )
         except Exception as exc:
+            from app.agent.ai_providers.provider_errors import ProviderGenerationError
+
             msg = str(exc) or ""
             if isinstance(exc, ValueError) and "no safe field changes can be prepared" in msg.lower():
                 out["already_complete_text"] = True
             else:
                 log.warning("%s generation failed product=%s: %s", TAG, p.title, exc)
-                out["provider_error"] = True
+                is_provider_exc = isinstance(exc, (ProviderGenerationError, ConnectionError, TimeoutError, RuntimeError, OSError))
+                out["provider_error"] = is_provider_exc
+                out["recoverable"] = getattr(exc, "recoverable", is_provider_exc) if isinstance(exc, ProviderGenerationError) else is_provider_exc
+                ra = getattr(exc, "retry_after_seconds", None)
+                if isinstance(ra, (int, float)) and ra >= 0:
+                    out["retry_after_seconds"] = float(ra)
                 reason = msg if isinstance(exc, ValueError) else "Generation failed (%s)" % type(exc).__name__
                 out["kept"] += [{"field": f, "label": LABELS[f], "reason": clip(reason, 240)} for f in text_fields]
+                out["failed_fields"].extend(text_fields)
                 out["warnings"].append("Product '%s': %s." % (p.title, clip(reason, 240)))
         if prep and prep.get("status") == "needs_information":
             out["kept"] += [{"field": f, "label": LABELS[f], "reason": clip(str(prep.get("reason") or "More product information is needed."), 240)} for f in text_fields]
@@ -611,6 +703,7 @@ async def _generate_product(
         except Exception as exc:
             reason = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "Image generation failed (%s)." % type(exc).__name__
             out["kept"].append({"field": "generatedImage", "label": LABELS["generateImage"], "reason": clip(reason, 240)})
+            out["failed_fields"].append("generateImage")
             out["warnings"].append("Product '%s': image generation failed - %s" % (p.title, clip(reason, 240)))
 
     if "altText" in wanted:
@@ -657,27 +750,73 @@ async def _generate_product(
     return out
 
 
+def _collection_context_tokens(c, group) -> set[str]:
+    tokens = set()
+    for p in group:
+        tokens |= _core_tokens(p.title)
+        tokens |= _core_tokens(p.productType)
+        cat = getattr(p, "category", None)
+        if cat and getattr(cat, "fullName", None):
+            tokens |= _core_tokens(cat.fullName)
+        for tag in (p.tags or [])[:6]:
+            tokens |= _core_tokens(tag)
+    for t in (c.productTitles or []):
+        tokens |= _core_tokens(t)
+    return tokens
+
+
+def _filter_collection_keywords(c, group, kw: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensure researched keywords align with the collection's actual products; drop off-topic trends."""
+    if not kw:
+        return {"primary": "", "supporting": [], "long_tail": []}
+    ctx_tokens = _collection_context_tokens(c, group)
+    if not ctx_tokens:
+        return {"primary": "", "supporting": [], "long_tail": []}
+
+    def _relevant(phrase: str) -> bool:
+        pt = _core_tokens(phrase)
+        return bool(pt and (pt & ctx_tokens))
+
+    primary = str(kw.get("primary") or "").strip()
+    supporting = [str(k).strip() for k in (kw.get("supporting") or []) if k and _relevant(str(k))]
+    long_tail = [str(k).strip() for k in (kw.get("long_tail") or []) if k and _relevant(str(k))]
+    if primary and not _relevant(primary):
+        primary = supporting[0] if supporting else ""
+    return {"primary": primary, "supporting": supporting, "long_tail": long_tail}
+
+
 # ------------------------------------------------------------ collection text
 async def _collection_text(c, group, kw, fields, instructions) -> Dict[str, Any]:
     from app.agent.gemini_client import generate_gemini_text
     from app.agent.recommender import parse_ai_json
 
-    products = [{"title": p.title, "type": p.productType, "vendor": p.vendor, "tags": p.tags[:6]} for p in group[:20]]
+    products = [
+        {
+            "title": p.title,
+            "type": p.productType,
+            "vendor": p.vendor,
+            "category": getattr(getattr(p, "category", None), "fullName", "") or "",
+            "tags": p.tags[:6],
+        }
+        for p in group[:20]
+    ]
     products = products or [{"title": t} for t in c.productTitles[:20]]
+    safe_kw = _filter_collection_keywords(c, group, kw or {})
     prompt = (
         "You are an e-commerce SEO copywriter for a Shopify store. Write content for ONE collection page.\n"
-        "Use ONLY the facts below. Never invent materials, sizes, prices, shipping, guarantees, awards or quality claims.\n"
+        "Use ONLY the facts below. Never invent materials, gemstones, metal purity, durability, sizes, prices, shipping, guarantees, awards or quality claims.\n"
+        "Base the collection's category and subject strictly on the actual products listed below, not on generic collection names.\n"
         "Return ONLY a JSON object with these keys: %s.\n"
         "Rules: descriptionHtml = 2 short <p> paragraphs, 60-120 words in total, say what the collection contains and who it suits, "
         "use the subject of the primary keyword naturally once or twice (for example 'flowering plants' from 'buy flowering plants') - never paste a phrase that starts with buy, shop or order into a sentence - and name 2-4 real products or product types from the list; "
-        "seoTitle <= 60 characters, starting with the primary keyword when it reads naturally; "
-        "seoDescription 120-155 characters with one call to action; title only if asked for; handle lowercase-hyphenated.\n"
+        "seoTitle <= 60 characters: MUST keep the collection's core product-type words (e.g. 'Maang Tikka' if the collection or products are Maang Tikka) and start with the primary keyword when it reads naturally; "
+        "seoDescription 120-155 characters with one call to action; title only if asked for (NEVER rename a collection after a single product in the list); handle lowercase-hyphenated.\n"
         "Follow the merchant instructions for tone and wording. A tone instruction (friendly, premium, short) must never become a claim about service, delivery, shipping, quality or sourcing.\n"
         "Collection: %s\nCurrent description: %s\nCurrent SEO title: %s\nCurrent SEO description: %s\n"
         "Products in this collection: %s\nPrimary keyword: %s\nSupporting keywords: %s\nMerchant instructions: %s\n"
     ) % (
         json.dumps(fields), c.title, html_to_text(c.descriptionHtml)[:600], c.seoTitle, c.seoDescription,
-        json.dumps(products, ensure_ascii=False), (kw or {}).get("primary") or "none", json.dumps((kw or {}).get("supporting") or []),
+        json.dumps(products, ensure_ascii=False), safe_kw.get("primary") or "none", json.dumps(safe_kw.get("supporting") or []),
         (instructions or "").strip() or "none",
     )
     data = parse_ai_json(await generate_gemini_text(prompt, timeout_seconds=18))
@@ -826,6 +965,12 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
     selected = [f for f in req.productFields if f in FIELD_MAP or f in ("category", "generateImage")]
     audit_selected = [f for f in selected if f in FIELD_MAP]
     c_fields = [f for f in req.collectionFields if f in COLLECTION_FIELDS]
+    _max_products = int(os.getenv("COLLECTION_SEO_MAX_PRODUCTS_PER_RUN", "50") or "50")
+    _total_requested = len(req.products)
+    _capped_note = None
+    if _max_products > 0 and _total_requested > _max_products:
+        req.products = list(req.products[:_max_products])
+        _capped_note = "Processed the first %d of %d products in this run. Approve them, then run again for the rest." % (_max_products, _total_requested)
     pre = await asyncio.to_thread(
         _run_fast_pre_audit, req.collections, req.products, selected, audit_selected, req.onlyMissing, req.fillWeak
     )
@@ -834,6 +979,8 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
     col_meta = pre["col_meta"]
     for title in pre["skipped_titles"]:
         warnings.append("Product '%s' is not in a selected collection and was skipped." % title)
+    if _capped_note:
+        warnings.append(_capped_note)
     log.info("%s START shop=%s collections=%d unique_products=%d memberships=%d eligible=%s collection_fields=%s",
              TAG, req.shop, len(req.collections), pre["total_unique_products"], pre["total_memberships"], pre["eligible_counts"], c_fields)
 
@@ -882,10 +1029,22 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                     }
                 if not client:
                     return {"status": "error", "reason": "Category lookup failed: Shopify client unavailable."}
-                res = await asyncio.wait_for(
-                    suggest_category(client, product, product.get("category")),
-                    timeout=45,
-                )
+                res = None
+                last_cat_exc = None
+                for _attempt in range(2):
+                    try:
+                        res = await asyncio.wait_for(
+                            suggest_category(client, product, product.get("category")),
+                            timeout=45,
+                        )
+                        break
+                    except Exception as cat_exc:
+                        last_cat_exc = cat_exc
+                if res is None:
+                    return {
+                        "status": "error",
+                        "reason": "Category lookup failed: %s" % clip(str(last_cat_exc) or type(last_cat_exc).__name__, 180),
+                    }
             if res.get("status") == "unavailable":
                 return {
                     "status": "error",
@@ -941,6 +1100,17 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
         group = groups[c.id]
         cm = col_meta.get(c.id, {"totalProducts": len(group), "productsAudited": len(group), "alreadyComplete": 0, "needingByField": {}})
 
+        if not group and (bool(req.products) or (getattr(c, "productCount", 0) or 0) > 0):
+            log.info("%s collection=%s skipped in current batch (0 products in batch)", TAG, c.title)
+            col_stat = {
+                "collectionId": c.id, "collectionTitle": c.title,
+                "totalProducts": cm["totalProducts"], "productsAudited": 0,
+                "needingByField": cm["needingByField"], "alreadyComplete": cm["alreadyComplete"],
+                "productsProcessed": 0, "proposalsGenerated": 0,
+                "lookupWarnings": [], "failedProducts": [],
+            }
+            return {"proposals": c_proposals, "warnings": c_warnings, "statuses": c_statuses, "summary": c_summary, "ai_used": False, "has_provider_error": False, "collection_stat": col_stat}
+
         async with col_sem:
             await _emit_progress(c.title)
             try:
@@ -983,6 +1153,7 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                     except Exception as exc:
                         return {"status": "error", "reason": "Category lookup failed: %s" % clip(str(exc) or type(exc).__name__, 180)}, True
 
+                retry_fields_by_product = getattr(req, "retryFieldsByProduct", None) or {}
                 audited_items = []
                 for p in group:
                     if not selected:
@@ -994,6 +1165,8 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                         "collectionId": c.id,
                         "collectionIds": pre_item["member_cids"] if pre_item else [c.id],
                         "kept": [],
+                        "failedFields": [],
+                        "generatedFields": [],
                     }
                     if pre_item and pre_item.get("audit_err"):
                         err_name = pre_item["audit_err"]
@@ -1009,6 +1182,10 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                     missing_image = bool(pre_item["missing_image"]) if pre_item else False
                     readiness = pre_item["readiness"] if pre_item else None
                     cat_missing = bool(pre_item["cat_missing"]) if pre_item else False
+                    if p.id in retry_fields_by_product:
+                        allowed_retry = set(retry_fields_by_product.get(p.id) or [])
+                        found = [i for i in found if isinstance(i, dict) and i.get("field") in allowed_retry]
+                        cat_missing = cat_missing and ("category" in allowed_retry)
                     audited_items.append((p, product, status, found, other, missing_image, readiness, cat_missing))
 
                 cat_results = await asyncio.gather(*[_assess_category(item[0], item[1], item[7]) for item in audited_items])
@@ -1032,10 +1209,11 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                             cat_status_code = "lookup_failed"
                             reason = category_result.get("reason") or "Category lookup failed."
                             status["kept"].append({"field": "category", "label": LABELS["category"], "reason": clip(reason, 240)})
+                            status["failedFields"].append("category")
                             msg = "Product '%s': %s" % (p.title, clip(reason, 240))
                             c_warnings.append(msg)
                             c_lookup_warnings.append(msg)
-                            c_failed_products.append({"productId": p.id, "productTitle": p.title, "reason": clip(reason, 180)})
+                            c_failed_products.append({"productId": p.id, "productTitle": p.title, "reason": clip(reason, 180), "failedFields": ["category"]})
                             category_result = None
                         elif cat_status not in ("already_set",):
                             cat_status_code = "no_reliable_match" if cat_status in ("none_found", "none_fits") else "review_required"
@@ -1102,48 +1280,139 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                 shared = {"research": research, "reuse_count": 0, "collection": c.title}
 
                 # 4) products through the chat pipeline
-                async def one(item):
+                async def _run_product_item(item, *, track_progress=True, wanted_override=None):
                     p, product, wanted, _, category_result = item
+                    eff_wanted = wanted if wanted_override is None else wanted_override
                     async with sem:
                         others = [x.title for x in group if x.id != p.id]
                         try:
                             return await asyncio.wait_for(
-                                _generate_product(p, product, wanted, req, c, others, kw, category_result),
+                                _generate_product(p, product, eff_wanted, req, c, others, kw, category_result),
                                 PRODUCT_TIMEOUT,
                             )
                         finally:
-                            progress_state["completed_products"] += 1
-                            await _emit_progress(c.title)
+                            if track_progress:
+                                progress_state["completed_products"] += 1
+                                await _emit_progress(c.title)
+
+                _timeout_retried_pids: set[str] = set()
+
+                def _is_recoverable_product_out(out):
+                    from app.agent.ai_providers.provider_errors import ProviderGenerationError
+
+                    if isinstance(out, asyncio.TimeoutError):
+                        return True
+                    if isinstance(out, ProviderGenerationError):
+                        return bool(getattr(out, "recoverable", True))
+                    if isinstance(out, (ConnectionError, OSError)):
+                        return True
+                    if isinstance(out, dict):
+                        return bool(out.get("provider_error")) and bool(out.get("recoverable", True))
+                    return False
 
                 token = _SHARED.set(shared)
                 try:
-                    outs = await asyncio.gather(*[one(i) for i in entries], return_exceptions=True)
+                    outs = list(await asyncio.gather(*[_run_product_item(i) for i in entries], return_exceptions=True))
+
+                    retry_pending = []
+                    for idx, (entry, out) in enumerate(zip(entries, outs)):
+                        if not _is_recoverable_product_out(out):
+                            continue
+                        p, product, wanted, status, category_result = entry
+                        if isinstance(out, asyncio.TimeoutError):
+                            if str(p.id) in _timeout_retried_pids:
+                                continue
+                            _timeout_retried_pids.add(str(p.id))
+                        if isinstance(out, dict) and (out.get("rows") or []):
+                            text_only = [f for f in wanted if f in TEXT_FIELDS]
+                            if not text_only:
+                                continue
+                            retry_entry = (p, product, text_only, status, category_result)
+                        else:
+                            retry_entry = entry
+                        retry_pending.append((idx, retry_entry, out))
+
+                    retry_budget = max(120.0, RETRY_PASSES * (60.0 + PRODUCT_TIMEOUT))
+                    if retry_pending and RETRY_PASSES > 0:
+                        retried = await _retry_recoverable_items(
+                            retry_pending,
+                            lambda item: _run_product_item(item, track_progress=False),
+                            _is_recoverable_product_out,
+                            passes=RETRY_PASSES,
+                            default_wait=RETRY_WAIT_SECONDS,
+                            max_total_seconds=retry_budget,
+                        )
+                        for idx, new_out in retried.items():
+                            prev_out = outs[idx]
+                            if isinstance(prev_out, dict) and (prev_out.get("rows") or []) and isinstance(new_out, dict):
+                                existing_ids = {r.get("id") for r in (prev_out.get("rows") or []) if isinstance(r, dict)}
+                                new_rows = [r for r in (new_out.get("rows") or []) if not (isinstance(r, dict) and r.get("id") in existing_ids)]
+                                prev_out["rows"] = list(prev_out.get("rows") or []) + new_rows
+                                prev_out["provider_error"] = bool(new_out.get("provider_error"))
+                                if new_out.get("provider_error"):
+                                    prev_out["warnings"] = list(prev_out.get("warnings") or []) + list(new_out.get("warnings") or [])
+                                else:
+                                    p_title = entries[idx][0].title
+                                    prev_out["warnings"] = [
+                                        w for w in (prev_out.get("warnings") or [])
+                                        if not w.startswith("Product '%s':" % p_title)
+                                    ] + list(new_out.get("warnings") or [])
+                                    prev_out["kept"] = [
+                                        k for k in (prev_out.get("kept") or [])
+                                        if not (isinstance(k, dict) and k.get("field") in TEXT_FIELDS)
+                                    ] + list(new_out.get("kept") or [])
+                            elif not (isinstance(prev_out, dict) and (prev_out.get("rows") or [])):
+                                outs[idx] = new_out
                 finally:
                     _SHARED.reset(token)
 
+                failed_pid_seen = {fp.get("productId") for fp in c_failed_products if isinstance(fp, dict) and fp.get("productId")}
                 for (p, product, wanted, status, category_result), out in zip(entries, outs):
                     if isinstance(out, BaseException):
                         c_has_provider_error = True
                         reason = "timed out after %ds - run it again" % PRODUCT_TIMEOUT if isinstance(out, asyncio.TimeoutError) else "failed (%s)" % type(out).__name__
-                        status.update(state="needs_attention", statusCode="generation_failed", label="Needs attention: " + reason)
+                        status.update(state="needs_attention", statusCode="generation_failed", failedFields=list(wanted), label="Needs attention: " + reason)
                         c_warnings.append("Product '%s': %s." % (p.title, reason))
-                        c_failed_products.append({"productId": p.id, "productTitle": p.title, "reason": reason})
+                        if p.id not in failed_pid_seen:
+                            c_failed_products.append({"productId": p.id, "productTitle": p.title, "reason": reason, "failedFields": list(wanted)})
+                            failed_pid_seen.add(p.id)
                         continue
                     out_rows = out.get("rows") or []
                     out_kept = out.get("kept") or []
+                    out_failed_fields = list(dict.fromkeys(list(status.get("failedFields") or []) + list(out.get("failed_fields") or [])))
+                    generated_fields = [r.get("field") for r in out_rows if isinstance(r, dict) and r.get("field")]
                     c_ai_used = c_ai_used or bool(out_rows)
                     c_has_provider_error = c_has_provider_error or bool(out.get("provider_error"))
                     c_proposals.extend(out_rows)
                     c_warnings.extend(out.get("warnings") or [])
                     status["kept"].extend(out_kept)
-                    if out_rows:
+                    status["failedFields"] = out_failed_fields
+                    status["generatedFields"] = generated_fields
+                    if out_rows and not out_failed_fields:
                         status.update(statusCode="completed")
-                    elif out.get("provider_error"):
-                        status.update(state="needs_attention", statusCode="generation_failed",
-                                      label="Needs attention: " + "; ".join(
-                                          "%s - %s" % (k.get("label") or k.get("field") or "Item", k.get("reason") or "")
-                                          for k in status["kept"][:3] if isinstance(k, dict)
-                                      ))
+                    elif out_rows and out_failed_fields:
+                        fail_summary = "; ".join(
+                            "%s - %s" % (k.get("label") or k.get("field") or "Item", k.get("reason") or "")
+                            for k in status["kept"][:3] if isinstance(k, dict) and k.get("field") in set(out_failed_fields)
+                        )
+                        status.update(
+                            state="needs_attention",
+                            statusCode="partial",
+                            label="Partial (%d generated; failed: %s)" % (len(out_rows), fail_summary or ", ".join(out_failed_fields)),
+                        )
+                        if p.id not in failed_pid_seen:
+                            c_failed_products.append({"productId": p.id, "productTitle": p.title, "reason": clip(fail_summary or "Partial generation failure", 180), "failedFields": out_failed_fields})
+                            failed_pid_seen.add(p.id)
+                    elif out.get("provider_error") or out_failed_fields:
+                        fail_code = "lookup_failed" if (out_failed_fields == ["category"] and not out.get("provider_error")) else "generation_failed"
+                        fail_summary = "; ".join(
+                            "%s - %s" % (k.get("label") or k.get("field") or "Item", k.get("reason") or "")
+                            for k in status["kept"][:3] if isinstance(k, dict)
+                        )
+                        status.update(state="needs_attention", statusCode=fail_code, label="Needs attention: " + fail_summary)
+                        if p.id not in failed_pid_seen:
+                            c_failed_products.append({"productId": p.id, "productTitle": p.title, "reason": clip(fail_summary or "Generation failed", 180), "failedFields": out_failed_fields or list(wanted)})
+                            failed_pid_seen.add(p.id)
                     elif out.get("already_complete_text") and not status["kept"]:
                         status.update(state="already_good", statusCode="already_complete", label="Already good")
                     elif status["kept"]:
@@ -1154,23 +1423,52 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
                                       ))
 
                 # 5) collection-level text with the same research + merchant instructions
-                if c_needed:
+                has_collection_context = bool(group or c.productTitles) and bool(_collection_context_tokens(c, group))
+                if c_needed and not has_collection_context:
+                    c_warnings.append("Collection '%s' skipped collection text: insufficient verified product context." % c.title)
+                elif c_needed:
+                    data = {}
+                    col_text_exc = None
                     try:
                         data = await _collection_text(c, group, kw, list(c_needed), req.instructions)
                     except Exception as exc:
-                        log.warning("%s collection text failed collection=%s: %s", TAG, c.title, exc)
+                        col_text_exc = exc
+                        def _is_recoverable_col_exc(out):
+                            from app.agent.ai_providers.provider_errors import ProviderGenerationError
+                            if isinstance(out, ProviderGenerationError):
+                                return bool(getattr(out, "recoverable", True))
+                            return isinstance(out, (ConnectionError, OSError))
+
+                        if RETRY_PASSES > 0 and _is_recoverable_col_exc(exc):
+                            ct_retried = await _retry_recoverable_items(
+                                [("col_text", None, exc)],
+                                lambda _: _collection_text(c, group, kw, list(c_needed), req.instructions),
+                                _is_recoverable_col_exc,
+                                passes=RETRY_PASSES,
+                                default_wait=RETRY_WAIT_SECONDS,
+                                max_total_seconds=max(120.0, RETRY_PASSES * (60.0 + PRODUCT_TIMEOUT)),
+                            )
+                            ct_out = ct_retried.get("col_text")
+                            if isinstance(ct_out, BaseException):
+                                col_text_exc = ct_out
+                            elif isinstance(ct_out, dict):
+                                data = ct_out
+                                col_text_exc = None
+                    if col_text_exc is not None:
+                        log.warning("%s collection text failed collection=%s: %s", TAG, c.title, col_text_exc)
                         c_has_provider_error = True
                         data = {}
-                        c_warnings.append("Collection text for '%s' could not be generated (%s)." % (c.title, type(exc).__name__))
+                        c_warnings.append("Collection text for '%s' could not be generated (%s)." % (c.title, type(col_text_exc).__name__))
                     new_seo = {
                         "title": _clean("seoTitle", data.get("seoTitle")) or c.seoTitle,
                         "description": _clean("seoDescription", data.get("seoDescription")) or c.seoDescription,
                     }
                     pseudo = {"id": c.id, "title": c.title, "vendor": "", "handle": c.handle, "tags": [],
                               "descriptionHtml": c.descriptionHtml, "seo": {"title": c.seoTitle, "description": c.seoDescription}}
-                    kw_primary = (kw or {}).get("primary") or ""
-                    kw_supporting = (kw or {}).get("supporting") or []
-                    kw_long_tail = (kw or {}).get("long_tail") or []
+                    safe_kw = _filter_collection_keywords(c, group, kw or {})
+                    kw_primary = safe_kw.get("primary") or ""
+                    kw_supporting = safe_kw.get("supporting") or []
+                    kw_long_tail = safe_kw.get("long_tail") or []
                     score = _seo_score(pseudo, {"descriptionHtml": _clean("descriptionHtml", data.get("descriptionHtml")) or c.descriptionHtml, "seo": new_seo}, kw_primary, kw_supporting)
                     for f, why in c_needed.items():
                         proposed = _clean(f, data.get(f))
@@ -1241,18 +1539,44 @@ async def run_collection_pipeline(req: ProposeRequestV2, *, progress_cb=None) ->
     text_generation_requested = bool(c_fields or any(field in FIELD_MAP for field in selected))
     if text_generation_requested and not ai_used and has_provider_error:
         warnings.append("No AI text was produced - check the Gemini key/quota and the backend log.")
+    completed_count = sum(1 for s in statuses if s.get("statusCode") == "completed")
+    partial_count = sum(1 for s in statuses if s.get("statusCode") == "partial")
+    already_complete_count = sum(1 for s in statuses if s.get("statusCode") == "already_complete")
+    skipped_count = sum(1 for s in statuses if s.get("statusCode") in ("review_required", "no_reliable_match"))
+    failed_count = sum(1 for s in statuses if s.get("statusCode") in ("lookup_failed", "generation_failed"))
+    unresolved_failure_count = failed_count + partial_count
+    retry_waits = [
+        float(out_w["retry_after_seconds"])
+        for out_w in (statuses or [])
+        if isinstance(out_w, dict) and out_w.get("retry_after_seconds") is not None
+    ]
+    if not proposals and has_provider_error and (unresolved_failure_count > 0 or retry_waits):
+        from datetime import datetime, timedelta, timezone
+        wait_s = min(retry_waits) if retry_waits else 60.0
+        est_resume = (datetime.now(timezone.utc) + timedelta(seconds=wait_s)).isoformat()
+        terminal_status = "waiting_for_ai_provider"
+    else:
+        est_resume = None
+        terminal_status = (
+            "failed"
+            if not proposals and (unresolved_failure_count > 0 or has_provider_error)
+            else ("partial_success" if proposals and unresolved_failure_count > 0 else "completed")
+        )
     audit_summary = {
         "totalUniqueProducts": pre["total_unique_products"],
         "totalCollectionMemberships": pre["total_memberships"],
         "eligibleCountsByField": pre["eligible_counts"],
         "totalProposalsGenerated": len(proposals),
-        "completedCount": sum(1 for s in statuses if s.get("statusCode") == "completed"),
-        "alreadyCompleteCount": sum(1 for s in statuses if s.get("statusCode") == "already_complete"),
-        "skippedCount": sum(1 for s in statuses if s.get("statusCode") in ("review_required", "no_reliable_match")),
+        "completedCount": completed_count,
+        "partialCount": partial_count,
+        "alreadyCompleteCount": already_complete_count,
+        "skippedCount": skipped_count,
         "warningCount": len(warnings),
-        "failedCount": sum(1 for s in statuses if s.get("statusCode") in ("lookup_failed", "generation_failed")),
+        "failedCount": failed_count,
+        "unresolvedFailureCount": unresolved_failure_count,
     }
     return {
+        "terminalStatus": terminal_status,
         "proposals": proposals, "warnings": warnings, "aiUsed": ai_used, "statuses": statuses,
         "keywordResearch": summary, "auditSummary": audit_summary, "collectionStats": collection_stats,
         "pipeline": "chat-v1", "elapsedSeconds": round(time.time() - started, 1),

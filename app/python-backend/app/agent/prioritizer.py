@@ -113,6 +113,7 @@ def prioritize_description_products(audit_results: list) -> list:
 def prioritize_products_for_target_fields(
     audit_results: list,
     target_fields: list[str] | None = None,
+    preserve_order: bool = False,
 ) -> list:
     """
     Select products with problems in the requested target fields.
@@ -124,10 +125,15 @@ def prioritize_products_for_target_fields(
 
     requested = set(target_fields)
     candidates = []
+    seen_pids: set[str] = set()
 
     for product in audit_results:
         if not isinstance(product, dict) or not product.get("product_id"):
             continue
+        norm_pid = str(product.get("product_id")).rstrip("/").split("/")[-1].strip()
+        if not norm_pid or norm_pid in seen_pids:
+            continue
+        seen_pids.add(norm_pid)
 
         issues = product.get("issues") or []
         fields = {
@@ -187,17 +193,19 @@ def prioritize_products_for_target_fields(
 
         if "tags" in requested and "productType" not in requested:
             tag_field = fields.get("tags")
-            if tag_field and tag_field.get("status") == "issue":
-                matched_issue = True
-                reasons.append(tag_field.get("issue") or "Tags need improvement.")
+            if tag_field is not None:
+                if tag_field.get("status") == "issue":
+                    matched_issue = True
+                    reasons.append(tag_field.get("issue") or "Tags need improvement.")
             elif not product.get("tags"):
                 matched_issue = True
                 reasons.append("No product tags found.")
         elif "productType" in requested and "tags" not in requested:
             ptype_field = fields.get("product_type") or fields.get("productType")
-            if ptype_field and ptype_field.get("status") == "issue":
-                matched_issue = True
-                reasons.append(ptype_field.get("issue") or "Product type needs improvement.")
+            if ptype_field is not None:
+                if ptype_field.get("status") == "issue":
+                    matched_issue = True
+                    reasons.append(ptype_field.get("issue") or "Product type needs improvement.")
             elif not product.get("productType"):
                 matched_issue = True
                 reasons.append("Product type is missing.")
@@ -229,6 +237,12 @@ def prioritize_products_for_target_fields(
                 matched_issue = True
                 reasons.append(alt_field.get("issue_description") or "Product has images missing alt text.")
 
+        if not matched_issue and product.get("is_complete") is False and issues and len(requested) >= 4:
+            matched_issue = True
+            for iss in issues:
+                if isinstance(iss, dict) and (iss.get("issue") or iss.get("issue_description")):
+                    reasons.append(str(iss.get("issue") or iss.get("issue_description")))
+
         if matched_issue:
             candidates.append({
                 "product_id": product.get("product_id"),
@@ -244,6 +258,7 @@ def prioritize_products_for_target_fields(
                 "product": product.get("product"),
             })
 
-    priority_order = {"high": 0, "medium": 1, "low": 2}
-    candidates.sort(key=lambda item: priority_order.get(item.get("priority", "medium"), 3))
+    if not preserve_order:
+        priority_order = {"high": 0, "medium": 1, "low": 2}
+        candidates.sort(key=lambda item: priority_order.get(item.get("priority", "medium"), 3))
     return candidates

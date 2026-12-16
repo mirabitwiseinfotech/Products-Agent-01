@@ -219,7 +219,7 @@ def classify_message(message: str) -> str | None:
     )
     mentions_catalog_scope = bool(
         re.search(r"\b(products|items|catalog)\b", value)
-        or re.search(r"\b(?:store|shop)\b|\bwhich product\b", value)
+               or re.search(r"\b(?:store|shop)\b|\bwhich product\b|\bthe products?\s+(?:with|without|missing|lacking)\b", value)
         or re.search(r"\buncategori[sz]ed\b", value)
     )
     asks_missing_category = bool(
@@ -563,7 +563,7 @@ def classify_product_intent(message: str) -> dict:
     if is_combined:
         return {
             "improvement_type": "combined",
-            "target_fields": ["descriptionHtml", "seo", "tags", "title", "media"],
+            "target_fields": ["descriptionHtml", "seo", "tags", "title", "media", "category", "alt_text"],
             "action_type": "improve",
             "is_image_request": True,
         }

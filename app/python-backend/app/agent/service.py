@@ -1,5 +1,6 @@
 """Backward-compatible facade for catalog, research, and proposal services."""
 
+import asyncio
 import logging
 
 from bson import ObjectId
@@ -49,15 +50,30 @@ shopify_client = default_shopify_client
 
 
 def _resolve_client_and_store(client_arg=None, shop_domain=None):
-    client = client_arg if client_arg is not None else shopify_client
     if shop_domain:
         try:
             store = normalize_shop_domain(shop_domain)
         except ValueError:
             store = str(shop_domain).strip().lower()
     else:
-        store = getattr(client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN
-    return client, store
+        store = None
+
+    if client_arg is not None:
+        client = client_arg
+        if not store:
+            store = getattr(client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN
+        return client, store
+
+    if store and store != settings.SHOPIFY_STORE_DOMAIN.lower():
+        from app.agent.proposals.views import _client_for_connected_store
+        store_client = _client_for_connected_store(store)
+        if store_client is None:
+            raise ValueError(f"A store-specific Shopify client is required for '{store}'.")
+        return store_client, store
+
+    client = shopify_client
+    resolved_store = store or getattr(client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN
+    return client, resolved_store
 
 
 async def run_product_audit(
@@ -145,6 +161,9 @@ async def create_shopify_facts_proposal(product_id: str, *, shopify_client=None,
     )
 
 
+_INFLIGHT_PROPOSALS: dict[tuple, asyncio.Task] = {}
+
+
 async def create_shopify_facts_proposal_for_task(
     product_id: str,
     *,
@@ -160,70 +179,91 @@ async def create_shopify_facts_proposal_for_task(
     seo_mode: str | None = None,
 ):
     client, store = _resolve_client_and_store(shopify_client, shop_domain)
+    norm_pid = str(product_id or "").rstrip("/").split("/")[-1].strip()
+    dedup_key = (
+        str(store or ""),
+        norm_pid,
+        str(improvement_type or ""),
+        tuple(sorted(str(f) for f in (target_fields or []))),
+        str(seo_mode or ""),
+    )
 
-    # Dedicated image improvement workflow branch
-    if improvement_type == "image" or (target_fields and target_fields == ["media"]):
-        from app.agent.workflows.image_workflow import create_dedicated_image_proposal
-        return await create_dedicated_image_proposal(
+    existing_task = _INFLIGHT_PROPOSALS.get(dedup_key)
+    if existing_task is not None and not existing_task.done():
+        return dict(await asyncio.shield(existing_task))
+
+    async def _run_proposal():
+        # Dedicated image improvement workflow branch
+        if improvement_type == "image" or (target_fields and target_fields == ["media"]):
+            from app.agent.workflows.image_workflow import create_dedicated_image_proposal
+            return await create_dedicated_image_proposal(
+                product_id,
+                shopify_client=client,
+                proposal_collection=proposal_collection,
+                task_id=task_id,
+                conversation_id=conversation_id,
+                application_id=application_id,
+                shop_domain=store,
+                message=message,
+                product_data=product_data,
+            )
+
+        proposal = await _create_shopify_facts_proposal(
             product_id,
             shopify_client=client,
             proposal_collection=proposal_collection,
+            settings=settings,
+            prepare_description_proposal=prepare_description_proposal,
             task_id=task_id,
             conversation_id=conversation_id,
             application_id=application_id,
             shop_domain=store,
+            improvement_type=improvement_type,
+            target_fields=target_fields,
             message=message,
             product_data=product_data,
+            seo_mode=seo_mode,
         )
 
-    proposal = await _create_shopify_facts_proposal(
-        product_id,
-        shopify_client=client,
-        proposal_collection=proposal_collection,
-        settings=settings,
-        prepare_description_proposal=prepare_description_proposal,
-        task_id=task_id,
-        conversation_id=conversation_id,
-        application_id=application_id,
-        shop_domain=store,
-        improvement_type=improvement_type,
-        target_fields=target_fields,
-        message=message,
-        product_data=product_data,
-        seo_mode=seo_mode,
-    )
+        # Fix All / Improve All: add category and alt text to the same proposal
+        from app.agent.unified_extras import attach_unified_extras, should_attach
 
-    # Fix All / Improve All: add category and alt text to the same proposal
-    from app.agent.unified_extras import attach_unified_extras, should_attach
+        if should_attach(improvement_type, message):
+            proposal = await attach_unified_extras(
+                proposal,
+                client=client,
+                store=store,
+                application_id=application_id,
+                proposal_collection=proposal_collection,
+                message=message,
+            )
+            if (
+                proposal.get("approval_status") == "pending"
+                and not proposal.get("proposed_updates")
+                and not proposal.get("category_proposal")
+                and not proposal.get("alt_text_proposals")
+            ):
+                proposal["approval_status"] = "already_good"
+                proposal["lifecycle_status"] = "completed"
+                proposal["is_already_good"] = True
+                if proposal.get("proposal_id"):
+                    try:
+                        from bson import ObjectId
+                        proposal_collection.update_one(
+                            {"_id": ObjectId(proposal["proposal_id"])},
+                            {"$set": {"approval_status": "already_good", "lifecycle_status": "completed", "is_already_good": True}},
+                        )
+                    except Exception:
+                        pass
+        return proposal
 
-    if should_attach(improvement_type, message):
-        proposal = await attach_unified_extras(
-            proposal,
-            client=client,
-            store=store,
-            application_id=application_id,
-            proposal_collection=proposal_collection,
-            message=message,
-        )
-        if (
-            proposal.get("approval_status") == "pending"
-            and not proposal.get("proposed_updates")
-            and not proposal.get("category_proposal")
-            and not proposal.get("alt_text_proposals")
-        ):
-            proposal["approval_status"] = "already_good"
-            proposal["lifecycle_status"] = "completed"
-            proposal["is_already_good"] = True
-            if proposal.get("proposal_id"):
-                try:
-                    from bson import ObjectId
-                    proposal_collection.update_one(
-                        {"_id": ObjectId(proposal["proposal_id"])},
-                        {"$set": {"approval_status": "already_good", "lifecycle_status": "completed", "is_already_good": True}},
-                    )
-                except Exception:
-                    pass
-    return proposal
+    task = asyncio.create_task(_run_proposal())
+    _INFLIGHT_PROPOSALS[dedup_key] = task
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if _INFLIGHT_PROPOSALS.get(dedup_key) is task:
+            _INFLIGHT_PROPOSALS.pop(dedup_key, None)
 
 
 async def verify_proposal_update(proposal_id: str, *, shopify_client=None, shop_domain=None):

@@ -34,8 +34,8 @@ MONGODB_URI = _env("MONGODB_URI", "mongodb://localhost:27017")
 MONGODB_DB = os.getenv("MONGODB_DATABASE") or os.getenv("MONGODB_DB") or "product_growth_agent"
 
 USAGE_COLLECTION = _env("DASH_USAGE_COLLECTION", "ai_usage_records")  # existing collection
-USAGE_SHOP_FIELD = _env("DASH_USAGE_SHOP_FIELD", "shop")
-USAGE_CREDITS_FIELD = _env("DASH_USAGE_CREDITS_FIELD", "credits")
+USAGE_SHOP_FIELD = _env("DASH_USAGE_SHOP_FIELD", "shop_domain")
+USAGE_CREDITS_FIELD = _env("DASH_USAGE_CREDITS_FIELD", "credits_charged")
 USAGE_TIME_FIELD = _env("DASH_USAGE_TIME_FIELD", "created_at")
 
 SNAPSHOT_COLLECTION = "dashboard_snapshots"   # new: one document per shop per day

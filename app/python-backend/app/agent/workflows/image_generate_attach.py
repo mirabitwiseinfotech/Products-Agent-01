@@ -41,14 +41,22 @@ def _job_already_generating(summary: dict, proposal_collection: Any) -> bool:
     except Exception:
         return False
 
-async def attach_generated_image(summary: dict, proposal_doc: dict | None, proposal_collection: Any, store: str, message: str | None):
-    from app.agent.workflows.image_intent_router import classify_image_intent
+async def attach_generated_image(
+    summary: dict,
+    proposal_doc: dict | None,
+    proposal_collection: Any,
+    store: str,
+    message: str | None,
+    force_generate: bool = False,
+):
+    if not force_generate:
+        from app.agent.workflows.image_intent_router import classify_image_intent
 
-    intent = classify_image_intent(message)
-    if intent in ("prompt_only", "analyze", "pasted_prompt"):
-        return None
-    if intent != "generate" and not _job_already_generating(summary, proposal_collection):
-        return None
+        intent = classify_image_intent(message)
+        if intent in ("prompt_only", "analyze", "pasted_prompt"):
+            return None
+        if intent != "generate" and not _job_already_generating(summary, proposal_collection):
+            return None
 
     # never generate twice for the same proposal
     existing = (proposal_doc or {}).get("generated_image")
@@ -73,8 +81,23 @@ async def attach_generated_image(summary: dict, proposal_doc: dict | None, propo
         logger.warning("Image batch time budget reached; left %s as a prompt card (use Generate Image).", summary.get("product_id"))
         return None
     from app.services.merchant_image_generator.service import generate_and_store_product_image, build_alt_text_from_summary  # option-b
+    from app.services.image_prompt_builder import build_safe_object_prompt
 
-    result = await generate_and_store_product_image(prompt=prompt, store_id=store, product_id=product_id)
+    _cat = ""
+    if isinstance(summary.get("category_proposal"), dict):
+        _cat = str((summary["category_proposal"].get("proposed") or {}).get("fullName") or "")
+    _ptype = str((summary.get("current_values") or {}).get("productType") or "")
+    safe_fallback = build_safe_object_prompt(
+        summary.get("product_title") or "Product",
+        product_type=_ptype,
+        category=_cat,
+    )
+    result = await generate_and_store_product_image(
+        prompt=prompt,
+        store_id=store,
+        product_id=product_id,
+        fallback_prompt=safe_fallback,
+    )
     image_id = result["file_id"]
     gen = {
         "image_id": image_id,

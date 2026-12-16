@@ -31,8 +31,13 @@ class ImageService:
     def get_effective_api_key(cls, provider: str = "gemini") -> str:
         """Resolve API key for vision analysis without exposing secrets."""
         if provider == "gemini":
+            from app.core.byo_gemini_key import current_gemini_key
+
+            merchant_key = current_gemini_key.get()
+            if merchant_key:
+                return merchant_key
             return settings.GEMINI_API_KEY or (
-                settings.GEMINI_API_KEYS.split(",")[0] if settings.GEMINI_API_KEYS else ""
+                settings.GEMINI_API_KEYS.split(",")[0].strip() if settings.GEMINI_API_KEYS else ""
             )
         return ""
 
@@ -74,13 +79,17 @@ class ImageService:
         def _call_vision() -> dict[str, Any]:
             try:
                 from google import genai
+                from google.genai import types
                 import json
                 import re
                 import httpx
 
+                from app.agent.ai_providers.provider_config import ProviderConfig
+                from app.agent.ai_providers.provider_errors import classify_provider_error
+                from app.agent.ai_providers.provider_manager import _disable_model, _is_model_disabled
                 from app.agent.system_instructions import build_vision_inspector_instructions
 
-                client = genai.Client(api_key=api_key)
+                client = genai.Client(api_key=api_key, http_options={"timeout": 20000})
                 title = product.get("title") or "Product"
                 first_url = image_urls[0]
 
@@ -90,23 +99,50 @@ class ImageService:
                 if resp.status_code != 200:
                     return cls._heuristic_image_analysis(product, image_urls)
 
-                image_part = {
-                    "mime_type": resp.headers.get("content-type", "image/jpeg"),
-                    "data": resp.content,
-                }
-
-                model_name = settings.IMAGE_VISION_MODEL or "gemini-3.5-flash-lite"
-                response = tracked_gemini_call("image_vision", model_name, prompt, client.models.generate_content,
-                    model=model_name,
-                    contents=[prompt, image_part],
+                raw_ct = resp.headers.get("content-type", "image/jpeg")
+                mime_type = raw_ct.split(";")[0].strip() or "image/jpeg"
+                image_part = types.Part.from_bytes(
+                    data=resp.content,
+                    mime_type=mime_type,
                 )
 
-                text = response.text or ""
-                json_match = re.search(r"\{.*\}", text, re.DOTALL)
-                if json_match:
-                    parsed = json.loads(json_match.group(0))
-                    parsed["status"] = "weak" if parsed.get("is_weak") else "good"
-                    return parsed
+                cfg = ProviderConfig.from_settings(settings)
+                candidate_models = list(
+                    dict.fromkeys(
+                        m for m in (settings.IMAGE_VISION_MODEL, settings.GEMINI_MODEL, *cfg.gemini_models) if m
+                    )
+                )
+                for model_name in candidate_models:
+                    if _is_model_disabled("gemini", model_name):
+                        continue
+                    try:
+                        response = tracked_gemini_call(
+                            "image_vision",
+                            model_name,
+                            prompt,
+                            client.models.generate_content,
+                            model=model_name,
+                            contents=[prompt, image_part],
+                        )
+                        text = response.text or ""
+                        json_match = re.search(r"\{.*\}", text, re.DOTALL)
+                        if json_match:
+                            parsed = json.loads(json_match.group(0))
+                            parsed["status"] = "weak" if parsed.get("is_weak") else "good"
+                            return parsed
+                    except Exception as model_exc:
+                        classified = classify_provider_error(model_exc)
+                        if classified.category == "model_not_found":
+                            _disable_model("gemini", model_name)
+                        logger.warning(
+                            "Vision analysis failed for model=%s category=%s status=%s: %s",
+                            model_name,
+                            classified.category,
+                            classified.status_code,
+                            classified.message,
+                        )
+                        if classified.category == "invalid_key":
+                            break
             except Exception as exc:
                 logger.warning("Vision analysis error: %s. Falling back to heuristic audit.", exc)
 

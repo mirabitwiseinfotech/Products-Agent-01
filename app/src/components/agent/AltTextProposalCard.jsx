@@ -224,7 +224,7 @@ export function AltTextProposalCard({ result = {}, onSendMessage }) {
                 disabled={busy || typeof onSendMessage !== 'function'}
                 onClick={() => onSendMessage(NEXT_BATCH_MESSAGE)}
               >
-                Next 10 products
+                {`Next ${Math.min(10, waiting)} ${Math.min(10, waiting) === 1 ? 'product' : 'products'}`}
               </Button>
             </InlineStack>
           ) : null}

@@ -24,12 +24,16 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.integrations.auth import authenticate_application
+from app.integrations.merchant_context import verify_shopify_session_token
+from app.repositories.application_registry import application_collection, get_active_application
 from app.repositories.shopify_connections import (
+    connection_collection,
     disconnect_shopify_connection,
     get_active_store,
     get_shopify_connection,
@@ -47,7 +51,7 @@ from app.schemas.shopify_connection import (
     normalize_shop_domain,
 )
 from app.shopify.client_factory import evict_store_client
-from app.shopify.token_encryption import encrypt_token, is_encryption_configured
+from app.shopify.token_encryption import decrypt_token, encrypt_token, is_encryption_configured
 
 
 logger = logging.getLogger(__name__)
@@ -720,3 +724,173 @@ async def handle_shopify_app_uninstalled(
         _client_cache.pop(k, None)
 
     return {"success": True, "message": f"Store '{normalized_shop}' marked as disconnected."}
+
+
+class ShopifySessionSyncRequest(BaseModel):
+    shop: str = Field(..., min_length=4, max_length=120)
+    access_token: str = Field(..., min_length=1)
+    scopes: str = Field(default="")
+
+
+def _normalize_scope_list(scopes: list[str] | str | None) -> list[str]:
+    if isinstance(scopes, str):
+        return sorted({s.strip() for s in scopes.split(",") if s.strip()})
+    if isinstance(scopes, list):
+        return sorted({str(s).strip() for s in scopes if str(s).strip()})
+    return []
+
+
+def _verify_sync_signature(raw_body: bytes, timestamp: str | None, signature: str | None) -> None:
+    if not timestamp or not signature:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing session sync signature.",
+        )
+    try:
+        ts_int = int(timestamp)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid session sync timestamp.",
+        ) from exc
+
+    if abs(int(time()) - ts_int) > 60:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Expired session sync timestamp.",
+        )
+
+    secret = _get_signing_key()
+    signed_payload = f"{timestamp}.".encode("utf-8") + raw_body
+    expected = hmac.new(secret, signed_payload, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected.lower(), signature.strip().lower()):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid session sync signature.",
+        )
+
+
+def _resolve_sync_application_id(shop_domain: str) -> str:
+    configured_app_id = settings.SHOPIFY_APPLICATION_ID.strip()
+    mapped_apps = list(
+        application_collection.find(
+            {"shopify_client_id": settings.SHOPIFY_CLIENT_ID, "status": "active"},
+            {"_id": 0, "application_id": 1},
+        ).limit(2)
+    )
+    if len(mapped_apps) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ambiguous application mapping for client ID.",
+        )
+
+    mapped_app_id = mapped_apps[0].get("application_id", "") if mapped_apps else ""
+    if configured_app_id and mapped_app_id and configured_app_id != mapped_app_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Configured SHOPIFY_APPLICATION_ID mismatches client ID mapping.",
+        )
+
+    app_id = configured_app_id or mapped_app_id
+    if not app_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="SHOPIFY_APPLICATION_ID is not configured.",
+        )
+    if not get_active_application(app_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Owning application is missing or inactive.",
+        )
+
+    other_owner = connection_collection.find_one(
+        {"shop_domain": shop_domain, "application_id": {"$ne": app_id}},
+        {"_id": 0, "application_id": 1},
+    )
+    if other_owner:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Store is already bound to a different application.",
+        )
+    return app_id
+
+
+@router.post(
+    "/session-sync",
+    status_code=status.HTTP_200_OK,
+)
+async def sync_shopify_session(
+    request: Request,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_sync_timestamp: str | None = Header(default=None, alias="X-Shopify-Sync-Timestamp"),
+    x_sync_signature: str | None = Header(default=None, alias="X-Shopify-Sync-Signature"),
+):
+    """
+    Synchronize an authenticated Shopify offline session from the React Router
+    server into MongoDB shopify_connections without exposing tokens to the browser.
+    """
+    if not is_encryption_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Token encryption is not configured.",
+        )
+
+    raw_body = await request.body()
+    _verify_sync_signature(raw_body, x_sync_timestamp, x_sync_signature)
+
+    if not authorization or not authorization.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing App Bridge session token.",
+        )
+    token_str = authorization.strip()
+    if token_str.lower().startswith("bearer "):
+        token_str = token_str[7:].strip()
+    jwt_payload = verify_shopify_session_token(token_str)
+
+    try:
+        payload = ShopifySessionSyncRequest.model_validate_json(raw_body)
+        shop_domain = normalize_shop_domain(payload.shop)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid session sync payload.",
+        ) from exc
+
+    if jwt_payload["shop_domain"] != shop_domain:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Session token shop does not match sync shop.",
+        )
+
+    application_id = _resolve_sync_application_id(shop_domain)
+    incoming_scopes = _normalize_scope_list(payload.scopes)
+    existing = get_shopify_connection_record(application_id, shop_domain)
+
+    if existing and existing.get("status") == "active":
+        existing_scopes = _normalize_scope_list(existing.get("scopes"))
+        try:
+            decrypted_existing = decrypt_token(existing.get("encrypted_access_token", ""))
+        except Exception as exc:
+            logger.error(
+                "Existing active Shopify connection token verification failed for %s (%s)",
+                shop_domain,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Existing Shopify connection token could not be verified.",
+            ) from exc
+
+        if existing_scopes == incoming_scopes and decrypted_existing == payload.access_token.strip():
+            return {"success": True, "synced": False, "shop_domain": shop_domain}
+
+    encrypted = encrypt_token(payload.access_token)
+    save_shopify_connection(
+        application_id=application_id,
+        shop_domain=shop_domain,
+        encrypted_access_token=encrypted,
+        scopes=incoming_scopes,
+    )
+    evict_store_client(application_id, shop_domain)
+    return {"success": True, "synced": True, "shop_domain": shop_domain}

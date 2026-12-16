@@ -1,4 +1,5 @@
 import { authenticate } from "../shopify.server";
+import { getAgentGeminiHeaders } from "../src/services/geminiKey.server";
 import { getAgentPlanHeaders } from "../src/services/planHeaders.server";
 
 function getBackendBaseUrl() {
@@ -38,6 +39,10 @@ async function proxyToBackend(request, params) {
     if (/^(report\/|merchant-images\/generate$|collection-seo\/propose$|agent\/(chat|proposals)$)/.test(splat)) {
       const planHeaders = await getAgentPlanHeaders(admin, session?.shop);
       for (const [name, value] of Object.entries(planHeaders)) headers.set(name, value);
+      if (splat !== "merchant-images/generate") {
+        const geminiHeaders = await getAgentGeminiHeaders(admin);
+        for (const [name, value] of Object.entries(geminiHeaders)) headers.set(name, value);
+      }
     }
     const bodyText = await request.text();
     if (bodyText) {

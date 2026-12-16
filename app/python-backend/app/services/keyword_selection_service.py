@@ -48,10 +48,29 @@ _NON_PRODUCT_INTENT_TOKENS = {
     "lipstick", "mascara", "makeup", "cosmetic", "cosmetics", "county",
     "drawing", "sketch", "wallpaper", "images", "image", "photo", "photos",
     "picture", "pictures", "diagram", "meaning", "definition", "lyrics",
-    "song", "movie", "cricket", "score", "iphone", "pdf", "wikipedia",
+    "song", "songs", "movie", "movies", "video", "videos", "cricket", "score",
+    "iphone", "phone", "phones", "mobile", "smartphone", "radio", "radios",
+    "television", "tv", "laptop", "tablet", "charger", "cable", "bluetooth",
+    "speaker", "headphone", "headphones", "earphone", "earphones", "app", "apps",
+    "game", "games", "ringtone", "pdf", "wikipedia", "meme", "memes",
     "herb", "shrub", "acnh", "name", "names", "vastu", "plantation",
     "scientific", "botanical", "essay", "poem",
 }
+
+
+def _fallback_product_keywords(title: str, product_type: str) -> tuple[str | None, list[str]]:
+    """Derive primary and supporting keywords from product name and type when no researched keywords match."""
+    clean_title = re.sub(r"\s+", " ", (title or "").strip())
+    clean_type = re.sub(r"\s+", " ", (product_type or "").strip())
+    if not clean_title and not clean_type:
+        return None, []
+    if clean_title and clean_type and clean_type.casefold() not in clean_title.casefold():
+        primary = f"{clean_title} {clean_type}"
+        supporting = [clean_type]
+    else:
+        primary = clean_title or clean_type
+        supporting = [clean_type] if clean_type and clean_type.casefold() != primary.casefold() else []
+    return primary, supporting
 
 
 def _tokenize(text: str) -> set[str]:
@@ -123,26 +142,27 @@ def select_keywords_for_product(
     if not research_result or not research_result.get("available") or not research_result.get("keyword_ideas"):
         raw_status = (research_result or {}).get("research_status") or (research_result or {}).get("status")
         status = raw_status if raw_status in {STATUS_SHOPIFY_ONLY, STATUS_UNAVAILABLE} else STATUS_SHOPIFY_ONLY
+        fb_primary, fb_supporting = _fallback_product_keywords(title, product_type)
         return {
             "research_available": False,
             "research_status": status,
             "is_cached": bool((research_result or {}).get("is_cached") or (research_result or {}).get("cache_hit")),
             "research_freshness": (research_result or {}).get("research_freshness") or "Fallback",
-            "research_reason": (research_result or {}).get("reason") or "External keyword research was unavailable; using Shopify product facts only.",
+            "research_reason": (research_result or {}).get("reason") or "External keyword research was unavailable; using product name and type.",
             "providers_used": (research_result or {}).get("providers_used") or ["Shopify Product Record"],
             "source": (research_result or {}).get("source") or "Shopify Product Record",
             "country": (research_result or {}).get("country") or "IN",
             "language": (research_result or {}).get("language") or "en",
             "retrieved_at": (research_result or {}).get("retrieved_at"),
             "interest_summary": (research_result or {}).get("interest_summary"),
-            "primary_keyword": None,
-            "supporting_keywords": [],
+            "primary_keyword": fb_primary,
+            "supporting_keywords": fb_supporting,
             "long_tail_keywords": [],
             "intent_summary": {},
             "selected_keywords_with_evidence": [],
             "rejected_keywords": [],
             "evidence_completeness": profile.get("evidence_completeness"),
-            "selection_rationale": "External trend and autocomplete research was unavailable; grounded strictly in Shopify product facts.",
+            "selection_rationale": "External trend and autocomplete research was unavailable; using product name and type.",
         }
 
     scored_candidates: list[dict[str, Any]] = []
@@ -178,6 +198,7 @@ def select_keywords_for_product(
         corpus_overlap = len(kw_tokens & corpus_tokens)
 
         if title_tokens and title_overlap == 0 and identity_overlap < 2:
+            rejected_keywords.append({"keyword": kw, "reason": "no_product_relevance"})
             continue
 
         relevance = (
@@ -214,21 +235,23 @@ def select_keywords_for_product(
         })
 
     if not scored_candidates:
+        fb_primary, fb_supporting = _fallback_product_keywords(title, product_type)
         return {
             "research_available": False,
             "research_status": STATUS_SHOPIFY_ONLY,
-            "research_reason": "External keyword suggestions did not match the product's verified Shopify identity.",
+            "research_reason": "External keyword suggestions did not match the product's verified Shopify identity; using product name and type.",
             "providers_used": research_result.get("providers_used") or ["Shopify Product Record"],
             "source": research_result.get("source") or "Shopify Product Record",
             "country": research_result.get("country") or "IN",
             "language": research_result.get("language") or "en",
             "retrieved_at": research_result.get("retrieved_at"),
             "interest_summary": research_result.get("interest_summary"),
-            "primary_keyword": None,
-            "supporting_keywords": [],
+            "primary_keyword": fb_primary,
+            "supporting_keywords": fb_supporting,
             "long_tail_keywords": [],
             "selected_keywords_with_evidence": [],
-            "selection_rationale": "Filtered out off-topic or ungrounded trending/autocomplete candidates.",
+            "rejected_keywords": rejected_keywords,
+            "selection_rationale": "Filtered out off-topic or ungrounded trending/autocomplete candidates; using product name and type.",
         }
 
     scored_candidates.sort(

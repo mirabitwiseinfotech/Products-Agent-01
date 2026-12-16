@@ -67,7 +67,11 @@ def build_snapshot(
     improved = sum(
         1 for p in scored
         if p["score"] >= config.IMPROVED_THRESHOLD
-        and not (p["issues"]["missing_alt_text"] or p["issues"]["missing_category"])
+        and not (
+            p["issues"]["missing_alt_text"]
+            or p["issues"]["missing_category"]
+            or p["issues"]["weak_seo"]
+        )
     )
     remaining = total - improved
     avg_score = round(sum(p["score"] for p in scored) / total, 1) if total else 0.0
@@ -151,8 +155,9 @@ class DashboardService:
         self._last_write: dict[str, float] = {}
 
     def invalidate(self, shop: str) -> None:
-        """Call from Shopify webhooks (products/update etc.) to refresh immediately."""
+        """Call from Shopify webhooks (products/update etc.) or approvals to refresh immediately."""
         self._product_cache.pop(shop, None)
+        self._last_write.pop(shop, None)
 
     async def _cached(self, cache: dict, shop: str, ttl: int, fetch):
         lock = self._locks.setdefault(shop, asyncio.Lock())

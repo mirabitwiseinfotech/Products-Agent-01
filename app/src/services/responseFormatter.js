@@ -629,7 +629,8 @@ export function formatAgentResponse(data) {
         result.failures.map((failure) => ({
           field:
             failure.product_title ||
-            'Selected product',
+            failure.title ||
+            (failure.product_id ? `Product #${String(failure.product_id).split('/').pop()}` : 'Product'),
 
           issue:
             failure.message ||

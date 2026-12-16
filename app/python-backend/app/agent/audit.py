@@ -244,10 +244,17 @@ def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
     if d_status != "Complete":
         confirmed_issues.append(fields["description"])
 
-    # 3. SEO Title
+    # 3. SEO Title & 4. SEO Meta Description (shared Weak SEO rule)
+    from app.agent_guides.seo.rubric import assess_seo_weakness
+
+    seo_weakness = assess_seo_weakness(product)
     seo_title = (seo.get("title") or "").strip()
     is_seo_title_gib, seo_title_gib_reason = is_meaningless_or_gibberish(seo_title)
-    if not seo_title:
+    if not seo_weakness["is_weak"]:
+        st_status = "Complete"
+        st_desc = "Complete"
+        st_action = None
+    elif not seo_title:
         st_status = "Missing"
         st_desc = "SEO title is missing."
         st_action = "Generate an SEO title and meta description."
@@ -268,22 +275,13 @@ def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
         st_desc = "Complete"
         st_action = None
 
-    fields["seo_title"] = {
-        "field": "seo_title",
-        "display_name": "SEO Title",
-        "status": st_status,
-        "is_issue": st_status != "Complete",
-        "issue_description": st_desc,
-        "action": st_action,
-        "value": seo_title,
-    }
-    if st_status != "Complete":
-        confirmed_issues.append(fields["seo_title"])
-
-    # 4. SEO Meta Description
     seo_desc = (seo.get("description") or "").strip()
     is_seo_desc_gib, seo_desc_gib_reason = is_meaningless_or_gibberish(seo_desc)
-    if not seo_desc:
+    if not seo_weakness["is_weak"]:
+        sd_status = "Complete"
+        sd_desc = "Complete"
+        sd_action = None
+    elif not seo_desc:
         sd_status = "Missing"
         sd_desc = "Meta description is missing."
         sd_action = "Generate an SEO meta description."
@@ -303,6 +301,24 @@ def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
         sd_status = "Complete"
         sd_desc = "Complete"
         sd_action = None
+
+    if seo_weakness["is_weak"] and st_status == "Complete" and sd_status == "Complete":
+        st_status = "Weak"
+        seo_reasons = seo_weakness.get("reasons") or []
+        st_desc = " ".join(seo_reasons) if seo_reasons else (seo_weakness.get("reason") or "SEO needs improvement.")
+        st_action = "Optimize SEO title and metadata to reach a score of 80+."
+
+    fields["seo_title"] = {
+        "field": "seo_title",
+        "display_name": "SEO Title",
+        "status": st_status,
+        "is_issue": st_status != "Complete",
+        "issue_description": st_desc,
+        "action": st_action,
+        "value": seo_title,
+    }
+    if st_status != "Complete":
+        confirmed_issues.append(fields["seo_title"])
 
     fields["seo_description"] = {
         "field": "seo_description",
@@ -439,8 +455,8 @@ def audit_product_issues(product: dict[str, Any] | None) -> dict[str, Any]:
     # Description column: OK / Missing / Weak
     col_desc = "OK" if d_status == "Complete" else d_status
 
-    # SEO column: OK / Missing / Incomplete / Weak
-    if st_status == "Complete" and sd_status == "Complete":
+    # SEO column: OK / Missing / Incomplete / Weak (driven by shared Weak SEO rule)
+    if not seo_weakness["is_weak"]:
         col_seo = "OK"
     elif st_status == "Missing" and sd_status == "Missing":
         col_seo = "Missing"

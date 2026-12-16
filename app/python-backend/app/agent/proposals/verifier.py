@@ -139,6 +139,7 @@ def _compare_approved_fields(product: dict[str, Any], updates: dict[str, Any]) -
 
         if field == "media":
             media_item = expected if isinstance(expected, dict) else (expected[0] if isinstance(expected, list) and expected else {})
+            exp_media_id = str(media_item.get("media_id") or media_item.get("shopify_media_id") or media_item.get("id") or "").strip()
             exp_alt = str(media_item.get("altText") or media_item.get("alt") or "").strip().casefold()
             exp_url = str(media_item.get("url") or media_item.get("originalSource") or "").strip()
 
@@ -156,35 +157,28 @@ def _compare_approved_fields(product: dict[str, Any], updates: dict[str, Any]) -
                         existing_imgs.append(m["image"])
 
             matched = False
-            for img in existing_imgs:
-                if not isinstance(img, dict):
-                    continue
-                act_alt = str(img.get("altText") or img.get("alt") or "").strip().casefold()
-                act_url = str(img.get("url") or "").strip()
-                if (exp_alt and act_alt == exp_alt) or (exp_url and (exp_url in act_url or act_url in exp_url)):
-                    matched = True
-                    break
-
-            media_status = "READY" if matched else None
+            media_status = None
             is_processing = False
             failed_error = None
 
-            if not matched and isinstance(media_nodes, list):
+            if isinstance(media_nodes, list):
                 for m in media_nodes:
                     if not isinstance(m, dict):
                         continue
+                    m_id = str(m.get("id") or "").strip()
                     m_status = str(m.get("status") or "").upper()
                     m_img = m.get("image") or {}
                     m_alt = str(m.get("alt") or m_img.get("altText") or "").strip().casefold()
                     m_url = str(m_img.get("url") or "").strip()
 
                     is_candidate = (
-                        (exp_alt and m_alt == exp_alt)
-                        or (exp_url and (exp_url in m_url or m_url in exp_url))
+                        (exp_media_id and m_id == exp_media_id)
+                        or (exp_alt and m_alt == exp_alt)
+                        or (exp_url and m_url and (exp_url in m_url or m_url in exp_url))
                         or (len(media_nodes) == 1)
                     )
                     if is_candidate:
-                        if m_status == "READY":
+                        if m_status == "READY" or (not m_status and bool(m_url)):
                             matched = True
                             media_status = "READY"
                             break
@@ -195,6 +189,17 @@ def _compare_approved_fields(product: dict[str, Any], updates: dict[str, Any]) -
                             media_status = "FAILED"
                             failed_error = m.get("error") or "Shopify media processing failed."
                             break
+
+            if not matched and not is_processing and not failed_error:
+                for img in existing_imgs:
+                    if not isinstance(img, dict):
+                        continue
+                    act_alt = str(img.get("altText") or img.get("alt") or "").strip().casefold()
+                    act_url = str(img.get("url") or "").strip()
+                    if (exp_alt and act_alt == exp_alt) or (exp_url and act_url and (exp_url in act_url or act_url in exp_url)):
+                        matched = True
+                        media_status = "READY"
+                        break
 
             if matched:
                 status_str = "successful"
@@ -430,7 +435,7 @@ async def verify_proposal_update(
         "store": resolved_store,
     }
     if application_id:
-        proposal_filter["application_id"] = application_id
+        proposal_filter["application_id"] = {"$in": [application_id, None]}
     proposal = proposal_collection.find_one(proposal_filter)
 
     if not proposal:

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { useFetcher } from "react-router";
 import {
   Badge, BlockStack, Banner, InlineGrid, InlineStack, Select, Spinner, Text,
 } from "@shopify/polaris";
@@ -10,6 +9,7 @@ import { CREDITS } from "../../services/billingplans";
 import DataCardTable from "../common/DataCardTable";
 import SectionTitle from "../common/SectionTitle";
 import StatTile from "../common/StatTile";
+import { fetchUsageJson, getLastUsageEventTime, invalidateUsageCache } from "./usageClient";
 
 const nf = new Intl.NumberFormat("en-US");
 
@@ -39,61 +39,67 @@ function Empty({ children }) {
 }
 
 export default function AiUsageTable({ plans = [], currentPlanKey }) {
-  const fetcher = useFetcher();
   const [days, setDays] = useState("30");
-  const inFlightRef = useRef(false);
-  const pendingRef = useRef(false);
-  const loadRef = useRef(null);
+  const [state, setState] = useState({ data: null, loading: true });
+  const lastLoadedAtRef = useRef(0);
 
   useEffect(() => {
-    const load = () => {
-      if (inFlightRef.current) {
-        pendingRef.current = true;
-        return;
+    let cancelled = false;
+    const qs = new URLSearchParams({
+      days,
+      tz_offset: String(new Date().getTimezoneOffset()),
+    });
+    const url = `/app/ai-usage?${qs.toString()}`;
+
+    const run = async (force = false) => {
+      setState((prev) => ({ ...prev, loading: true }));
+      try {
+        const result = await fetchUsageJson(url, { force });
+        if (!cancelled) {
+          lastLoadedAtRef.current = Date.now();
+          setState({ data: result, loading: false });
+        }
+      } catch {
+        if (!cancelled) {
+          setState((prev) => ({
+            data: prev.data || { error: "Could not load AI usage. Please try again." },
+            loading: false,
+          }));
+        }
       }
-      inFlightRef.current = true;
-      const qs = new URLSearchParams({
-        days,
-        tz_offset: String(new Date().getTimezoneOffset()),
-      });
-      fetcher.load(`/app/ai-usage?${qs.toString()}`);
     };
-    loadRef.current = load;
-    load();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") load();
-    }, 60000);
+
+    run(false);
+
     const onVisibility = () => {
-      if (document.visibilityState === "visible") load();
+      if (document.visibilityState === "visible" && getLastUsageEventTime() > lastLoadedAtRef.current) {
+        invalidateUsageCache("/app/ai-usage");
+        run(true);
+      }
     };
-    const onUsageUpdated = () => load();
+    const onUsageUpdated = () => {
+      invalidateUsageCache("/app/ai-usage");
+      run(true);
+    };
     const onStorage = (e) => {
-      if (e.key === "ai_usage_last_updated") load();
+      if (e.key === "ai_usage_last_updated") {
+        invalidateUsageCache("/app/ai-usage");
+        run(true);
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("ai-usage-updated", onUsageUpdated);
     window.addEventListener("storage", onStorage);
     return () => {
-      clearInterval(id);
+      cancelled = true;
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("ai-usage-updated", onUsageUpdated);
       window.removeEventListener("storage", onStorage);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days]);
 
-  useEffect(() => {
-    if (fetcher.state === "idle" && inFlightRef.current) {
-      inFlightRef.current = false;
-      if (pendingRef.current) {
-        pendingRef.current = false;
-        loadRef.current?.();
-      }
-    }
-  }, [fetcher.state]);
-
-  const data = fetcher.data;
-  const loading = !data && fetcher.state !== "idle";
+  const data = state.data;
+  const loading = state.loading;
   const periodDays = data?.days || Number(days) || 30;
   const answers = data?.answers || 0;
   const creditAnswers = data?.app_key_answers ?? answers;
@@ -188,13 +194,13 @@ export default function AiUsageTable({ plans = [], currentPlanKey }) {
 
           <DataCardTable
             icon={Cpu}
-            title="Requests by model"
+            title="AI calls by model"
             resourceName={{ singular: "model", plural: "models" }}
             columns={[
               { title: "Provider" },
               { title: "Model" },
               { title: "Key" },
-              { title: "Requests", numeric: true },
+              { title: "AI calls", numeric: true },
               { title: "Prompt tokens", numeric: true },
               { title: "Completion tokens", numeric: true },
               { title: "Total tokens", numeric: true },

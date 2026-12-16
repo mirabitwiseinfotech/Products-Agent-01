@@ -28,6 +28,7 @@ Rules
 
 from __future__ import annotations
 
+import difflib
 import re
 from typing import Any, Iterable
 
@@ -96,14 +97,71 @@ def _plain(html: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", html or "")).strip()
 
 
+def _token_matches(target_tok: str, candidate_tokens: Iterable[str]) -> bool:
+    """Return True if target_tok matches any candidate token by stem or fuzzy >= 0.85 (5+ chars)."""
+    cand_list = list(candidate_tokens)
+    if target_tok in cand_list:
+        return True
+    if len(target_tok) >= 5:
+        for c in cand_list:
+            if len(c) >= 5 and difflib.SequenceMatcher(None, target_tok, c).ratio() >= 0.85:
+                return True
+    return False
+
+
 def _has_phrase(text: str, phrase: str) -> bool:
     p = _norm(phrase)
-    return bool(p) and f" {p} " in f" {_norm(text)} "
+    if not p:
+        return False
+    if f" {p} " in f" {_norm(text)} ":
+        return True
+    p_toks = _tokens(phrase)
+    t_toks = _tokens(text)
+    if not p_toks or len(t_toks) < len(p_toks):
+        return False
+    n = len(p_toks)
+    for i in range(len(t_toks) - n + 1):
+        if all(_token_matches(p_toks[j], (t_toks[i + j],)) for j in range(n)):
+            return True
+    return False
 
 
 def _has_tokens(text: str, phrase: str) -> bool:
     need = set(_content(phrase))
-    return bool(need) and need.issubset(set(_tokens(text)))
+    if not need:
+        return False
+    text_toks = set(_tokens(text))
+    return all(_token_matches(t, text_toks) for t in need)
+
+
+def derive_primary_keyword(product: dict[str, Any] | None) -> str:
+    """Single canonical keyword source derived from product's own data with separators stripped."""
+    prod = product or {}
+    title = re.sub(r"\s+", " ", str(prod.get("title") or "").strip())
+    if title:
+        head = re.split(r"\s+[-|:–—]\s+", title)[0].strip()
+        if head:
+            return head
+    ptype = re.sub(r"\s+", " ", str(prod.get("productType") or "").strip())
+    if ptype:
+        return ptype
+    cat = prod.get("category")
+    cat_name = ""
+    if isinstance(cat, dict):
+        cat_name = str(cat.get("fullName") or cat.get("name") or "").strip()
+    elif isinstance(cat, str):
+        cat_name = cat.strip()
+    if cat_name and cat_name.casefold() != "uncategorized":
+        leaf = cat_name.split(">")[-1].strip()
+        if leaf:
+            return leaf
+    tags = prod.get("tags") or []
+    if isinstance(tags, list):
+        for t in tags:
+            ts = re.sub(r"\s+", " ", str(t or "").strip())
+            if ts:
+                return ts
+    return ""
 
 
 def _overlap(text: str, reference: str) -> float:
@@ -405,7 +463,7 @@ def evaluate_seo(
     keyword = (primary_keyword or "").strip()
     keyword_source = "research" if keyword else "product name"
     if not keyword:
-        keyword = re.split(r"\s+[-|:–—]\s+", (name or "").strip())[0]
+        keyword = derive_primary_keyword({"title": name})
     supporting = [s.strip() for s in (supporting_keywords or []) if s and s.strip() and _norm(s) != _norm(keyword)]
 
     all_kws: list[str] = []
@@ -556,10 +614,11 @@ def evaluate_proposal_seo(
     brand: str | None = None,
 ) -> dict[str, Any]:
     """Score exactly what the merchant would get on approval (one call, one result)."""
+    effective_kw = (primary_keyword or "").strip() or derive_primary_keyword(product)
     common = dict(
         name=name if name is not None else (product.get("title") or ""),
         brand=brand if brand is not None else (product.get("vendor") or ""),
-        primary_keyword=primary_keyword,
+        primary_keyword=effective_kw,
         supporting_keywords=list(supporting_keywords or []),
         facts_corpus=facts_corpus,
     )
@@ -597,3 +656,136 @@ def card_shape(result: dict[str, Any], *, product_id: str | None = None) -> dict
         "before": {"score": cur, "max": MAX_SCORE, "label": f"{cur}/{MAX_SCORE}"} if cur is not None else None,
         "delta": (result["score"] - cur) if cur is not None else None,
     }
+
+
+WEAK_SEO_SCORE_THRESHOLD = 80
+
+
+def _extract_seo_inputs(
+    product: dict[str, Any] | None,
+    *,
+    primary_keyword: str = "",
+    supporting_keywords: Iterable[str] | None = None,
+    facts_corpus: str = "",
+) -> dict[str, Any]:
+    """Normalize either a Shopify GraphQL product dict or a dashboard product dict."""
+    product = product or {}
+    seo = product.get("seo") if isinstance(product.get("seo"), dict) else {}
+    seo_title = (seo.get("title") or product.get("seo_title") or "").strip()
+    seo_meta = (seo.get("description") or product.get("seo_description") or "").strip()
+
+    desc_html = product.get("descriptionHtml")
+    if desc_html is None and "description" in product:
+        desc_html = product.get("description")
+    if desc_html is None:
+        desc_html = ""
+
+    handle = product.get("handle") or None
+
+    featured = product.get("featuredImage") if isinstance(product.get("featuredImage"), dict) else {}
+    nodes = ((product.get("images") or {}).get("nodes") or []) if isinstance(product.get("images"), dict) else []
+    first = nodes[0] if nodes and isinstance(nodes[0], dict) else {}
+    has_image_obj = bool(featured or first)
+    if has_image_obj:
+        has_image = bool(featured.get("url") or first.get("url"))
+        alt = (featured.get("altText") or first.get("altText") or "") if has_image else None
+    else:
+        alt = None
+
+    tags = product.get("tags") or []
+    name = (product.get("title") or "").strip()
+    brand = (product.get("vendor") or "").strip()
+
+    if not facts_corpus:
+        plain_desc = _plain(str(desc_html)) if desc_html else ""
+        tag_str = " ".join(str(t) for t in tags if t)
+        facts_corpus = " ".join(
+            part for part in (name, brand, str(product.get("productType") or ""), tag_str, plain_desc) if part
+        )
+
+    effective_kw = (primary_keyword or "").strip() or derive_primary_keyword(product)
+    return {
+        "title": seo_title,
+        "meta": seo_meta,
+        "description_html": desc_html,
+        "handle": handle,
+        "image_alt": alt,
+        "tags": tags,
+        "name": name,
+        "brand": brand,
+        "primary_keyword": effective_kw,
+        "supporting_keywords": list(supporting_keywords or []),
+        "facts_corpus": facts_corpus,
+    }
+
+
+def assess_seo_weakness(
+    product: dict[str, Any] | None,
+    *,
+    primary_keyword: str = "",
+    supporting_keywords: Iterable[str] | None = None,
+    facts_corpus: str = "",
+    evaluation: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Single shared Weak SEO rule: score < 80, or SEO title or meta description missing."""
+    inputs = _extract_seo_inputs(
+        product,
+        primary_keyword=primary_keyword,
+        supporting_keywords=supporting_keywords,
+        facts_corpus=facts_corpus,
+    )
+    eval_res = evaluation if isinstance(evaluation, dict) and "score" in evaluation else evaluate_seo(**inputs)
+    score = int(eval_res.get("score") or 0)
+    missing_title = not bool(inputs["title"])
+    missing_meta = not bool(inputs["meta"])
+
+    non_fixable_issues: list[str] = []
+    for cat in eval_res.get("categories") or []:
+        if cat.get("id") == "slug":
+            for it in cat.get("items") or []:
+                if it.get("applicable") and it.get("earned", 0) < it.get("max", 0):
+                    non_fixable_issues.append(f"{cat.get('label')}: {it.get('label')} (not fixable by Improve SEO)")
+
+    score_below = score < WEAK_SEO_SCORE_THRESHOLD
+    is_weak = missing_title or missing_meta or score_below
+
+    reasons: list[str] = []
+    if missing_title:
+        reasons.append("SEO title is missing.")
+    if missing_meta:
+        reasons.append("Meta description is missing.")
+    if score_below:
+        reasons.append(f"SEO score is {score}/{MAX_SCORE} (below {WEAK_SEO_SCORE_THRESHOLD}).")
+
+    return {
+        "is_weak": is_weak,
+        "score": score,
+        "missing_title": missing_title,
+        "missing_meta": missing_meta,
+        "score_below_threshold": score_below,
+        "non_fixable_issues": non_fixable_issues,
+        "reasons": reasons,
+        "reason": " ".join(reasons),
+        "evaluation": eval_res,
+    }
+
+
+def is_weak_seo(
+    product: dict[str, Any] | None,
+    *,
+    primary_keyword: str = "",
+    supporting_keywords: Iterable[str] | None = None,
+    facts_corpus: str = "",
+    evaluation: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when SEO score < 80 or SEO title or meta description is missing."""
+    return bool(
+        assess_seo_weakness(
+            product,
+            primary_keyword=primary_keyword,
+            supporting_keywords=supporting_keywords,
+            facts_corpus=facts_corpus,
+            evaluation=evaluation,
+        )["is_weak"]
+    )
+

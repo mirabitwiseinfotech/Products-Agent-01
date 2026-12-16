@@ -429,6 +429,9 @@ async def create_description_proposal(
             "product_title": product.get("title"),
             "approval_status": "needs_information",
             "lifecycle_status": "needs_information",
+            "status": "needs_information",
+            "reason": str(exc),
+            "lifecycle_status": "needs_information",
             "improvement_type": improvement_type or "general",
             "target_fields": target_fields or [],
             "current_values": {
@@ -471,7 +474,7 @@ async def create_description_proposal(
         else (getattr(shopify_client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN)
     )
 
-    if _is_seo_proposal(proposal, improvement_type, target_fields):
+    if proposal.get("proposed_updates") and _is_seo_proposal(proposal, improvement_type, target_fields):
         upserted = _upsert_seo_proposal(
             proposal,
             product=product,
@@ -485,16 +488,31 @@ async def create_description_proposal(
             return upserted
 
     _has_extra_targets = bool(set(proposal.get("target_fields") or []) & {"category", "alt_text"})
+    _has_combined_image_prompt = (
+        (improvement_type == "combined" or proposal.get("improvement_type") == "combined")
+        and bool(proposal.get("generation_prompt") or proposal.get("prompt"))
+    )
     if not proposal.get("proposed_updates") and not (
-        _has_extra_targets and proposal.get("approval_status") == "pending"
+        (_has_extra_targets and proposal.get("approval_status") == "pending")
+        or _has_combined_image_prompt
     ):
         proposal["proposal_id"] = None
         if proposal.get("is_already_good"):
             proposal["approval_status"] = "already_good"
             proposal["lifecycle_status"] = "completed"
+            proposal["status"] = "already_good"
+        elif proposal.get("validation_failed"):
+            proposal["approval_status"] = "validation_failed"
+            proposal["lifecycle_status"] = "validation_failed"
+            proposal["status"] = "failed"
+            if not proposal.get("reason"):
+                proposal["reason"] = "; ".join(proposal.get("missing_information") or []) or "SEO validation failed."
         else:
             proposal["approval_status"] = "needs_information"
             proposal["lifecycle_status"] = "needs_information"
+            proposal["status"] = "needs_information"
+            if not proposal.get("reason"):
+                proposal["reason"] = "; ".join(proposal.get("missing_information") or []) or "Missing required product details."
         return proposal
 
     _attach_seo_score(proposal, product)
@@ -629,6 +647,9 @@ async def create_shopify_facts_proposal(
             "product_id": product["id"],
             "product_title": product.get("title"),
             "approval_status": "needs_information",
+            "lifecycle_status": "needs_information",
+            "status": "needs_information",
+            "reason": str(exc),
             "improvement_type": improvement_type or "general",
             "target_fields": target_fields or [],
             "current_values": {
@@ -669,7 +690,7 @@ async def create_shopify_facts_proposal(
     proposal["evidence"] = {**evidence, **proposal.get("evidence", {})}
     proposal["evidence"]["validation_status"] = "shopify_data_only"
 
-    if _is_seo_proposal(proposal, improvement_type, target_fields):
+    if proposal.get("proposed_updates") and _is_seo_proposal(proposal, improvement_type, target_fields):
         upserted = _upsert_seo_proposal(
             proposal,
             product=product,
@@ -685,16 +706,31 @@ async def create_shopify_facts_proposal(
             return upserted
 
     _has_extra_targets = bool(set(proposal.get("target_fields") or []) & {"category", "alt_text"})
+    _has_combined_image_prompt = (
+        (improvement_type == "combined" or proposal.get("improvement_type") == "combined")
+        and bool(proposal.get("generation_prompt") or proposal.get("prompt"))
+    )
     if not proposal.get("proposed_updates") and not (
-        _has_extra_targets and proposal.get("approval_status") == "pending"
+        (_has_extra_targets and proposal.get("approval_status") == "pending")
+        or _has_combined_image_prompt
     ):
         proposal["proposal_id"] = None
         if proposal.get("is_already_good"):
             proposal["approval_status"] = "already_good"
             proposal["lifecycle_status"] = "completed"
+            proposal["status"] = "already_good"
+        elif proposal.get("validation_failed"):
+            proposal["approval_status"] = "validation_failed"
+            proposal["lifecycle_status"] = "validation_failed"
+            proposal["status"] = "failed"
+            if not proposal.get("reason"):
+                proposal["reason"] = "; ".join(proposal.get("missing_information") or []) or "SEO validation failed."
         else:
             proposal["approval_status"] = "needs_information"
             proposal["lifecycle_status"] = "needs_information"
+            proposal["status"] = "needs_information"
+            if not proposal.get("reason"):
+                proposal["reason"] = "; ".join(proposal.get("missing_information") or []) or "Missing required product details."
         return proposal
 
     _attach_seo_score(proposal, product)

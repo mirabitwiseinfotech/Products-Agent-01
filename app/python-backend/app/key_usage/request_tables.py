@@ -20,6 +20,7 @@ def _iso(value):
 
 def _call(r):
     merchant = r.get("credential_source") == "merchant"
+    success = r.get("success") is not False
     prompt = r.get("prompt_tokens") or 0
     completion = r.get("completion_tokens") or 0
     credits = r.get("credits_charged")
@@ -28,7 +29,9 @@ def _call(r):
             cost = estimate_cost(r.get("model"), prompt, completion)
         else:
             cost = r.get("estimated_cost_usd") or 0.0
-        credits = 0.0 if merchant else cost / CREDIT_USD
+        credits = 0.0 if (merchant or not success) else cost / CREDIT_USD
+    elif merchant or not success:
+        credits = 0.0
     return {
         "request_key": str(r.get("parent_request_id") or r.get("request_id") or r.get("_id")),
         "created_at": _iso(r.get("created_at")),
@@ -43,7 +46,7 @@ def _call(r):
         "total_tokens": r.get("total_tokens") or 0,
         "images": r.get("image_count") or 0,
         "credits": round(float(credits), 4),
-        "success": r.get("success") is not False,
+        "success": success,
     }
 
 

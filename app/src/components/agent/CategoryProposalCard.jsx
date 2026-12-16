@@ -219,7 +219,7 @@ export function CategoryProposalCard({ result = {}, onSendMessage }) {
                 disabled={busy || typeof onSendMessage !== 'function'}
                 onClick={() => onSendMessage('Which products are missing categories.')}
               >
-                Next 10 products
+                {`Next ${Math.min(10, waiting)} ${Math.min(10, waiting) === 1 ? 'product' : 'products'}`}
               </Button>
             </InlineStack>
           ) : null}

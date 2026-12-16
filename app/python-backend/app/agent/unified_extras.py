@@ -117,8 +117,8 @@ async def attach_unified_extras(
             logger.exception("Unified Fix All: category proposal failed")
             notes.append("The category proposal could not be prepared.")
 
-        # Alt text for existing images that have none (single-product pending combined only)
-        if proposal.get("approval_status") == "pending" and not _COMBINED_BULK_RE.search(message or ""):
+        # Alt text for existing images that have none (single-product and combined bulk)
+        if proposal.get("approval_status") in {"pending", "needs_information", "already_good"}:
             try:
                 from app.metafield_enrichment import alt_text as base
 
@@ -269,7 +269,9 @@ async def apply_extras_for_proposal_id(
         from bson import ObjectId
         from app.db.mongodb import proposal_collection
 
-        doc = proposal_collection.find_one({"_id": ObjectId(proposal_id)})
+        doc = proposal_collection.find_one({"_id": ObjectId(proposal_id), "store": store})
+        if doc and application_id and doc.get("application_id") not in (application_id, None):
+            return None
     except Exception:
         return None
     if not isinstance(doc, dict) or not (doc.get("category_proposal") or doc.get("alt_text_proposals")):

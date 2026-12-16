@@ -41,21 +41,19 @@ class MongoStore:
         return {r["_id"]: r["avg"] for r in self.snaps.aggregate(pipeline)}
 
     def usage_credits(self, shop, since):
-        # Same source as the Billing page: the backend's own period-credits endpoint.
-        import logging, math, os
-        import httpx
+        # Same source as the Billing page: direct credits_since() calculation without HTTP self-call.
+        import logging
+        from app.key_usage.credit_limit import credits_since
         try:
-            days = min(31, max(1, math.ceil((datetime.now(timezone.utc) - since).total_seconds() / 86400)))
-            base = os.getenv("PYTHON_BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
-            res = httpx.get(f"{base}/api/v1/ai-usage/period-credits",
-                            params={"days": days, "since": since.isoformat()},
-                            headers={"Accept": "application/json", "X-Shop-Domain": shop}, timeout=5)
-            res.raise_for_status()
-            return float(res.json()["credits_used"])
+            return float(credits_since(shop, since))
         except Exception:
-            logging.getLogger("dashboard").exception("period-credits unavailable, using Mongo fallback")
+            logging.getLogger("dashboard").exception("credits_since unavailable, using Mongo fallback")
             pipeline = [
-                {"$match": {config.USAGE_SHOP_FIELD: shop, config.USAGE_TIME_FIELD: {"$gte": since}}},
+                {"$match": {
+                    config.USAGE_SHOP_FIELD: shop,
+                    config.USAGE_TIME_FIELD: {"$gte": since},
+                    "credential_source": {"$ne": "merchant"},
+                }},
                 {"$group": {"_id": None, "total": {"$sum": f"${config.USAGE_CREDITS_FIELD}"}}},
             ]
             rows = list(self.db[config.USAGE_COLLECTION].aggregate(pipeline))

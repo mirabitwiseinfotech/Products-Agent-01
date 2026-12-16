@@ -30,6 +30,7 @@ async def _generate_and_store_product_image_impl(
     prompt: str,
     store_id: str,
     product_id: str,
+    fallback_prompt: str | None = None,
 ) -> dict:
     """
     Generate a product image using Cloudflare FLUX
@@ -50,7 +51,7 @@ async def _generate_and_store_product_image_impl(
         raise ValueError("Product ID is required.")
 
     # Generate the actual image bytes.
-    image_bytes = await generate_product_image(prompt)
+    image_bytes = await generate_product_image(prompt, fallback_prompt=fallback_prompt)
 
     if not image_bytes:
         raise RuntimeError("Image generation returned empty data.")
@@ -99,6 +100,7 @@ async def generate_and_store_product_image(
     store_id: str,
     product_id: str,
     force_new: bool = False,
+    fallback_prompt: str | None = None,
 ) -> dict:
     """Same result as before, but requests for the same store+product share one generation."""
     key = _img_key(store_id, product_id)
@@ -125,7 +127,7 @@ async def generate_and_store_product_image(
 
     task = _asyncio.ensure_future(
         _generate_and_store_product_image_impl(
-            prompt=prompt, store_id=store_id, product_id=product_id
+            prompt=prompt, store_id=store_id, product_id=product_id, fallback_prompt=fallback_prompt
         )
     )
     _IMG_INFLIGHT[key] = task

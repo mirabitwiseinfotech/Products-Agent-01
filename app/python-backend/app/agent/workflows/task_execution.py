@@ -29,6 +29,12 @@ def _apply_audit_filters(audit_results: list, field_filters: dict) -> list:
         for field, target_status in field_filters.items():
             normalized_field = str(field or "").casefold()
             target = str(target_status or "").casefold()
+            if normalized_field == "seo" and target in {"issue", "ok"}:
+                seo_has_issue = any(statuses.get(k) == "issue" for k in ("seo", "seo_title", "seo_description"))
+                if (target == "issue" and not seo_has_issue) or (target == "ok" and seo_has_issue):
+                    matches_all = False
+                    break
+                continue
             field_obj = fields_by_name.get(normalized_field)
             if not field_obj:
                 matches_all = False
@@ -197,17 +203,22 @@ async def execute_planned_task(
                 and isinstance(plan.get("resolved_products"), list)
                 and plan["resolved_products"]
             ):
-                candidates = [
-                    {
+                _seen_rpids: set[str] = set()
+                candidates = []
+                for item in plan["resolved_products"]:
+                    if not isinstance(item, dict) or not item.get("product_id"):
+                        continue
+                    _npid = str(item["product_id"]).rstrip("/").split("/")[-1].strip()
+                    if not _npid or _npid in _seen_rpids:
+                        continue
+                    _seen_rpids.add(_npid)
+                    candidates.append({
                         "product_id": str(item["product_id"]),
-                        "product_title": item.get("product_title") or "Selected product",
+                        "product_title": item.get("product_title") or (item.get("product") or {}).get("title") or f"Product #{_npid}",
                         "priority": "merchant_selected",
                         "reason": "Resolved from the merchant's exact Shopify product name.",
                         "product": item.get("product"),
-                    }
-                    for item in plan["resolved_products"]
-                    if isinstance(item, dict) and item.get("product_id")
-                ]
+                    })
                 audit_results = []
                 audit_summary = None
             elif (
@@ -217,7 +228,7 @@ async def execute_planned_task(
             ):
                 candidates = [{
                     "product_id": str(plan["product_id"]),
-                    "product_title": plan.get("context_product_title") or "Selected product",
+                    "product_title": plan.get("context_product_title") or str(plan["product_id"]).split("/")[-1],
                     "priority": "selected",
                     "reason": "Selected from the current conversation context.",
                 }]
@@ -251,14 +262,15 @@ async def execute_planned_task(
                     from app.agent.catalog.issue_analyzer import matches_issue_filter
                     explicit_issue_filter = issue_filter_from_message(message)
 
+                    _preserve_order = bool(plan.get("improvement_type") == "combined" or plan.get("scope") == "all_products")
                     if explicit_issue_filter and explicit_issue_filter in {"missing_description", "weak_description", "description", "seo", "image", "tags", "title"}:
                         filtered_audit = [p for p in audit_results if matches_issue_filter(p, explicit_issue_filter)]
                         if target_fields:
-                            candidates = prioritize_products_for_target_fields(filtered_audit, target_fields)
+                            candidates = prioritize_products_for_target_fields(filtered_audit, target_fields, preserve_order=_preserve_order)
                         else:
                             candidates = prioritize_description_products_fn(filtered_audit)
                     elif target_fields:
-                        candidates = prioritize_products_for_target_fields(audit_results, target_fields)
+                        candidates = prioritize_products_for_target_fields(audit_results, target_fields, preserve_order=_preserve_order)
                     else:
                         candidates = prioritize_description_products_fn(audit_results)
                 else:
@@ -369,17 +381,14 @@ async def execute_planned_task(
 
                     # If this is a bulk catalog improvement task (multi-product), delegate batch processing through BulkJobService
                     if plan.get("scope") != "specific_product" and len(candidates) > 1:
-                        from app.services.bulk_job_service import BulkJobService
+                        from app.services.bulk_job_service import BulkJobService, DEFAULT_BULK_BATCH_SIZE
                         from app.agent.task_manager import get_task
+                        from app.key_usage.context import current_shop_domain
                         task_record = get_task(task_id) or {}
                         app_id = task_record.get("application_id")
-                        store_domain = task_record.get("store")
-                        if not app_id or not store_domain:
-                            from app.db.mongodb import database
-                            app_collection = database["applications"]
-                            app_doc = app_collection.find_one({}) or {}
-                            app_id = app_id or str(app_doc.get("_id", "default_app"))
-                            store_domain = store_domain or app_doc.get("store_domain") or app_doc.get("shop_domain", "default_store")
+                        store_domain = task_record.get("store") or current_shop_domain.get()
+                        if not store_domain:
+                            raise ValueError("Authenticated store context is required for bulk catalog improvement.")
 
                         job = BulkJobService.create_or_resume_bulk_job(
                             task_id=task_id,
@@ -389,7 +398,7 @@ async def execute_planned_task(
                             improvement_type=imp_type,
                             target_fields=tgt_fields,
                             candidates=candidates,
-                            batch_size=10,
+                            batch_size=DEFAULT_BULK_BATCH_SIZE,
                         )
 
                         batch_res = await BulkJobService.process_next_batch(
@@ -400,11 +409,32 @@ async def execute_planned_task(
 
                         job = batch_res.get("job") or job
                         proposals_list = batch_res.get("batch_proposals", [])
+                        batch_skipped_ineligible = batch_res.get("batch_skipped_ineligible") or []
                         inspected_count = job.get("current_index", len(proposals_list))
-                        already_good_count = len(job.get("skipped_product_ids", []))
+                        already_good_count = sum(
+                            1 for p in proposals_list
+                            if isinstance(p, dict) and (p.get("approval_status") == "already_good" or p.get("is_already_good"))
+                        )
                         needing_info_count = len(job.get("needing_info_product_ids", []))
                         failed_count = len(job.get("failed_product_ids", []))
                         prepared_count = len(job.get("completed_product_ids", []))
+
+                        # Backfill real product titles on candidates from proposals / tracking / skipped items
+                        _title_by_pid = {}
+                        for p in proposals_list:
+                            if isinstance(p, dict) and p.get("product_id") and p.get("product_title"):
+                                _title_by_pid[str(p["product_id"]).rstrip("/").split("/")[-1]] = p["product_title"]
+                        for s in batch_skipped_ineligible:
+                            if isinstance(s, dict) and s.get("product_id") and s.get("product_title"):
+                                _title_by_pid.setdefault(str(s["product_id"]).rstrip("/").split("/")[-1], s["product_title"])
+                        for _trk_pid, _trk in (job.get("product_tracking") or {}).items():
+                            if isinstance(_trk, dict) and _trk.get("product_title"):
+                                _title_by_pid.setdefault(str(_trk_pid).rstrip("/").split("/")[-1], _trk["product_title"])
+                        for cand in candidates:
+                            _cnid = str(cand.get("product_id") or "").rstrip("/").split("/")[-1]
+                            if _cnid in _title_by_pid and (not cand.get("product_title") or cand.get("product_title") in {"Selected product", f"Product #{_cnid}"}):
+                                cand["product_title"] = _title_by_pid[_cnid]
+                                cand["title"] = _title_by_pid[_cnid]
                     else:
                         proposals_list = []
                         inspected_count = 0
@@ -477,14 +507,25 @@ async def execute_planned_task(
                                     "alt_text_proposals": proposal.get("alt_text_proposals") or [],
                                     "extras_notes": proposal.get("extras_notes") or [],
                                     "downgrade_message": proposal.get("downgrade_message"),
+                                    "validation_failed": bool(proposal.get("validation_failed")),
+                                    "reason": proposal.get("reason"),
                                 }
+                                _cand_prod = candidate.get("product") or {}
+                                _cand_imgs = _cand_prod.get("images")
+                                _has_existing_img = bool(
+                                    proposal_summary.get("current_image_urls")
+                                    or (_cand_prod.get("featuredImage") or {}).get("url")
+                                    or (isinstance(_cand_imgs, dict) and _cand_imgs.get("nodes"))
+                                    or (isinstance(_cand_imgs, list) and _cand_imgs)
+                                )
                                 if (
                                     imp_type == "combined"
-                                    and plan.get("scope") in {"specific_product", "selected_products"}
+                                    and not _has_existing_img
                                     and proposal_summary.get("generation_prompt")
                                     and not proposal_summary.get("generated_image")
                                 ):
                                     try:
+                                        from bson import ObjectId
                                         from app.services.merchant_image_generator.service import (
                                             generate_and_store_product_image,
                                             build_alt_text_from_summary,  # option-b
@@ -506,10 +547,20 @@ async def execute_planned_task(
                                             or _img_settings.SHOPIFY_STORE_DOMAIN
                                         )
 
+                                        from app.services.image_prompt_builder import build_safe_object_prompt
+                                        _safe_cat = ""
+                                        if isinstance(proposal_summary.get("category_proposal"), dict):
+                                            _safe_cat = str((proposal_summary["category_proposal"].get("proposed") or {}).get("fullName") or "")
+                                        _safe_ptype = str((proposal_summary.get("current_values") or {}).get("productType") or "")
                                         img_res = await generate_and_store_product_image(
                                             prompt=proposal_summary["generation_prompt"],
                                             store_id=_img_store_domain,
                                             product_id=str(proposal_summary["product_id"]),
+                                            fallback_prompt=build_safe_object_prompt(
+                                                proposal_summary.get("product_title") or "Product",
+                                                product_type=_safe_ptype,
+                                                category=_safe_cat,
+                                            ),
                                         )
                                         file_id = img_res["file_id"]
                                         gen_img = {
@@ -522,32 +573,120 @@ async def execute_planned_task(
                                             "alt_text": proposal_summary.get("alt_text") or build_alt_text_from_summary(proposal_summary),
                                         }
                                         proposal_summary["generated_image"] = gen_img
-                                        if proposal_summary.get("proposal_id"):
+                                        proposal_summary["is_read_only"] = False
+                                        if proposal_summary.get("proposal_id") and ObjectId.is_valid(str(proposal_summary["proposal_id"])):
                                             proposal_collection.update_one(
-                                                {"proposal_id": proposal_summary["proposal_id"]},
-                                                {"$set": {"generated_image": gen_img}},
+                                                {"_id": ObjectId(str(proposal_summary["proposal_id"]))},
+                                                {"$set": {"generated_image": gen_img, "is_read_only": False}},
                                             )
+                                        elif not proposal_summary.get("proposal_id"):
+                                            _dup_q = {
+                                                "store": _img_store_domain,
+                                                "product_id": proposal_summary.get("product_id"),
+                                                "approval_status": "pending",
+                                            }
+                                            if task_id:
+                                                _dup_q["task_id"] = task_id
+                                            _ex_doc = proposal_collection.find_one(_dup_q)
+                                            if _ex_doc:
+                                                _persisted_id = str(_ex_doc["_id"])
+                                                proposal_collection.update_one(
+                                                    {"_id": _ex_doc["_id"]},
+                                                    {"$set": {"generated_image": gen_img, "is_read_only": False}},
+                                                )
+                                            else:
+                                                _ins = proposal_collection.insert_one({
+                                                    "store": _img_store_domain,
+                                                    "application_id": _img_task.get("application_id"),
+                                                    "product_id": proposal_summary.get("product_id"),
+                                                    "product_title": proposal_summary.get("product_title") or candidate.get("product_title"),
+                                                    "improvement_type": proposal_summary.get("improvement_type") or imp_type or "combined",
+                                                    "target_fields": proposal_summary.get("target_fields") or tgt_fields or [],
+                                                    "approval_status": "pending",
+                                                    "lifecycle_status": "pending",
+                                                    "status": "pending",
+                                                    "is_already_good": False,
+                                                    "is_read_only": False,
+                                                    "proposal_version": 1,
+                                                    "proposed_updates": proposal_summary.get("proposed_updates") or {},
+                                                    "current_values": proposal_summary.get("current_values") or {},
+                                                    "generation_prompt": proposal_summary.get("generation_prompt"),
+                                                    "prompt": proposal_summary.get("prompt"),
+                                                    "alt_text": proposal_summary.get("alt_text"),
+                                                    "generated_image": gen_img,
+                                                    **({"task_id": task_id} if task_id else {}),
+                                                    **({"conversation_id": conversation_id} if conversation_id else {}),
+                                                })
+                                                _persisted_id = str(_ins.inserted_id)
+                                            proposal_summary["proposal_id"] = _persisted_id
+                                            proposal_summary["approval_status"] = "pending"
+                                            proposal_summary["lifecycle_status"] = "pending"
+                                            proposal_summary["status"] = "pending"
+                                            proposal["proposal_id"] = _persisted_id
+                                            proposal["approval_status"] = "pending"
                                     except Exception as img_exc:
                                         proposal_summary["generated_image_error"] = str(img_exc) or "Could not generate product image."
                                 _has_prop_changes = bool(
                                     proposal.get("proposed_updates")
                                     or proposal.get("category_proposal")
                                     or proposal.get("alt_text_proposals")
+                                    or proposal_summary.get("generated_image")
                                 )
                                 if proposal.get("approval_status") == "pending" and _has_prop_changes:
                                     proposals_list.append(proposal_summary)
                                 elif proposal.get("improvement_type") == "image" or proposal.get("target_fields") == ["media"]:
                                     proposals_list.append(proposal_summary)
-                                elif proposal.get("approval_status") == "needs_information":
+                                elif proposal.get("approval_status") == "validation_failed":
+                                    failed_count += 1
+                                    proposal_summary["status"] = "failed"
+                                    if not proposal_summary.get("reason"):
+                                        proposal_summary["reason"] = "; ".join(proposal_summary.get("missing_information") or []) or "SEO validation failed."
+                                    proposals_list.append(proposal_summary)
+                                elif proposal.get("approval_status") in {"needs_information", "conflicting_information"}:
                                     needing_info_count += 1
+                                    proposal_summary["status"] = "needs_information"
+                                    if not proposal_summary.get("reason"):
+                                        proposal_summary["reason"] = "; ".join(proposal_summary.get("missing_information") or []) or "Missing required product details."
                                     proposals_list.append(proposal_summary)
                                 elif proposal.get("approval_status") == "already_good" or proposal.get("is_already_good"):
                                     already_good_count += 1
                                     proposals_list.append(proposal_summary)
                                 else:
-                                    already_good_count += 1
-                            except Exception:
+                                    _no_prop_reason = (
+                                        proposal.get("reason")
+                                        or "; ".join(proposal.get("missing_information") or [])
+                                        or "; ".join(proposal.get("explanations") or [])
+                                        or "No actionable proposal could be generated."
+                                    )
+                                    failed_count += 1
+                                    proposal_summary["approval_status"] = "failed"
+                                    proposal_summary["lifecycle_status"] = "failed"
+                                    proposal_summary["status"] = "failed"
+                                    proposal_summary["reason"] = _no_prop_reason
+                                    proposal_summary["error"] = _no_prop_reason
+                                    proposals_list.append(proposal_summary)
+                            except Exception as _prop_exc:
+                                import logging as _logging_task
+                                _logging_task.getLogger("uvicorn.error").warning(
+                                    "Proposal generation failed for product %s: %s",
+                                    candidate.get("product_id"),
+                                    _prop_exc,
+                                )
                                 failed_count += 1
+                                proposals_list.append({
+                                    "proposal_id": None,
+                                    "product_id": candidate.get("product_id"),
+                                    "product_title": candidate.get("product_title") or "Product",
+                                    "improvement_type": imp_type,
+                                    "target_fields": tgt_fields,
+                                    "approval_status": "failed",
+                                    "lifecycle_status": "failed",
+                                    "status": "failed",
+                                    "proposed_updates": {},
+                                    "reason": str(_prop_exc) or "Proposal generation failed.",
+                                    "error": str(_prop_exc) or "Proposal generation failed.",
+                                    "missing_information": [str(_prop_exc)] if str(_prop_exc) else [],
+                                })
 
                         is_image_bulk = imp_type == "image" or tgt_fields == ["media"]
                         if is_image_bulk:
@@ -555,7 +694,12 @@ async def execute_planned_task(
                         else:
                             prepared_count = sum(
                                 1 for p in proposals_list
-                                if (p.get("proposed_updates") or p.get("category_proposal") or p.get("alt_text_proposals"))
+                                if (
+                                    p.get("proposed_updates")
+                                    or p.get("category_proposal")
+                                    or p.get("alt_text_proposals")
+                                    or p.get("generated_image")
+                                )
                                 and p.get("approval_status") == "pending"
                             )
 
@@ -591,11 +735,19 @@ async def execute_planned_task(
                             )
                             task_status = "completed"
                         else:
-                            task_msg = (
-                                f"I could not safely prepare a Shopify-data-only proposal for {prod_title}. "
-                                + " ".join(proposals_list[0].get("missing_information", []) if proposals_list else [])
-                            )
-                            task_status = "awaiting_information"
+                            _first_prop = proposals_list[0] if proposals_list else {}
+                            if _first_prop.get("validation_failed") or _first_prop.get("approval_status") == "validation_failed":
+                                task_msg = (
+                                    f"I could not generate a valid SEO proposal for {prod_title}: "
+                                    + (_first_prop.get("reason") or "; ".join(_first_prop.get("missing_information") or []) or "SEO validation failed.")
+                                )
+                                task_status = "completed"
+                            else:
+                                task_msg = (
+                                    f"I could not safely prepare a Shopify-data-only proposal for {prod_title}. "
+                                    + " ".join(_first_prop.get("missing_information", []))
+                                )
+                                task_status = "awaiting_information"
                     else:
                         fields_desc = " and ".join(
                             "Description" if f in {"descriptionHtml", "description"}
@@ -633,35 +785,118 @@ async def execute_planned_task(
                                     "Each image is waiting for your approval and has not been uploaded to Shopify. Click Approve & Apply to Shopify on the images you want."
                                 )
                         else:
-                            task_msg = (
-                                f"I inspected {inspected_count} products for {fields_desc}. "
-                                f"Prepared {prepared_count} improvement proposals using verified Shopify facts. "
-                                f"{already_good_count} products already meet readiness standards, "
-                                f"and {needing_info_count} products need additional product details.\n\n"
-                            )
                             remaining_count = max(0, len(candidates) - inspected_count)
                             if prepared_count > 0:
+                                task_msg = (
+                                    f"I inspected {inspected_count} products for {fields_desc}. "
+                                    f"Prepared {prepared_count} improvement proposals using verified Shopify facts."
+                                )
+                                if already_good_count > 0:
+                                    task_msg += f" {already_good_count} products already meet readiness standards."
+                                if needing_info_count > 0:
+                                    _ni_reasons = [
+                                        f"{_p.get('product_title') or _p.get('product_id')}: {_p.get('reason') or '; '.join(_p.get('missing_information') or []) or 'missing details'}"
+                                        for _p in (proposals_list or [])
+                                        if isinstance(_p, dict) and _p.get("approval_status") in {"needs_information", "conflicting_information"}
+                                    ]
+                                    task_msg += f" {needing_info_count} product(s) need additional details" + (f" ({'; '.join(_ni_reasons[:3])})." if _ni_reasons else ".")
+                                if failed_count > 0:
+                                    _fail_reasons = [
+                                        f"{_p.get('product_title') or _p.get('product_id')}: {_p.get('reason')}"
+                                        for _p in (proposals_list or [])
+                                        if isinstance(_p, dict) and (_p.get("validation_failed") or _p.get("approval_status") == "validation_failed") and _p.get("reason")
+                                    ]
+                                    task_msg += f" {failed_count} product(s) failed validation" + (f" ({'; '.join(_fail_reasons[:3])})." if _fail_reasons else ".")
+                                task_msg += "\n\n"
                                 if remaining_count > 0:
                                     task_msg += (
                                         f"Batch 1 prepared {prepared_count} improvement proposals ({remaining_count} remaining in job). "
-                                        "Review and approve eligible proposals below, or reply 'Continue' to process the next batch. No Shopify changes have been made yet."
+                                        "Review and approve eligible proposals below, or click Next 10 Products to process the next batch. No Shopify changes have been made yet."
                                     )
                                 else:
                                     task_msg += "Review and approve individual proposals below. No Shopify changes have been made yet."
                                 task_status = "awaiting_proposal_approval"
                             elif needing_info_count > 0:
-                                task_msg += "Please provide the missing product details so I can prepare accurate proposals."
+                                _info_lines = []
+                                for _p in (proposals_list or []):
+                                    if not isinstance(_p, dict):
+                                        continue
+                                    _st = str(_p.get("approval_status") or "").lower()
+                                    if _st in {"needs_information", "conflicting_information", "validation_failed", "failed"}:
+                                        _ptitle = _p.get("product_title") or _p.get("product_id") or "Product"
+                                        _preason = (
+                                            _p.get("reason")
+                                            or _p.get("error")
+                                            or ("; ".join(_p.get("missing_information") or []))
+                                            or "Missing required product details."
+                                        )
+                                        _info_lines.append(f"- **{_ptitle}**: {_preason}")
+                                task_msg = (
+                                    f"I inspected {inspected_count} products for {fields_desc}, "
+                                    f"and {needing_info_count} product(s) could not be completed:\n\n"
+                                    + ("\n".join(_info_lines) if _info_lines else "Please provide the missing product details so I can prepare accurate proposals.")
+                                )
                                 task_status = "awaiting_information"
                             else:
-                                task_msg += "All inspected products already meet high-quality commerce readiness standards."
+                                _reason_lines = []
+                                for _p in (proposals_list or []):
+                                    if not isinstance(_p, dict):
+                                        continue
+                                    _ptitle = _p.get("product_title") or _p.get("product_id") or "Product"
+                                    _preason = (
+                                        _p.get("reason")
+                                        or _p.get("error")
+                                        or ("; ".join(_p.get("missing_information") or []))
+                                        or ("; ".join(_p.get("explanations") or []))
+                                    )
+                                    if _preason:
+                                        _reason_lines.append(f"- **{_ptitle}**: {_preason}")
+                                _skipped_list = batch_skipped_ineligible if "batch_skipped_ineligible" in locals() else []
+                                for _s in _skipped_list:
+                                    if not isinstance(_s, dict):
+                                        continue
+                                    _stitle = _s.get("product_title") or _s.get("product_id") or "Product"
+                                    _sreason = _s.get("reason") or "Skipped during eligibility check."
+                                    _reason_lines.append(f"- **{_stitle}**: {_sreason}")
+                                if _reason_lines:
+                                    task_msg = (
+                                        f"No {fields_desc} proposals could be generated for {inspected_count or len(candidates)} inspected products:\n\n"
+                                        + "\n".join(_reason_lines)
+                                    )
+                                elif already_good_count > 0 and failed_count == 0:
+                                    task_msg = (
+                                        f"I inspected {inspected_count} products for {fields_desc}. "
+                                        "All inspected products already meet high-quality commerce readiness standards."
+                                    )
+                                else:
+                                    task_msg = (
+                                        f"No {fields_desc} proposals were generated for the {inspected_count or len(candidates)} selected products."
+                                    )
                                 task_status = "completed"
 
+                    _job_dict = job if ("job" in locals() and isinstance(job, dict)) else None
+                    _batch_gate = (
+                        batch_res.get("batch_gate")
+                        if ("batch_res" in locals() and isinstance(batch_res, dict))
+                        else None
+                    )
+                    _progress_counts = (
+                        batch_res.get("counts")
+                        if ("batch_res" in locals() and isinstance(batch_res, dict))
+                        else None
+                    )
                     result = {
                         "task_type": "improve_catalog",
                         "improvement_type": imp_type,
                         "target_fields": tgt_fields,
                         "message": task_msg,
-                        "job_id": job.get("job_id") if ("job" in locals() and isinstance(job, dict)) else None,
+                        "job_id": _job_dict.get("job_id") if _job_dict else None,
+                        "batch_number": _job_dict.get("batch_number", 1) if _job_dict else None,
+                        "batch_size": _job_dict.get("batch_size", 10) if _job_dict else None,
+                        "batches": _job_dict.get("batches", []) if _job_dict else [],
+                        "product_tracking": _job_dict.get("product_tracking", {}) if _job_dict else {},
+                        **({"batch_gate": _batch_gate} if _batch_gate else {}),
+                        **({"progress_counts": _progress_counts} if _progress_counts else {}),
                         "description_candidates": candidates,
                         "current_candidate_index": 0,
                         "current_product_id": candidates[0]["product_id"] if candidates else None,

@@ -230,7 +230,7 @@ export async function searchProductCategoryCandidates(admin, product, searchTerm
 
 // -------------------------------------------------------------- mutations
 // `values` only contains the fields that must change.
-export async function updateCollection(admin, id, values) {
+export async function updateCollection(admin, id, values, current = null) {
   const input = { id };
   if (values.title !== undefined) input.title = values.title;
   if (values.descriptionHtml !== undefined) input.descriptionHtml = values.descriptionHtml;
@@ -239,9 +239,14 @@ export async function updateCollection(admin, id, values) {
     input.redirectNewHandle = true; // keep the old URL working
   }
   if (values.seoTitle !== undefined || values.seoDescription !== undefined) {
-    input.seo = {};
-    if (values.seoTitle !== undefined) input.seo.title = values.seoTitle;
-    if (values.seoDescription !== undefined) input.seo.description = values.seoDescription;
+    const before =
+      current && (current.seoTitle !== undefined || current.seoDescription !== undefined)
+        ? current
+        : await fetchCollection(admin, id);
+    input.seo = {
+      title: values.seoTitle !== undefined ? values.seoTitle : (before?.seoTitle ?? ""),
+      description: values.seoDescription !== undefined ? values.seoDescription : (before?.seoDescription ?? ""),
+    };
   }
   const data = await gql(
     admin,
@@ -257,14 +262,19 @@ export async function updateCollection(admin, id, values) {
   assertNoUserErrors(data.collectionUpdate.userErrors);
 }
 
-export async function updateProduct(admin, id, values) {
+export async function updateProduct(admin, id, values, current = null) {
   const product = { id };
   if (values.descriptionHtml !== undefined) product.descriptionHtml = values.descriptionHtml;
   if (values.tags !== undefined) product.tags = values.tags;
   if (values.seoTitle !== undefined || values.seoDescription !== undefined) {
-    product.seo = {};
-    if (values.seoTitle !== undefined) product.seo.title = values.seoTitle;
-    if (values.seoDescription !== undefined) product.seo.description = values.seoDescription;
+    const before =
+      current && (current.seoTitle !== undefined || current.seoDescription !== undefined)
+        ? current
+        : await fetchProduct(admin, id);
+    product.seo = {
+      title: values.seoTitle !== undefined ? values.seoTitle : (before?.seoTitle ?? ""),
+      description: values.seoDescription !== undefined ? values.seoDescription : (before?.seoDescription ?? ""),
+    };
   }
   if (values.category !== undefined) {
     product.category = values.category && typeof values.category === "object" ? values.category.id : values.category;

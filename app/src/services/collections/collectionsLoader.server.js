@@ -244,6 +244,7 @@ function formatBackendProposalPayload(shop, collections, products, payload, cand
       };
     }),
     productFields: payload.includeProducts ? payload.productFields || [] : [],
+    ...(payload.retryFieldsByProduct ? { retryFieldsByProduct: payload.retryFieldsByProduct } : {}),
     onlyMissing: payload.onlyMissing !== false,
     fillWeak: payload.fillWeak !== false,
     instructions: String(payload.instructions || "").slice(0, 1000),

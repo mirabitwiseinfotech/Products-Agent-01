@@ -163,6 +163,82 @@ async def confirm_merchant_task(
                 },
             }
         else:
+            _prop_updates = prop_doc.get("proposed_updates") or {}
+            _gen_img = prop_doc.get("generated_image")
+            _has_pending_img = isinstance(_gen_img, dict) and bool(_gen_img.get("image_id")) and _gen_img.get("shopify_uploaded") is False
+            _has_pending_cat = isinstance(prop_doc.get("category_proposal"), dict) and bool(prop_doc["category_proposal"].get("proposal_id"))
+            _has_pending_alt = any(isinstance(a, dict) and bool(a.get("proposal_id")) for a in (prop_doc.get("alt_text_proposals") or []))
+
+            if not _prop_updates and (_has_pending_img or _has_pending_cat or _has_pending_alt):
+                _img_apply = None
+                _img_ok = True
+                if _has_pending_img:
+                    from app.agent.proposals.image_apply import apply_generated_image_for_proposal
+                    _img_apply = await apply_generated_image_for_proposal(
+                        target_proposal_id, shopify_client=client, shop_domain=task_store
+                    )
+                    _img_ok = isinstance(_img_apply, dict) and _img_apply.get("shopify_uploaded") is True
+
+                _extras = None
+                _extras_text = ""
+                _cat_ok = True
+                _alt_ok = True
+                if _has_pending_cat or _has_pending_alt:
+                    from app.agent.unified_extras import apply_extras_for_proposal_id, summarize_extras
+                    _extras = await apply_extras_for_proposal_id(
+                        target_proposal_id, client=client, store=task_store, application_id=application_id
+                    )
+                    if _extras:
+                        _extras_text = summarize_extras(_extras)
+                    _cat_ok = (not _has_pending_cat) or bool(((_extras or {}).get("category") or {}).get("verified") is True)
+                    _alt_list = (_extras or {}).get("alt_text") or []
+                    _alt_ok = (not _has_pending_alt) or (bool(_alt_list) and all(a.get("verified") is True for a in _alt_list))
+
+                _all_ok = _img_ok and _cat_ok and _alt_ok
+                _err_parts = []
+                if not _img_ok:
+                    _err_parts.append((_img_apply.get("upload_error") if isinstance(_img_apply, dict) else None) or "Image upload to Shopify failed.")
+                if not _cat_ok:
+                    _err_parts.append(((_extras or {}).get("category") or {}).get("message") or "Category update could not be verified on Shopify.")
+                if not _alt_ok:
+                    _alt_errs = [a.get("message") for a in ((_extras or {}).get("alt_text") or []) if not a.get("verified") and a.get("message")]
+                    _err_parts.append(" ".join(_alt_errs) if _alt_errs else "Alt text update could not be verified on Shopify.")
+
+                _set_doc = {}
+                if _extras:
+                    _set_doc["extras_result"] = _extras
+                if _all_ok:
+                    _set_doc.update({"approval_status": "approved", "lifecycle_status": "verified", "status": "verified"})
+                if _set_doc:
+                    prop_coll.update_one({"_id": prop_doc["_id"]}, {"$set": _set_doc})
+
+                product_title = prop_doc.get("product_title") or "Product"
+                _msg_lines = []
+                if _has_pending_img:
+                    _msg_lines.append(
+                        f"Generated image for {product_title} has been uploaded and verified on Shopify."
+                        if _img_ok
+                        else f"Image upload for {product_title} failed: {_err_parts[0]}"
+                    )
+                if _extras_text:
+                    _msg_lines.append(_extras_text)
+                return {
+                    "task_id": None,
+                    "conversation_id": conversation_id,
+                    "status": "completed" if _all_ok else "awaiting_proposal_approval",
+                    "result": {
+                        "message": "\n\n".join(_msg_lines) or "Changes processed.",
+                        "proposal_id": target_proposal_id,
+                        "proposal_status": "approved" if _all_ok else "pending",
+                        "verified": _all_ok,
+                        "shopify_updated": _all_ok,
+                        "approval_required": not _all_ok,
+                        **({"image_result": _img_apply} if isinstance(_img_apply, dict) else {}),
+                        **({"extras_result": _extras} if _extras else {}),
+                        **({"extras_warning": " ".join(_err_parts)} if _err_parts else {}),
+                    },
+                }
+
             approval_result = await approve_description_proposal(
                 target_proposal_id,
                 shopify_client=client,
@@ -219,12 +295,63 @@ async def confirm_merchant_task(
                 },
             }
 
+    if not task and proposal_id == "all" and clean_proposal_ids:
+        from app.services.bulk_job_service import BulkJobService
+        resolved_store = shop_domain or settings.SHOPIFY_STORE_DOMAIN
+        client = shopify_client
+        if client is None and application_id and resolved_store:
+            try:
+                client = get_shopify_client_for_store(application_id, resolved_store)
+            except Exception:
+                client = None
+        if approved:
+            bulk_res = await BulkJobService.bulk_approve_eligible(
+                task_id=task_id,
+                proposal_ids=clean_proposal_ids,
+                shopify_client=client,
+                shop_domain=resolved_store,
+                application_id=application_id,
+            )
+            approved_count = bulk_res.get("approved_count", 0)
+            failed_count = bulk_res.get("failed_count", 0)
+            return {
+                "task_id": task_id,
+                "conversation_id": None,
+                "status": "completed" if approved_count > 0 and failed_count == 0 else "awaiting_proposal_approval",
+                "result": {
+                    "message": (
+                        f"Bulk approval completed: {approved_count} verified on Shopify"
+                        + (f", {failed_count} failed or remain pending." if failed_count else ".")
+                    ),
+                    "bulk_approval_result": bulk_res,
+                    "shopify_updated": approved_count > 0,
+                    "approval_required": failed_count > 0,
+                },
+            }
+        bulk_rej = BulkJobService.bulk_reject_all(
+            task_id=task_id,
+            proposal_ids=clean_proposal_ids,
+            shop_domain=resolved_store,
+            application_id=application_id,
+        )
+        return {
+            "task_id": task_id,
+            "conversation_id": None,
+            "status": "completed",
+            "result": {
+                "message": f"Declined all {bulk_rej.get('rejected_count', 0)} proposals. No Shopify changes were made.",
+                "bulk_rejection_result": bulk_rej,
+                "shopify_updated": False,
+                "approval_required": False,
+            },
+        }
+
     if not task:
         raise ValueError("Agent task not found.")
 
     task_plan = task.get("plan") or {}
     task_type = task_plan.get("task_type") or "improve_catalog"
-    if task_type not in {"improve_catalog", "product_request", "catalog_improvement", "inspect_product", "new_proposal"}:
+    if task_type not in {"improve_catalog", "product_request", "catalog_improvement", "inspect_product", "new_proposal", "actual_image_generation", "image_generation"}:
         raise ValueError(
             f"This task (type: '{task_type}') does not support confirmation."
         )
@@ -311,6 +438,9 @@ async def confirm_merchant_task(
                                 "lifecycle_status": "verified",
                                 "status": "verified",
                                 "verified": True,
+                                "partial_failure": False,
+                                "failed_fields": [],
+                                **({"field_statuses": a_item["field_statuses"]} if a_item.get("field_statuses") else {}),
                                 **({"updated_product": a_item["updated_product"]} if a_item.get("updated_product") else {}),
                                 **({"field_results": a_item["field_results"]} if a_item.get("field_results") else {}),
                                 **({"verified_score": a_item["verified_score"]} if a_item.get("verified_score") else {}),
@@ -326,23 +456,32 @@ async def confirm_merchant_task(
                             updated_proposals.append(next_prop)
                         elif p_id in failed_items:
                             f_item = failed_items[p_id]
-                            if f_item.get("image_only"):
+                            if f_item.get("image_only") or f_item.get("approval_status") == "pending":
                                 updated_proposals.append({
                                     **prop,
                                     "approval_status": "pending",
                                     "lifecycle_status": "pending",
                                     "status": "pending",
                                     "verified": False,
-                                    "generated_image": f_item.get("generated_image") or prop.get("generated_image"),
-                                    "generated_image_error": f_item.get("error", "Image upload to Shopify failed."),
+                                    **({"generated_image": f_item.get("generated_image") or prop.get("generated_image")} if (f_item.get("generated_image") or prop.get("generated_image")) else {}),
+                                    **({"generated_image_error": f_item.get("error", "Image upload to Shopify failed.")} if f_item.get("image_only") else {"error": f_item.get("error", "Shopify update failed.")}),
+                                    **({"extras_result": f_item["extras_result"]} if f_item.get("extras_result") else {}),
                                 })
                             else:
+                                fail_st = f_item.get("approval_status") or "failed"
                                 updated_proposals.append({
                                     **prop,
-                                    "approval_status": "failed",
-                                    "lifecycle_status": "failed",
-                                    "status": "failed",
+                                    "approval_status": fail_st,
+                                    "lifecycle_status": fail_st,
+                                    "status": fail_st,
                                     "verified": False,
+                                    "partial_failure": bool(f_item.get("partial_failure")),
+                                    **({"failed_fields": f_item["failed_fields"]} if f_item.get("failed_fields") else {}),
+                                    **({"field_statuses": f_item["field_statuses"]} if f_item.get("field_statuses") else {}),
+                                    **({"generated_image": f_item["generated_image"]} if f_item.get("generated_image") else {}),
+                                    **({"extras_result": f_item["extras_result"]} if f_item.get("extras_result") else {}),
+                                    **({"updated_product": f_item["updated_product"]} if f_item.get("updated_product") else {}),
+                                    **({"field_results": f_item["field_results"]} if f_item.get("field_results") else {}),
                                     "error": f_item.get("error", "Shopify update failed"),
                                 })
                         else:
@@ -405,11 +544,11 @@ async def confirm_merchant_task(
                         "Successfully applied to Shopify: 0",
                         f"Failed updates: {failed_count}",
                     ]
-                    text_failed = [f for f in (bulk_res.get("failed_proposals") or bulk_res.get("failed") or []) if not f.get("image_only")]
-                    if text_failed:
+                    all_failed = bulk_res.get("failed_proposals") or bulk_res.get("failed") or []
+                    if all_failed:
                         lines.append("")
                         lines.append("Failed updates:")
-                        for f in text_failed:
+                        for f in all_failed:
                             prod_t = f.get("product_title", "Product")
                             err_m = f.get("error", "Unknown error")
                             lines.append(f"  • {prod_t}: {err_m}")
@@ -491,13 +630,15 @@ async def confirm_merchant_task(
                     lines.append("")
                     lines.append(f"{applied_count + already_applied} pushed in this step, {remaining_pending} still pending. Continuing with the next 10.")
 
-                if remaining_products > 0:
-                    lines.append("")
-                    lines.append(f"Processing is still ongoing for this job ({remaining_products} products remaining). Click Next 10 Products to process the next batch.")
-
                 try:
                     sync_map = {
-                        str(p.get("proposal_id") or p.get("_id")): {"approval_status": p.get("approval_status")}
+                        str(p.get("proposal_id") or p.get("_id")): {
+                            "approval_status": p.get("approval_status"),
+                            **({"verified": p["verified"]} if "verified" in p else {}),
+                            **({"partial_failure": p["partial_failure"]} if "partial_failure" in p else {}),
+                            **({"failed_fields": p["failed_fields"]} if "failed_fields" in p else {}),
+                            **({"field_statuses": p["field_statuses"]} if "field_statuses" in p else {}),
+                        }
                         for p in updated_proposals
                         if isinstance(p, dict) and (p.get("proposal_id") or p.get("_id"))
                     }
@@ -508,6 +649,30 @@ async def confirm_merchant_task(
                     )
                 except Exception:
                     pass
+
+                _batch_gate = None
+                _progress_counts = None
+                if task_res.get("job_id") or task_res.get("batches"):
+                    try:
+                        from bson import ObjectId as _BsonOid
+                        from app.db.mongodb import database as _db
+                        _job_doc = None
+                        if task_res.get("job_id") and _BsonOid.is_valid(str(task_res["job_id"])):
+                            _job_doc = _db["bulk_jobs"].find_one({"_id": _BsonOid(str(task_res["job_id"]))})
+                        if not _job_doc:
+                            _job_doc = _db["bulk_jobs"].find_one({"task_id": task_id})
+                        if _job_doc:
+                            _batch_gate = BulkJobService.compute_batch_gate_state(_job_doc, updated_proposals)
+                            _progress_counts = BulkJobService.compute_progress_counts(_job_doc, updated_proposals)
+                    except Exception:
+                        _batch_gate = None
+
+                if _batch_gate and _batch_gate.get("batch_state") in {"applied_and_verified", "completed"} and _batch_gate.get("can_advance_to_next_batch") and remaining_products > 0:
+                    lines.append("")
+                    lines.append(f"Batch {_batch_gate.get('batch_number', 1)} applied and verified ({remaining_products} products remaining). Click Continue to next 10 products when ready.")
+                elif _batch_gate and not _batch_gate.get("can_advance_to_next_batch") and _batch_gate.get("gate_reason") and remaining_products > 0:
+                    lines.append("")
+                    lines.append(_batch_gate["gate_reason"])
 
                 msg = "\n".join(lines)
 
@@ -528,6 +693,8 @@ async def confirm_merchant_task(
                     "shopify_updated": applied_count > 0 or already_applied > 0,
                     "approval_required": has_more_pending,
                     "proposals": updated_proposals,
+                    **({"batch_gate": _batch_gate} if _batch_gate else {}),
+                    **({"progress_counts": _progress_counts} if _progress_counts else {}),
                 }
                 new_status = "awaiting_proposal_approval" if has_more_pending else ("failed" if failed_count > 0 and approved_count == 0 else "completed")
             else:
@@ -662,6 +829,26 @@ async def confirm_merchant_task(
             }
             if updated_proposals:
                 result["proposals"] = updated_proposals
+            if task_res.get("job_id") or task_res.get("batches"):
+                try:
+                    from bson import ObjectId as _BsonOid
+                    from app.db.mongodb import database as _db
+                    from app.services.bulk_job_service import BulkJobService
+                    BulkJobService.sync_proposal_statuses(
+                        task_id=task_id,
+                        job_id=task_res.get("job_id"),
+                        updates_by_proposal_id={str(target_proposal_id): {"approval_status": "declined", "verified": False}},
+                    )
+                    _job_doc = None
+                    if task_res.get("job_id") and _BsonOid.is_valid(str(task_res["job_id"])):
+                        _job_doc = _db["bulk_jobs"].find_one({"_id": _BsonOid(str(task_res["job_id"]))})
+                    if not _job_doc:
+                        _job_doc = _db["bulk_jobs"].find_one({"task_id": task_id})
+                    if _job_doc:
+                        result["batch_gate"] = BulkJobService.compute_batch_gate_state(_job_doc, updated_proposals)
+                        result["progress_counts"] = BulkJobService.compute_progress_counts(_job_doc, updated_proposals)
+                except Exception:
+                    pass
 
             new_status = "awaiting_proposal_approval" if has_more_pending else "declined"
             claimed_task = transition_task(
@@ -696,6 +883,138 @@ async def confirm_merchant_task(
             }
 
         # Merchant approved the proposal -> apply and verify with live Shopify
+        _single_doc = prop_doc
+        if _single_doc is None and ObjectId.is_valid(str(target_proposal_id)):
+            _single_doc = prop_coll.find_one({"_id": ObjectId(str(target_proposal_id))})
+        _single_updates = (_single_doc or {}).get("proposed_updates") or {}
+        _single_gen_img = (_single_doc or {}).get("generated_image")
+        _single_has_img = isinstance(_single_gen_img, dict) and bool(_single_gen_img.get("image_id")) and _single_gen_img.get("shopify_uploaded") is False
+        _single_has_cat = isinstance((_single_doc or {}).get("category_proposal"), dict) and bool(_single_doc["category_proposal"].get("proposal_id"))
+        _single_has_alt = any(isinstance(a, dict) and bool(a.get("proposal_id")) for a in ((_single_doc or {}).get("alt_text_proposals") or []))
+
+        if isinstance(_single_doc, dict) and not _single_updates and (_single_has_img or _single_has_cat or _single_has_alt):
+            _img_apply = None
+            _img_ok = True
+            if _single_has_img:
+                from app.agent.proposals.image_apply import apply_generated_image_for_proposal
+                _img_apply = await apply_generated_image_for_proposal(
+                    target_proposal_id, shopify_client=client, shop_domain=task_store
+                )
+                _img_ok = isinstance(_img_apply, dict) and _img_apply.get("shopify_uploaded") is True
+
+            _extras = None
+            _extras_text = ""
+            _cat_ok = True
+            _alt_ok = True
+            if _single_has_cat or _single_has_alt:
+                from app.agent.unified_extras import apply_extras_for_proposal_id, summarize_extras
+                _extras = await apply_extras_for_proposal_id(
+                    target_proposal_id, client=client, store=task_store, application_id=application_id
+                )
+                if _extras:
+                    _extras_text = summarize_extras(_extras)
+                _cat_ok = (not _single_has_cat) or bool(((_extras or {}).get("category") or {}).get("verified") is True)
+                _alt_list = (_extras or {}).get("alt_text") or []
+                _alt_ok = (not _single_has_alt) or (bool(_alt_list) and all(a.get("verified") is True for a in _alt_list))
+
+            _all_ok = _img_ok and _cat_ok and _alt_ok
+            _err_parts = []
+            if not _img_ok:
+                _err_parts.append((_img_apply.get("upload_error") if isinstance(_img_apply, dict) else None) or "Image upload to Shopify failed.")
+            if not _cat_ok:
+                _err_parts.append(((_extras or {}).get("category") or {}).get("message") or "Category update could not be verified on Shopify.")
+            if not _alt_ok:
+                _alt_errs = [a.get("message") for a in ((_extras or {}).get("alt_text") or []) if not a.get("verified") and a.get("message")]
+                _err_parts.append(" ".join(_alt_errs) if _alt_errs else "Alt text update could not be verified on Shopify.")
+
+            _set_doc = {}
+            if _extras:
+                _set_doc["extras_result"] = _extras
+            if _all_ok:
+                _set_doc.update({"approval_status": "approved", "lifecycle_status": "verified", "status": "verified"})
+            if _set_doc:
+                prop_coll.update_one({"_id": _single_doc["_id"]}, {"$set": _set_doc})
+
+            product_title = _single_doc.get("product_title") or task_res.get("current_product_title") or "Product"
+            updated_proposals = []
+            if "proposals" in task_res and isinstance(task_res["proposals"], list):
+                for prop in task_res["proposals"]:
+                    if isinstance(prop, dict) and str(prop.get("proposal_id") or prop.get("_id") or "") == str(target_proposal_id):
+                        updated_proposals.append({
+                            **prop,
+                            "generated_image": _img_apply if isinstance(_img_apply, dict) and _img_apply.get("image_id") else prop.get("generated_image"),
+                            "generated_image_error": (_img_apply.get("upload_error") if isinstance(_img_apply, dict) and not _img_ok else None),
+                            "approval_status": "approved" if _all_ok else "pending",
+                            "lifecycle_status": "verified" if _all_ok else "pending",
+                            "status": "verified" if _all_ok else "pending",
+                            "verified": _all_ok,
+                            **({"extras_result": _extras} if _extras else {}),
+                        })
+                    else:
+                        updated_proposals.append(prop)
+            has_more_pending = any(
+                isinstance(p, dict) and p.get("approval_status") == "pending"
+                for p in updated_proposals
+            )
+            _msg_lines = []
+            if _single_has_img:
+                _msg_lines.append(
+                    f"Generated image for {product_title} has been uploaded and verified on Shopify."
+                    if _img_ok
+                    else f"Image upload for {product_title} failed: {_err_parts[0]}"
+                )
+            if _extras_text:
+                _msg_lines.append(_extras_text)
+            result = {
+                **task_res,
+                "message": "\n\n".join(_msg_lines) or "Changes processed.",
+                "proposal_id": target_proposal_id,
+                "proposal_status": "approved" if _all_ok else "pending",
+                "verified": _all_ok,
+                "shopify_updated": _all_ok,
+                "approval_required": has_more_pending or not _all_ok,
+                **({"image_result": _img_apply} if isinstance(_img_apply, dict) else {}),
+                **({"extras_result": _extras} if _extras else {}),
+                **({"extras_warning": " ".join(_err_parts)} if _err_parts else {}),
+            }
+            if updated_proposals:
+                result["proposals"] = updated_proposals
+            if task_res.get("job_id") or task_res.get("batches"):
+                try:
+                    from bson import ObjectId as _BsonOid
+                    from app.db.mongodb import database as _db
+                    from app.services.bulk_job_service import BulkJobService
+                    BulkJobService.sync_proposal_statuses(
+                        task_id=task_id,
+                        job_id=task_res.get("job_id"),
+                        updates_by_proposal_id={str(target_proposal_id): {"approval_status": "declined", "verified": False}},
+                    )
+                    _job_doc = None
+                    if task_res.get("job_id") and _BsonOid.is_valid(str(task_res["job_id"])):
+                        _job_doc = _db["bulk_jobs"].find_one({"_id": _BsonOid(str(task_res["job_id"]))})
+                    if not _job_doc:
+                        _job_doc = _db["bulk_jobs"].find_one({"task_id": task_id})
+                    if _job_doc:
+                        result["batch_gate"] = BulkJobService.compute_batch_gate_state(_job_doc, updated_proposals)
+                        result["progress_counts"] = BulkJobService.compute_progress_counts(_job_doc, updated_proposals)
+                except Exception:
+                    pass
+            new_status = "awaiting_proposal_approval" if (has_more_pending or not _all_ok) else "completed"
+            transition_task(
+                task_id=task_id,
+                expected_status=permission_status,
+                new_status=new_status,
+                result=result,
+                application_id=application_id,
+                shop_domain=task_store,
+            )
+            return {
+                "task_id": task_id,
+                "conversation_id": conversation_id,
+                "status": new_status,
+                "result": result,
+            }
+
         approval_result = await approve_description_proposal(
             target_proposal_id,
             shopify_client=client,
@@ -781,6 +1100,44 @@ async def confirm_merchant_task(
         }
         if updated_proposals:
             result["proposals"] = updated_proposals
+        if task_res.get("job_id") or task_res.get("batches"):
+            try:
+                from bson import ObjectId as _BsonOid
+                from app.db.mongodb import database as _db
+                from app.services.bulk_job_service import BulkJobService
+                BulkJobService.sync_proposal_statuses(
+                    task_id=task_id,
+                    job_id=task_res.get("job_id"),
+                    updates_by_proposal_id={str(target_proposal_id): {"approval_status": "approved", "verified": True}},
+                )
+                _job_doc = None
+                if task_res.get("job_id") and _BsonOid.is_valid(str(task_res["job_id"])):
+                    _job_doc = _db["bulk_jobs"].find_one({"_id": _BsonOid(str(task_res["job_id"]))})
+                if not _job_doc:
+                    _job_doc = _db["bulk_jobs"].find_one({"task_id": task_id})
+                if _job_doc:
+                    result["batch_gate"] = BulkJobService.compute_batch_gate_state(_job_doc, updated_proposals)
+                    result["progress_counts"] = BulkJobService.compute_progress_counts(_job_doc, updated_proposals)
+            except Exception:
+                pass
+            if conversation_id:
+                try:
+                    from app.repositories.workflow_state import message_collection
+                    _review_msg = message_collection.find_one(
+                        {"conversation_id": conversation_id, "task_id": task_id, "role": "agent", "data.proposals.0": {"$exists": True}},
+                        sort=[("created_at", 1)],
+                    )
+                    if _review_msg:
+                        message_collection.update_one(
+                            {"_id": _review_msg["_id"]},
+                            {"$set": {
+                                "data.proposals": updated_proposals,
+                                **({"data.batch_gate": result["batch_gate"]} if result.get("batch_gate") else {}),
+                                **({"data.progress_counts": result["progress_counts"]} if result.get("progress_counts") else {}),
+                            }},
+                        )
+                except Exception:
+                    pass
 
         new_status = "awaiting_proposal_approval" if has_more_pending else "completed"
         claimed_task = transition_task(

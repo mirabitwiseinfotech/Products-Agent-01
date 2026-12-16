@@ -20,6 +20,11 @@ async def lifespan(_app: FastAPI):
         init_db_indexes()
     except Exception:
         pass
+    try:
+        from app.agent.ai_providers.provider_manager import log_provider_startup_summary
+        log_provider_startup_summary()
+    except Exception:
+        pass
     yield
 
 

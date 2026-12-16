@@ -8,6 +8,7 @@ modifying descriptionHtml.
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 from typing import Any
@@ -16,11 +17,14 @@ from app.agent.gemini_client import generate_gemini_text
 from app.agent.recommender import parse_ai_json
 from app.agent_guides.seo.analyzer import SeoAnalyzer
 from app.agent_guides.seo.qualifiers import (
+    _normalize_compact,
+    _normalized_spans_in_text,
     _token_stems,
     build_product_identity_profile,
     check_qualifiers_in_text,
     detect_product_name_synonym_replacement,
     extract_identity_profile_with_ai,
+    text_contains_normalized_term,
 )
 
 _PLACEHOLDER_TOKENS = {"tbd", "n/a", "na", "none", "null", "placeholder", "test product", "sample product", "todo"}
@@ -195,6 +199,238 @@ async def _regenerate_short_field(
     return None
 
 
+_TITLE_STOPWORDS = frozenset(
+    "a an the and or of for to in on at by with from your you our is are be it "
+    "this that these those as into over under up out".split()
+)
+
+
+def _facts_support_keyword(keyword: str, facts_corpus: str, product_title: str = "") -> bool:
+    """Return True only if all content words of `keyword` appear in verified product facts."""
+    kw_tokens = [
+        w for w in re.findall(r"[a-z0-9]+", (keyword or "").casefold())
+        if len(w) >= 2 and w not in _TITLE_STOPWORDS
+    ]
+    if not kw_tokens:
+        return False
+    corpus_text = f"{facts_corpus or ''} {product_title or ''}"
+    corpus_tokens = set(re.findall(r"[a-z0-9]+", corpus_text.casefold()))
+    corpus_stems = _token_stems(corpus_text)
+    for tok in kw_tokens:
+        if tok in corpus_tokens:
+            continue
+        tok_stems = _token_stems(tok)
+        if not (tok_stems & corpus_stems):
+            return False
+    return True
+
+
+def _build_seo_title_from_product_name(
+    product_title: str,
+    *,
+    vendor: str = "",
+    product_type: str = "",
+    primary_keyword: str = "",
+    supporting_keywords: list[str] | None = None,
+    facts_corpus: str = "",
+    identity_profile: dict[str, Any] | None = None,
+) -> str | None:
+    """Build a 30-60 char SEO title from the product name first, then add supported keywords."""
+    base = re.sub(r"\s+", " ", (product_title or "").strip())
+    if not base:
+        return None
+
+    def _trim_to_limit(text: str, limit: int = 60) -> str:
+        if len(text) <= limit:
+            return text
+        words = text.split()
+        kept: list[str] = []
+        for w in words:
+            cand = " ".join([*kept, w])
+            if len(cand) <= limit:
+                kept.append(w)
+            else:
+                break
+        if kept and identity_profile and identity_profile.get("supported_language", True):
+            head_term = (identity_profile.get("head_noun_term") or "").strip()
+            head_stem = identity_profile.get("head_noun_stem") or ""
+            kept_text = " ".join(kept)
+            if head_term and head_stem and head_stem not in _token_stems(kept_text):
+                if len(kept_text) + 1 + len(head_term) <= limit:
+                    kept.append(head_term)
+                elif len(kept) > 1:
+                    while kept and len(" ".join([*kept, head_term])) > limit:
+                        kept.pop()
+                    if len(" ".join([*kept, head_term])) <= limit:
+                        kept.append(head_term)
+        return " ".join(kept).strip(" -|:,")
+
+    title_part = _trim_to_limit(base, 60)
+    if not title_part:
+        return None
+
+    # Add keywords only if product facts support them and they add new words
+    supported_kws: list[str] = []
+    for kw in [primary_keyword, *(supporting_keywords or [])]:
+        kw_clean = re.sub(r"\s+", " ", (kw or "").strip())
+        if not kw_clean:
+            continue
+        if _facts_support_keyword(kw_clean, facts_corpus, base):
+            supported_kws.append(kw_clean)
+
+    cur = title_part
+    cur_lower = cur.casefold()
+    for kw in supported_kws:
+        kw_words = [w for w in re.findall(r"[a-z0-9]+", kw.casefold()) if w not in _TITLE_STOPWORDS]
+        cur_words = set(re.findall(r"[a-z0-9]+", cur_lower))
+        if kw_words and all(w in cur_words for w in kw_words):
+            continue
+        for sep in (" - ", " | "):
+            cand = f"{cur}{sep}{kw}"
+            if len(cand) <= 60:
+                cur = cand
+                cur_lower = cur.casefold()
+                break
+        if len(cur) >= 35:
+            break
+
+    if len(cur) < 30 and vendor and vendor.casefold() not in cur.casefold():
+        cand = f"{cur} | {vendor.strip()}"
+        if len(cand) <= 60:
+            cur = cand
+    if len(cur) < 30 and product_type and product_type.casefold() not in cur.casefold():
+        cand = f"{cur} - {product_type.strip()}"
+        if len(cand) <= 60:
+            cur = cand
+    if len(cur) < 30:
+        for cand in (f"Shop {cur}", f"Buy {cur}", f"{cur} Online", f"Shop {cur} Online"):
+            if 30 <= len(cand) <= 60:
+                cur = cand
+                break
+
+    return cur if 30 <= len(cur) <= 60 else None
+
+
+def _build_meta_description_from_facts(
+    product_title: str,
+    *,
+    vendor: str = "",
+    product_type: str = "",
+    existing_desc: str = "",
+    primary_keyword: str = "",
+    facts_corpus: str = "",
+) -> str | None:
+    """Build a natural 120-155 char meta description from verified product facts."""
+    base_name = re.sub(r"\s+", " ", (product_title or "").strip())
+    if not base_name:
+        return None
+    parts: list[str] = []
+    if vendor and vendor.casefold() not in base_name.casefold():
+        parts.append(f"Shop {base_name} by {vendor.strip()}")
+    else:
+        parts.append(f"Shop {base_name}")
+    if product_type and product_type.casefold() not in base_name.casefold():
+        parts.append(f"in {product_type.strip()}")
+    kw_clean = re.sub(r"\s+", " ", (primary_keyword or "").strip())
+    if kw_clean and _facts_support_keyword(kw_clean, facts_corpus, base_name) and kw_clean.casefold() not in " ".join(parts).casefold():
+        parts.append(f"for {kw_clean}")
+    sentence = " ".join(parts).rstrip(" .,;:") + "."
+
+    snippet = re.sub(r"\s+", " ", (existing_desc or "").strip())
+    if snippet:
+        snippet_words = snippet.split()
+        while len(sentence) < 120 and snippet_words:
+            # Append whole sentences/clauses or words from verified description
+            next_w = snippet_words.pop(0)
+            cand = f"{sentence[:-1]} — {next_w}." if "—" not in sentence else f"{sentence[:-1]} {next_w}."
+            if len(cand) <= 155:
+                sentence = cand
+            else:
+                break
+
+    if len(sentence) < 120:
+        for tail in (
+            " Explore verified product details and order online today.",
+            " View product specifications and order online.",
+            " Order online.",
+        ):
+            cand = f"{sentence}{tail}"
+            if 120 <= len(cand) <= 155:
+                sentence = cand
+                break
+            if len(cand) < 120:
+                sentence = cand
+
+    if len(sentence) > 155:
+        words = sentence[:152].split()
+        sentence = (" ".join(words[:-1]) if len(words) > 1 else sentence[:152]).rstrip(" ,;:-—") + "."
+
+    return sentence if 120 <= len(sentence) <= 155 else None
+
+
+def _enforce_seo_title_length(
+    seo_title: str | None,
+    *,
+    product_title: str = "",
+    product_type: str = "",
+    vendor: str = "",
+    identity_profile: dict[str, Any] | None = None,
+) -> str:
+    """Deterministically enforce 30-60 chars on seo_title instead of failing on length."""
+    t = re.sub(r"\s+", " ", (seo_title or "").strip()).strip(" -|:,")
+    if not t:
+        return ""
+
+    if len(t) > 60:
+        # First drop trailing brand / qualifier segments separated by | or -
+        for sep in (" | ", " - ", " — ", " – "):
+            while len(t) > 60 and sep in t:
+                head = t.rsplit(sep, 1)[0].strip(" -|:,")
+                if len(head) >= 20:
+                    t = head
+                else:
+                    break
+        # If still > 60, drop trailing words cleanly
+        if len(t) > 60:
+            words = t.split()
+            kept: list[str] = []
+            for w in words:
+                cand = " ".join([*kept, w])
+                if len(cand) <= 60:
+                    kept.append(w)
+                else:
+                    break
+            if kept:
+                t = " ".join(kept).strip(" -|:,")
+            else:
+                t = t[:60].strip(" -|:,")
+
+    pt = re.sub(r"\s+", " ", (product_type or "").strip())
+    v = re.sub(r"\s+", " ", (vendor or "").strip())
+    if len(t) < 30 and pt and not text_contains_normalized_term(t, pt):
+        for sep in (" - ", " "):
+            cand = f"{t}{sep}{pt}".strip()
+            if len(cand) <= 60:
+                t = cand
+                break
+    if len(t) < 30 and v and not text_contains_normalized_term(t, v):
+        cand = f"{t} | {v}".strip()
+        if len(cand) <= 60:
+            t = cand
+    if len(t) < 30:
+        for cand in (f"Shop {t}", f"{t} Online", f"Buy {t} Online", f"Shop {t} Online"):
+            if 30 <= len(cand) <= 60:
+                t = cand
+                break
+    if len(t) < 30 and product_title:
+        base = re.sub(r"\s+", " ", product_title.strip())
+        if base and not text_contains_normalized_term(t, base):
+            cand = f"{base} - {t}".strip()
+            if len(cand) <= 60:
+                t = cand
+    return t
+
+
 def validate_seo_proposal(
     *,
     seo_title: str | None,
@@ -253,15 +489,35 @@ def validate_seo_proposal(
     if identity_profile is not None and identity_profile.get("supported_language", True) and needs_title and seo_title:
         qual_check = check_qualifiers_in_text(seo_title, identity_profile, field_name="seo_title")
         errors.extend(qual_check["errors"])
-        head_stem = identity_profile.get("head_noun_stem") or ""
-        class_stems = identity_profile.get("class_stems") or set()
-        title_stems = _token_stems(seo_title)
-        if head_stem and head_stem not in title_stems and not (title_stems & class_stems):
-            errors.append(
-                f"Product head noun '{identity_profile.get('head_noun_term')}' was replaced or omitted from seo_title."
-            )
+        head_candidates: list[str] = []
+        for cand in (
+            identity_profile.get("title_head_noun_term"),
+            identity_profile.get("product_type_head_noun_term"),
+            identity_profile.get("head_noun_term"),
+            *(identity_profile.get("class_tokens") or []),
+        ):
+            c_str = str(cand or "").strip()
+            if c_str and c_str.casefold() not in {x.casefold() for x in head_candidates}:
+                head_candidates.append(c_str)
+        if head_candidates:
+            title_stems = _token_stems(seo_title)
+            title_spans = _normalized_spans_in_text(seo_title, max_words=2)
+            head_matched = False
+            for hc in head_candidates:
+                hc_norm = _normalize_compact(hc)
+                if (
+                    _token_stems(hc) & title_stems
+                    or text_contains_normalized_term(seo_title, hc)
+                    or (len(hc_norm) >= 4 and any(difflib.SequenceMatcher(None, hc_norm, sp).ratio() >= 0.8 for sp in title_spans))
+                ):
+                    head_matched = True
+                    break
+            if not head_matched:
+                errors.append(
+                    f"Product head noun '{identity_profile.get('head_noun_term')}' was replaced or omitted from seo_title."
+                )
 
-    if not errors and primary_keyword:
+    if not errors and primary_keyword and _facts_support_keyword(primary_keyword, facts_corpus):
         if not _contains_primary_keyword(combined, primary_keyword):
             errors.append(f"Primary keyword '{primary_keyword}' is missing from generated SEO.")
 
@@ -295,22 +551,92 @@ class SeoGenerator:
         title_eval = eval_res["title_evaluation"]
         desc_eval = eval_res["description_evaluation"]
 
-        # length_rule: rewrite any field the SEO score would mark as too short or too long
-        if not 30 <= len((title_eval.get("current_value") or "").strip()) <= 60:
+        from app.agent_guides.seo.rubric import assess_seo_weakness, is_weak_seo
+
+        weak_check = assess_seo_weakness(product)
+        weak_rubric_issues = list((weak_check.get("evaluation") or {}).get("issues") or []) if weak_check.get("is_weak") else []
+
+        desc_is_good = bool(desc_eval.get("is_already_good"))
+        # Never leave a missing SEO title or meta description un-generated
+        if not (title_eval.get("current_value") or "").strip():
             title_eval = {**title_eval, "needs_improvement": True}
-        if not 120 <= len((desc_eval.get("current_value") or "").strip()) <= 155:
+        if not (desc_eval.get("current_value") or "").strip():
+            desc_eval = {**desc_eval, "needs_improvement": True}
+            desc_is_good = False
+
+        # length_rule: rewrite a field that is not already good when outside the ideal target
+        if not title_eval.get("is_already_good") and not 30 <= len((title_eval.get("current_value") or "").strip()) <= 60:
+            title_eval = {**title_eval, "needs_improvement": True}
+        if not desc_is_good and not 120 <= len((desc_eval.get("current_value") or "").strip()) <= 155:
             desc_eval = {**desc_eval, "needs_improvement": True}
 
         if seo_mode == "trending":
             title_eval = {**title_eval, "needs_improvement": True}
             desc_eval = {**desc_eval, "needs_improvement": True}
 
-        # always_meta: every request proposes a new meta description
-        desc_eval = {**desc_eval, "needs_improvement": True}
+        if weak_check.get("is_weak"):
+            if not title_eval.get("needs_improvement") and not desc_eval.get("needs_improvement"):
+                title_eval = {**title_eval, "needs_improvement": True}
+                desc_eval = {**desc_eval, "needs_improvement": True}
+
+        if product.get("id"):
+            try:
+                from app.db.mongodb import proposal_collection
+
+                prev_below = proposal_collection.find_one(
+                    {"product_id": product["id"], "approval_status": "applied_below_threshold"},
+                    sort=[("verified_at", -1)],
+                )
+                if isinstance(prev_below, dict) and prev_below.get("failing_rubric_items"):
+                    prev_prod = prev_below.get("updated_product") or {}
+                    cur_seo = product.get("seo") or {}
+                    prev_seo = prev_prod.get("seo") or {}
+                    unchanged = (
+                        (cur_seo.get("title") or "") == (prev_seo.get("title") or "")
+                        and (cur_seo.get("description") or "") == (prev_seo.get("description") or "")
+                        and (product.get("descriptionHtml") or "") == (prev_prod.get("descriptionHtml") or "")
+                        and list(product.get("tags") or []) == list(prev_prod.get("tags") or [])
+                    )
+                    if unchanged:
+                        _unchanged_msg = (
+                            "Already applied; remaining rubric items are unchanged: "
+                            + "; ".join(str(x) for x in prev_below["failing_rubric_items"][:4])
+                        )
+                        return {
+                            "field": "seo",
+                            "status": "unchanged",
+                            "proposed_updates": {},
+                            "field_reasons": {},
+                            "is_updated": False,
+                            "is_already_good": False,
+                            "failing_rubric_items": list(prev_below["failing_rubric_items"]),
+                            "reason": _unchanged_msg,
+                            "seo_metadata": {"seo_mode": seo_mode},
+                        }
+            except Exception:
+                pass
 
         title = product.get("title") or ""
         vendor = product.get("vendor") or ""
         product_type = product.get("productType") or ""
+        if not title.strip():
+            _msg = "Missing required field: title."
+            logging.getLogger("uvicorn.error").warning(
+                "SEO generation skipped for product %s: %s",
+                product.get("id") or "unknown",
+                _msg,
+            )
+            return {
+                "field": "seo",
+                "status": "needs_information",
+                "proposed_updates": {},
+                "field_reasons": {},
+                "is_updated": False,
+                "missing_information": [_msg],
+                "reason": _msg,
+                "seo_metadata": {"seo_mode": seo_mode},
+                "keyword_research": {},
+            }
         category = (product.get("category") or {}).get("fullName") or ""
         tags = product.get("tags") or []
         raw_desc = re.sub(r"<[^>]*>", " ", str(product.get("descriptionHtml") or ""))
@@ -359,6 +685,8 @@ class SeoGenerator:
         )
         if identity_profile.get("supported_language", True) and identity_profile.get("uncertain"):
             identity_profile = await extract_identity_profile_with_ai(product, identity_profile)
+        if not product_type.strip() and identity_profile.get("inferred_product_type"):
+            product_type = identity_profile["inferred_product_type"]
 
         selection = select_keywords_for_product(
             product, raw_research, identity_profile=identity_profile,
@@ -395,18 +723,8 @@ class SeoGenerator:
             if item.get("keyword")
         }
 
-        # keyword_rule: rewrite a description that misses the researched keywords
+        # Keep existing good/excellent meta descriptions unchanged in standard mode.
         original_desc_needed = desc_eval["needs_improvement"]
-        from app.agent_guides.seo.score import _has_all_tokens, _has_phrase
-
-        current_meta = desc_eval.get("current_value") or ""
-        main_kw = selection.get("primary_keyword") or ""
-        others = [k for k in (selection.get("supporting_keywords") or []) if k.casefold() != main_kw.casefold()]
-        if main_kw and others and (
-            not _has_phrase(current_meta, main_kw)
-            or not any(_has_all_tokens(current_meta, k) for k in others)
-        ):
-            desc_eval = {**desc_eval, "needs_improvement": True}
 
         verified_attributes = extract_verified_product_attributes(product)
         facts_corpus = " ".join([
@@ -477,6 +795,8 @@ class SeoGenerator:
         seo_context["required_qualifiers"] = [
             q["term"] for q in (identity_profile.get("required_qualifiers") or []) if q.get("hard")
         ][:3]
+        if weak_rubric_issues:
+            seo_context["required_rubric_fixes"] = weak_rubric_issues
         seo_context["evidence_completeness"] = identity_profile.get("evidence_completeness")
         seo_context["uncertain"] = bool(identity_profile.get("uncertain"))
 
@@ -502,11 +822,15 @@ class SeoGenerator:
             seo_context["store_profile"] = {**(seo_context.get("store_profile") or {}), "catalog": catalog_profile}
 
         # Generate + validate with 1 automatic retry if validation fails
+        from app.agent_guides.seo.rubric import derive_primary_keyword
+
+        scored_primary_kw = derive_primary_keyword(product)
+        seo_context["required_primary_keyword"] = scored_primary_kw
         validation_errors: list[str] = []
         result: dict[str, Any] = {}
         candidate_title: str | None = None
         candidate_desc: str | None = None
-        primary_kw = selection.get("primary_keyword") or ""
+        primary_kw = scored_primary_kw or selection.get("primary_keyword") or ""
         related_kws: list[str] = []
 
         max_attempts = 3  # unified-patch4
@@ -543,13 +867,18 @@ class SeoGenerator:
                 f"- suggested_tags: {_rules['tags'][0]}-{_rules['tags'][1]} keywords\n"
             )
             if seo_mode == "trending":
+                _rewrite_scope = (
+                    "Rewrite BOTH the SEO title and the meta description."
+                    if desc_eval["needs_improvement"]
+                    else "Rewrite the SEO title; keep the existing meta description unchanged."
+                )
                 prompt += (
                     "\n\nQUALITY TARGET (keep the same JSON format):\n"
-                    "- Rewrite BOTH the SEO title and the meta description.\n"
-                    f"- Primary keyword: '{target_primary}'. Use this exact phrase at the start of the title "
-                    "and once in the meta description.\n"
+                    f"- {_rewrite_scope}\n"
+                    "- SEO title: build from the product name first (keeping core product-name words and qualifiers intact), "
+                    f"then add '{target_primary}' or supporting keywords ONLY if verified product facts support them.\n"
                     # natural_rule
-                    f"- Meta description: include at least two of these researched keywords, as the full phrase or with all of its words, in natural sentences and only where true for the product: {', '.join(target_support) or 'none available (skip this rule)'}.\n"
+                    f"- Meta description: include '{target_primary}' and at least two of these researched keywords, as the full phrase or with all of its words, in natural sentences and only where true for the product: {', '.join(target_support) or 'none available (skip this rule)'}.\n"
                     "- Write for a shopper: describe the product using verified facts. Never list search phrases "
                     "one after another, and use the full primary keyword only once in the description.\n"
                     "- The title must be a complete phrase, not ending in a cut-off or repeated product name.\n"
@@ -557,6 +886,16 @@ class SeoGenerator:
                     f"- Include the brand '{vendor}'. Use an action word such as Shop, Buy or Discover.\n"
                     "- No keyword stuffing, repeated title words, or unverified claims (price, offers, delivery).\n"
                 )
+                prompt += (
+                    f"Required primary keyword phrase (MUST appear in seo_title, meta description, and description body): '{scored_primary_kw}'. "
+                    if scored_primary_kw else ""
+                )
+                if weak_rubric_issues:
+                    prompt += (
+                        "REQUIRED RUBRIC FIXES (address every failing item): "
+                        + "; ".join(weak_rubric_issues[:6])
+                        + ". "
+                    )
                 if score_issues:
                     prompt += "Fix these problems from the previous attempt: " + "; ".join(score_issues) + "\n"
             try:
@@ -621,6 +960,14 @@ class SeoGenerator:
                 truncate_long_values=False,
             )
             candidate_title = sanitized.get("seo_title") if title_eval["needs_improvement"] else None
+            if candidate_title:
+                candidate_title = _enforce_seo_title_length(
+                    candidate_title,
+                    product_title=title,
+                    product_type=product_type,
+                    vendor=vendor,
+                    identity_profile=identity_profile,
+                )
             candidate_desc = sanitized.get("seo_description") if desc_eval["needs_improvement"] else None
 
             is_valid, validation_errors = validate_seo_proposal(
@@ -667,24 +1014,45 @@ class SeoGenerator:
                 except Exception:
                     pass
             if is_valid:
-                if seo_mode != "trending":
-                    break
-                from app.agent_guides.seo.rubric import evaluate_proposal_seo
+                from app.agent_guides.seo.rubric import assess_seo_weakness
 
                 primary_kw = target_primary or primary_kw
                 related_kws = target_support or related_kws
-                scored = evaluate_proposal_seo(
-                    product,
-                    {
-                        "seo": {
-                            "title": candidate_title or "",
-                            "description": candidate_desc or "",
-                        }
+                _probe_product = {
+                    **product,
+                    "seo": {
+                        "title": (candidate_title or title_eval["current_value"] or "").strip(),
+                        "description": (candidate_desc or desc_eval["current_value"] or "").strip(),
                     },
+                }
+                _probe_desc_html = str(result.get("product_description_suggestion") or "").strip()
+                if _probe_desc_html:
+                    _probe_product["descriptionHtml"] = _probe_desc_html
+                _probe_tags = result.get("suggested_tags")
+                if isinstance(_probe_tags, list) and _probe_tags:
+                    _probe_product["tags"] = [str(t).strip() for t in _probe_tags if str(t).strip()]
+
+                _probe_weak = assess_seo_weakness(
+                    _probe_product,
                     primary_keyword=primary_kw,
                     supporting_keywords=related_kws,
-                    facts_corpus=facts_corpus,
                 )
+                scored = _probe_weak["evaluation"]
+                if seo_mode != "trending":
+                    if best is None or scored["score"] > best["score"]:
+                        best = {
+                            "score": scored["score"], "cov": 0, "result": result,
+                            "title": candidate_title, "desc": candidate_desc,
+                            "primary": primary_kw, "related": list(related_kws),
+                        }
+                    if scored["score"] >= 80:
+                        break
+                    score_issues = list(scored["issues"])
+                    if not desc_eval.get("needs_improvement"):
+                        desc_eval = {**desc_eval, "needs_improvement": True}
+                    validation_errors = [f"Projected SEO score is {scored['score']}/100 (below 80). Improve weak parts: " + "; ".join(score_issues[:4])]
+                    continue
+
                 _cov = len(_matched_keywords(f"{candidate_title or ''} {candidate_desc or ''}", target_support))
                 if best is None or (_cov, scored["score"]) > (best.get("cov", 0), best["score"]):
                     best = {
@@ -724,6 +1092,145 @@ class SeoGenerator:
             candidate_title or "",
             identity_profile,
         )
+        if (identity_check["requires_separate_approval"] or validation_errors) and (candidate_title or candidate_desc):
+            try:
+                _retry_reasons = "; ".join([*(identity_check.get("warnings") or []), *(validation_errors or [])])
+                retry_prompt = (
+                    f"{prompt}\n\n"
+                    f"CRITICAL IDENTITY CONSTRAINT: Your previous SEO title ({candidate_title!r}) "
+                    f"failed validation: {_retry_reasons}. "
+                    f"You MUST include every required word/qualifier from {title!r} in seo_title "
+                    f"(especially any missing qualifier named above) while keeping seo_title 30-60 characters."
+                )
+                retry_raw = await generate_gemini_text(retry_prompt)
+                retry_res = parse_ai_json(retry_raw)
+                if isinstance(retry_res, dict):
+                    rt_raw = str(
+                        retry_res.get("seo_title_suggestion")
+                        or retry_res.get("seo_title")
+                        or ""
+                    ).strip().strip('"\'') if title_eval["needs_improvement"] else candidate_title
+                    rd_raw = str(
+                        retry_res.get("seo_description_suggestion")
+                        or retry_res.get("meta_description")
+                        or retry_res.get("seo_description")
+                        or ""
+                    ).strip().strip('"\'') if desc_eval["needs_improvement"] else candidate_desc
+                    retry_sanitized = validate_seo_and_title_fields(
+                        product,
+                        seo_title=rt_raw if title_eval["needs_improvement"] else None,
+                        seo_description=rd_raw if desc_eval["needs_improvement"] else None,
+                        truncate_long_values=False,
+                    )
+                    rt = retry_sanitized.get("seo_title") if title_eval["needs_improvement"] else candidate_title
+                    if rt and title_eval["needs_improvement"]:
+                        rt = _enforce_seo_title_length(
+                            rt,
+                            product_title=title,
+                            product_type=product_type,
+                            vendor=vendor,
+                            identity_profile=identity_profile,
+                        )
+                    rd = retry_sanitized.get("seo_description") if desc_eval["needs_improvement"] else candidate_desc
+                    if (rt or not title_eval["needs_improvement"]) and (rd or not desc_eval["needs_improvement"]):
+                        r_ok, _ = validate_seo_proposal(
+                            seo_title=rt,
+                            seo_description=rd,
+                            current_title=title_eval["current_value"],
+                            current_description=desc_eval["current_value"],
+                            needs_title=title_eval["needs_improvement"],
+                            needs_description=desc_eval["needs_improvement"],
+                            primary_keyword=primary_kw,
+                            facts_corpus=facts_corpus,
+                            identity_profile=identity_profile,
+                        )
+                        if r_ok:
+                            r_check = detect_product_name_synonym_replacement(rt or "", identity_profile)
+                            if not r_check["requires_separate_approval"]:
+                                candidate_title = rt
+                                candidate_desc = rd
+                                validation_errors = []
+                                identity_check = r_check
+            except Exception:
+                pass
+        if desc_eval["needs_improvement"] and not candidate_desc:
+            _fb_desc = _build_meta_description_from_facts(
+                title,
+                vendor=vendor,
+                product_type=product_type,
+                existing_desc=existing_desc,
+                primary_keyword=primary_kw,
+                facts_corpus=facts_corpus,
+            )
+            if _fb_desc:
+                _fb_d_ok, _ = validate_seo_proposal(
+                    seo_title=candidate_title,
+                    seo_description=_fb_desc,
+                    current_title=title_eval["current_value"],
+                    current_description=desc_eval["current_value"],
+                    needs_title=bool(title_eval["needs_improvement"] and not candidate_title),
+                    needs_description=True,
+                    primary_keyword=primary_kw,
+                    facts_corpus=facts_corpus,
+                    identity_profile=identity_profile,
+                )
+                if _fb_d_ok:
+                    candidate_desc = _fb_desc
+                    if any("Meta description" in e for e in validation_errors):
+                        validation_errors = [e for e in validation_errors if "Meta description" not in e]
+
+        if (validation_errors or identity_check.get("requires_separate_approval")) and title_eval["needs_improvement"] and title:
+            _det_parts = [title.strip()]
+            if product_type and not text_contains_normalized_term(title, product_type):
+                _det_parts.append(product_type.strip())
+            _det_base = " ".join(p for p in _det_parts if p)
+            if vendor and not text_contains_normalized_term(_det_base, vendor):
+                _det_base = f"{_det_base} | {vendor.strip()}"
+            _det_title = _enforce_seo_title_length(
+                _det_base,
+                product_title=title,
+                product_type=product_type,
+                vendor=vendor,
+                identity_profile=identity_profile,
+            )
+            _built_from_name = _build_seo_title_from_product_name(
+                title,
+                vendor=vendor,
+                product_type=product_type,
+                primary_keyword=primary_kw,
+                supporting_keywords=related_kws,
+                facts_corpus=facts_corpus,
+                identity_profile=identity_profile,
+            )
+            _fb_candidates = [
+                _det_title,
+                _built_from_name or "",
+                _enforce_seo_title_length(f"{title} | {vendor}".strip() if vendor else title.strip(), product_title=title, product_type=product_type, vendor=vendor, identity_profile=identity_profile),
+                _enforce_seo_title_length(f"Buy {title} | {vendor}".strip() if vendor else f"Buy {title}".strip(), product_title=title, product_type=product_type, vendor=vendor, identity_profile=identity_profile),
+                _enforce_seo_title_length(f"Shop {title} Online".strip(), product_title=title, product_type=product_type, vendor=vendor, identity_profile=identity_profile),
+            ]
+            for _fb_t in _fb_candidates:
+                if not _fb_t or not (30 <= len(_fb_t) <= 60):
+                    continue
+                _fb_ok, _ = validate_seo_proposal(
+                    seo_title=_fb_t,
+                    seo_description=candidate_desc,
+                    current_title=title_eval["current_value"],
+                    current_description=desc_eval["current_value"],
+                    needs_title=title_eval["needs_improvement"],
+                    needs_description=desc_eval["needs_improvement"],
+                    primary_keyword=primary_kw,
+                    facts_corpus=facts_corpus,
+                    identity_profile=identity_profile,
+                )
+                if _fb_ok:
+                    _fb_chk = detect_product_name_synonym_replacement(_fb_t, identity_profile)
+                    if not _fb_chk["requires_separate_approval"]:
+                        candidate_title = _fb_t
+                        validation_errors = []
+                        identity_check = _fb_chk
+                        break
+
         requires_separate_approval = bool(identity_check["requires_separate_approval"])
         validation_warnings.extend(identity_check["warnings"])
 
@@ -1057,19 +1564,265 @@ class SeoGenerator:
             )
 
         seo_score = None
+        _cur_weakness = None
+        _proj_weakness = None
         try:
-            from app.agent_guides.seo.rubric import card_shape, evaluate_proposal_seo
+            from app.agent_guides.seo.rubric import assess_seo_weakness, card_shape
 
-            _rubric_res = evaluate_proposal_seo(
+            _pre_proj = {
+                **product,
+                "seo": {
+                    **(product.get("seo") or {}),
+                    **(proposed_updates_out.get("seo") or {}),
+                },
+                **({"descriptionHtml": proposed_updates_out["descriptionHtml"]} if proposed_updates_out.get("descriptionHtml") else {}),
+                **({"tags": proposed_updates_out["tags"]} if "tags" in proposed_updates_out else {}),
+            }
+            _pre_weak = assess_seo_weakness(_pre_proj, primary_keyword=primary_kw, supporting_keywords=related_kws)
+            _pre_issues_text = " ".join(_pre_weak.get("issues") or []).lower()
+
+            # Cover failed rubric items the proposal can fix: descriptionHtml, tags, image alt text
+            if "description" in _pre_issues_text and "descriptionHtml" not in proposed_updates_out:
+                _facts_bits = [
+                    b for b in (
+                        f"{title} by {vendor}" if vendor else title,
+                        f"Category: {product_type}" if product_type else "",
+                        re.sub(r"<[^>]*>", " ", existing_desc or "").strip()[:300],
+                    ) if b
+                ]
+                _kw_phrase = primary_kw or title
+                _tag_summary = ", ".join(str(t).strip() for t in (product.get("tags") or [])[:5] if str(t).strip())
+                _desc_p1 = (
+                    f"<p>Discover {_kw_phrase}"
+                    + (f" from {vendor}" if vendor else "")
+                    + f". {'. '.join(_facts_bits)}. "
+                    + f"This {_kw_phrase} listing is crafted from verified store product details to help shoppers compare specifications and order with confidence.</p>"
+                )
+                _desc_bullets = "".join(
+                    f"<li>{b}</li>"
+                    for b in (
+                        f"Product Name: {title}",
+                        f"Product Type: {product_type}" if product_type else "",
+                        f"Brand / Vendor: {vendor}" if vendor else "",
+                        f"Primary Focus: {_kw_phrase}",
+                        f"Highlights: {_tag_summary}" if _tag_summary else "",
+                    ) if b
+                )
+                _built_html = f"{_desc_p1}<ul>{_desc_bullets}</ul>"
+                if len(re.sub(r"<[^>]*>", " ", _built_html).split()) >= 12:
+                    proposed_updates_out["descriptionHtml"] = _built_html
+                    is_updated = True
+                    field_reasons["description"] = "Added structured HTML description covering product facts and primary keyword."
+
+            if ("tags" in _pre_issues_text or "keyword coverage" in _pre_issues_text) and "tags" not in proposed_updates_out:
+                _cur_tags = [str(t).strip() for t in (product.get("tags") or []) if str(t).strip()]
+                _extra_tags = [k for k in [primary_kw, *related_kws, product_type] if k and k.casefold() not in {t.casefold() for t in _cur_tags}]
+                _merged_tags = [*_cur_tags, *_extra_tags][:10]
+                if len(_merged_tags) > len(_cur_tags):
+                    proposed_updates_out["tags"] = _merged_tags
+                    is_updated = True
+                    field_reasons["tags"] = "Added verified product tags for keyword coverage."
+
+            _cur_weakness = assess_seo_weakness(
                 product,
-                proposed_updates_out,
                 primary_keyword=primary_kw,
                 supporting_keywords=related_kws,
-                facts_corpus=facts_corpus,
             )
-            seo_score = card_shape(_rubric_res, product_id=product.get("id"))
+            _proj_product = {
+                **product,
+                "seo": {
+                    **(product.get("seo") or {}),
+                    **(proposed_updates_out.get("seo") or {}),
+                },
+                **({"descriptionHtml": proposed_updates_out["descriptionHtml"]} if proposed_updates_out.get("descriptionHtml") else {}),
+                **({"tags": proposed_updates_out["tags"]} if "tags" in proposed_updates_out else {}),
+            }
+            _proj_weakness = assess_seo_weakness(
+                _proj_product,
+                primary_keyword=primary_kw,
+                supporting_keywords=related_kws,
+            )
+            for _nf in (_proj_weakness.get("non_fixable_issues") or []):
+                if _nf not in validation_warnings:
+                    validation_warnings.append(_nf)
+            _proj_eval = {**_proj_weakness["evaluation"], "current_score": _cur_weakness["score"]}
+            seo_score = card_shape(_proj_eval, product_id=product.get("id"))
+
+            # Generic score-preservation rescue: if proposed updates scored lower than current,
+            # try (1) keeping already-strong live fields unchanged, and (2) deterministic rubric-aligned
+            # title/meta fallbacks so we never reject a fixable weak-SEO product unnecessarily.
+            if int(_proj_weakness.get("score") or 0) < int(_cur_weakness.get("score") or 0):
+                _cur_s = int(_cur_weakness.get("score") or 0)
+                _best_upd = None
+                _best_w = _proj_weakness
+
+                def _score_candidate_updates(cand_upd: dict[str, Any]) -> dict[str, Any]:
+                    _cand_prod = {
+                        **product,
+                        "seo": {
+                            **(product.get("seo") or {}),
+                            **(cand_upd.get("seo") or {}),
+                        },
+                        **({"descriptionHtml": cand_upd["descriptionHtml"]} if cand_upd.get("descriptionHtml") else {}),
+                        **({"tags": cand_upd["tags"]} if "tags" in cand_upd else {}),
+                    }
+                    return assess_seo_weakness(_cand_prod, primary_keyword=primary_kw, supporting_keywords=related_kws)
+
+                # (1) Try preserving existing non-empty live fields one by one / in combination
+                _cur_seo_dict = product.get("seo") or {}
+                _cand_variants: list[dict[str, Any]] = []
+                if isinstance(proposed_updates_out.get("seo"), dict):
+                    if (_cur_seo_dict.get("title") or "").strip() and "title" in proposed_updates_out["seo"]:
+                        _v = {**proposed_updates_out, "seo": {k: v for k, v in proposed_updates_out["seo"].items() if k != "title"}}
+                        if not _v["seo"]:
+                            _v.pop("seo", None)
+                        _cand_variants.append(_v)
+                    if (_cur_seo_dict.get("description") or "").strip() and "description" in proposed_updates_out["seo"]:
+                        _v = {**proposed_updates_out, "seo": {k: v for k, v in proposed_updates_out["seo"].items() if k != "description"}}
+                        if not _v["seo"]:
+                            _v.pop("seo", None)
+                        _cand_variants.append(_v)
+                if "descriptionHtml" in proposed_updates_out and (product.get("descriptionHtml") or "").strip():
+                    _v = {k: v for k, v in proposed_updates_out.items() if k != "descriptionHtml"}
+                    _cand_variants.append(_v)
+                if "tags" in proposed_updates_out and (product.get("tags") or []):
+                    _v = {k: v for k, v in proposed_updates_out.items() if k != "tags"}
+                    _cand_variants.append(_v)
+
+                # (2) Deterministic rubric-aligned SEO title + meta description using primary_kw & vendor
+                _det_seo_title = _enforce_seo_title_length(
+                    f"{primary_kw or title} | {vendor}".strip() if vendor else (primary_kw or title),
+                    product_title=title,
+                    product_type=product_type,
+                    vendor=vendor,
+                    identity_profile=identity_profile,
+                )
+                _det_seo_desc = _build_meta_description_from_facts(
+                    title,
+                    vendor=vendor,
+                    product_type=product_type,
+                    existing_desc=existing_desc,
+                    primary_keyword=primary_kw,
+                    facts_corpus=facts_corpus,
+                )
+                _det_seo: dict[str, str] = {}
+                if _det_seo_title and 30 <= len(_det_seo_title) <= 60:
+                    _det_seo["title"] = _det_seo_title
+                if _det_seo_desc and 120 <= len(_det_seo_desc) <= 155:
+                    _det_seo["description"] = _det_seo_desc
+                if _det_seo:
+                    _cand_variants.append({**proposed_updates_out, "seo": {**(proposed_updates_out.get("seo") or {}), **_det_seo}})
+                    if _det_seo.get("description") and (_cur_seo_dict.get("title") or "").strip():
+                        _cand_variants.append({
+                            **proposed_updates_out,
+                            "seo": {"description": _det_seo["description"]},
+                        })
+
+                for _cv in _cand_variants:
+                    if not _cv:
+                        continue
+                    _cw = _score_candidate_updates(_cv)
+                    if int(_cw.get("score") or 0) > int(_best_w.get("score") or 0):
+                        _best_w = _cw
+                        _best_upd = _cv
+
+                if _best_upd is not None and int(_best_w.get("score") or 0) >= _cur_s:
+                    proposed_updates_out = _best_upd
+                    is_updated = bool(proposed_updates_out)
+                    _proj_weakness = _best_w
+                    _proj_eval = {**_proj_weakness["evaluation"], "current_score": _cur_weakness["score"]}
+                    seo_score = card_shape(_proj_eval, product_id=product.get("id"))
         except Exception:
             seo_score = None
+            _cur_weakness = None
+            _proj_weakness = None
+
+        _score_missing_info: list[str] = []
+        if isinstance(_cur_weakness, dict) and isinstance(_proj_weakness, dict):
+            _proj_score = int(_proj_weakness.get("score") or 0)
+            _cur_score = int(_cur_weakness.get("score") or 0)
+            _weak_parts = list((_proj_weakness.get("evaluation") or {}).get("issues") or [])
+            _missing_attrs = list(verified_attributes.get("missing_recommended_attributes") or [])
+            if _proj_score < _cur_score or (weak_check.get("is_weak") and _proj_score <= _cur_score and _proj_score < 80):
+                _fail_items = _weak_parts[:4] or weak_rubric_issues[:4]
+                _drop_msg = (
+                    "; ".join(_fail_items)
+                    if _fail_items
+                    else f"projected score {_proj_score} would be lower than current {_cur_score}. Existing live SEO was kept unchanged."
+                )
+                logging.getLogger("uvicorn.error").warning(
+                    "SEO proposal rejected for product %s (%s): %s",
+                    product.get("id") or title,
+                    title,
+                    _drop_msg,
+                )
+                return {
+                    "field": "seo",
+                    "status": "needs_information" if weak_check.get("is_weak") else "unchanged",
+                    "proposed_updates": {},
+                    "field_reasons": {},
+                    "is_updated": False,
+                    "is_already_good": False if weak_check.get("is_weak") else (_cur_score >= 80),
+                    "validation_warnings": [_drop_msg],
+                    "missing_information": _fail_items or [_drop_msg],
+                    "reason": _drop_msg,
+                    "seo_metadata": {"seo_score": seo_score, "seo_mode": seo_mode},
+                    "keyword_research": keyword_research_payload,
+                }
+            if seo_mode != "trending" and _proj_score < 80:
+                _missing_detail = "; ".join(_weak_parts[:4]) if _weak_parts else "SEO score did not reach 80."
+                if is_updated and _proj_score >= _cur_score:
+                    _note_below = (
+                        f"Projected SEO score is {_proj_score}/100 (improved from {_cur_score}/100; "
+                        f"remaining rubric items: {_missing_detail})."
+                    )
+                    validation_warnings.append(_note_below)
+                    _score_missing_info.append(_note_below)
+                else:
+                    _missing_core = [
+                        name for name, val in (
+                            ("title", title.strip()),
+                            ("description", existing_desc.strip()),
+                            ("vendor", vendor.strip()),
+                            ("productType", product_type.strip()),
+                        ) if not val
+                    ]
+                    _reason_msg = (
+                        f"score {_proj_score}, no improvement possible: "
+                        + (f"missing {', '.join(_missing_core)}; " if _missing_core else "")
+                        + _missing_detail
+                    )
+                    _score_missing_info.append(_reason_msg)
+                    if _missing_core and _missing_attrs:
+                        _score_missing_info.append("Missing product information: " + ", ".join(_missing_attrs))
+                    logging.getLogger("uvicorn.error").warning(
+                        "SEO proposal below threshold for product %s (%s): %s",
+                        product.get("id") or title,
+                        title,
+                        _reason_msg,
+                    )
+                    return {
+                        "field": "seo",
+                        "status": "validation_failed",
+                        "proposed_updates": {},
+                        "field_reasons": {},
+                        "is_updated": False,
+                        "validation_failed": True,
+                        "validation_errors": _weak_parts[:4],
+                        "missing_information": _score_missing_info,
+                        "reason": _reason_msg,
+                        "seo_metadata": {"seo_score": seo_score, "seo_mode": seo_mode},
+                        "keyword_research": keyword_research_payload,
+                    }
+            if seo_mode == "trending" and _proj_score < 90:
+                _missing_parts_text = "; ".join(_weak_parts[:5]) if _weak_parts else "No additional issues reported."
+                _attr_text = f" Missing product details: {', '.join(_missing_attrs)}." if _missing_attrs else ""
+                _t_note = (
+                    f"Projected SEO score is {_proj_score}/100 (target 90+ could not be reached from available product facts). "
+                    f"Missing/weak areas: {_missing_parts_text}.{_attr_text}"
+                )
+                validation_warnings.append(_t_note)
+                _score_missing_info.append(_t_note)
         seo_meta = {
             "seo_mode": seo_mode,
             "primary_keyword": primary_kw,
@@ -1130,6 +1883,7 @@ class SeoGenerator:
             "uncertain": bool(identity_profile.get("uncertain")),
             "requires_separate_approval": requires_separate_approval,
             "validation_warnings": validation_warnings,
+            "missing_information": _score_missing_info,
             "current_values": {
                 "seo_title": title_eval["current_value"],
                 "seo_description": desc_eval["current_value"],

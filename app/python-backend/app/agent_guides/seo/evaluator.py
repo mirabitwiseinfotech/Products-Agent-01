@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from app.agent_guides.rules import FieldQualityStatus, ProductGuidanceRule, is_meaningless_or_gibberish
+from app.agent_guides.seo.rubric import assess_seo_weakness
 
 
 _DANGLING_PHRASE_RE = re.compile(
@@ -109,10 +110,11 @@ class SeoEvaluator:
         title_is_good = title_status in {FieldQualityStatus.GOOD.value, FieldQualityStatus.EXCELLENT.value}
         desc_is_good = desc_status in {FieldQualityStatus.GOOD.value, FieldQualityStatus.EXCELLENT.value}
 
+        seo_weakness = assess_seo_weakness(product)
         title_needs_improvement = not title_is_good
         desc_needs_improvement = not desc_is_good
-        overall_needs_improvement = title_needs_improvement or desc_needs_improvement
-        is_already_good = title_is_good and desc_is_good
+        overall_needs_improvement = bool(seo_weakness["is_weak"])
+        is_already_good = not overall_needs_improvement
 
         return {
             "title_evaluation": {
@@ -133,6 +135,8 @@ class SeoEvaluator:
                 "needs_improvement": desc_needs_improvement,
                 "is_already_good": desc_is_good,
             },
+            "seo_score": seo_weakness["score"],
+            "weak_seo": overall_needs_improvement,
             "title_needs_improvement": title_needs_improvement,
             "description_needs_improvement": desc_needs_improvement,
             "needs_improvement": overall_needs_improvement,

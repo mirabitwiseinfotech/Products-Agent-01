@@ -104,6 +104,47 @@ async function request(method, path, { params, data, headers = {}, signal } = {}
     throw err
   }
 
+  // Slow agent requests run as a background job: poll until the real result is ready.
+  if (
+    method === 'POST' &&
+    /(\/agent-chat\/(message|confirm|next-batch|retry-batch)|\/report\/bulk)\/?$/.test(path) &&
+    responseData?.status === 'processing' &&
+    responseData?.job_id
+  ) {
+    const jobId = encodeURIComponent(responseData.job_id)
+    const pollStartedAt = Date.now()
+    let pollFails = 0
+    while (Date.now() - pollStartedAt < 30 * 60 * 1000) {
+      if (signal?.aborted) throw new Error('Request cancelled.')
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+      let job
+      try {
+        job = await request('GET', `/agent-chat/message-jobs/${jobId}`)
+        pollFails = 0
+      } catch (pollErr) {
+        if (pollErr?.response?.status === 404) throw pollErr
+        pollFails += 1
+        if (pollFails >= 20) throw pollErr
+        continue
+      }
+      if (job?.status === 'completed') {
+        responseData = job.result
+        break
+      }
+      if (job?.status === 'failed') {
+        const failErr = new Error(job.error || 'The agent could not finish this request.')
+        failErr.response = { status: job.http_status || 500, data: { detail: failErr.message } }
+        throw failErr
+      }
+    }
+    if (responseData?.status === 'processing' && responseData?.job_id) {
+      const slowErr = new Error('The agent is still working. Refresh in a minute to see the saved result.')
+      slowErr.isTimeout = true
+      slowErr.response = { status: 504, data: { detail: slowErr.message } }
+      throw slowErr
+    }
+  }
+
   if (typeof window !== 'undefined' && method !== 'GET' && /\/(agent-chat|merchant-images\/generate|report)/.test(path)) {
     window.dispatchEvent(new CustomEvent('ai-usage-updated'))
     try {
@@ -203,8 +244,19 @@ export const bulkRejectCategoryProposals = async (proposalIds) => {
   return res
 }
 
-export const getDescriptionProposal = async (proposalId) =>
-  request('GET', `/agent/proposals/${encodeURIComponent(proposalId)}`)
+const _proposalInflight = new Map()
+
+export const getDescriptionProposal = (proposalId) => {
+  const id = String(proposalId ?? '').trim()
+  // "failed_<productId>" placeholders are not saved proposals: skip the network call
+  if (!isValidMongoId(id)) return Promise.reject(new Error('Proposal is not saved yet.'))
+  if (_proposalInflight.has(id)) return _proposalInflight.get(id)
+  const p = request('GET', `/agent/proposals/${encodeURIComponent(id)}`).finally(() =>
+    _proposalInflight.delete(id),
+  )
+  _proposalInflight.set(id, p)
+  return p
+}
 
 export const approveDescriptionProposal = async (proposalId, actionContext) =>
   request('POST', `/agent/proposals/${encodeURIComponent(proposalId)}/approve`, { data: actionContext })
@@ -225,6 +277,7 @@ export const sendAgentMessage = async (message, conversationId = null, options =
   if (options.product_ids && options.product_ids.length > 0) payload.product_ids = options.product_ids
   if (options.target_fields && options.target_fields.length > 0) payload.target_fields = options.target_fields
   if (options.seo_mode === 'standard' || options.seo_mode === 'trending') payload.seo_mode = options.seo_mode
+  if (options.replaceProposalId) payload.replace_proposal_id = String(options.replaceProposalId)
 
   return request('POST', '/agent-chat/message', { data: payload })
 }
@@ -273,6 +326,9 @@ export const listStoreConversations = async (limit = 20) =>
 export const listStoreTasks = async (limit = 20) =>
   request('GET', '/agent-chat/tasks', { params: { limit } })
 
+export const getApprovedChangesSummary = async () =>
+  request('GET', '/agent-chat/approved-summary')
+
 export const confirmAgentTask = async (
   taskId,
   approved,
@@ -300,7 +356,7 @@ export const confirmAgentTask = async (
   return request('POST', '/agent-chat/confirm', { data: payload })
 }
 
-export const fetchNextBulkBatch = async (taskId, jobId = null, conversationId = null) => {
+export const fetchNextBulkBatch = async (taskId, jobId = null, conversationId = null, seoMode = null) => {
   const payload = {}
   if (taskId && taskId !== 'null' && taskId !== 'undefined') {
     payload.task_id = taskId
@@ -311,7 +367,24 @@ export const fetchNextBulkBatch = async (taskId, jobId = null, conversationId = 
   if (isValidMongoId(conversationId)) {
     payload.conversation_id = conversationId.trim()
   }
+  if (seoMode === 'standard' || seoMode === 'trending') {
+    payload.seo_mode = seoMode
+  }
   return request('POST', '/agent-chat/next-batch', { data: payload })
+}
+
+export const retryBulkBatch = async (taskId, jobId = null, conversationId = null) => {
+  const payload = {}
+  if (taskId && taskId !== 'null' && taskId !== 'undefined') {
+    payload.task_id = taskId
+  }
+  if (jobId && jobId !== 'null' && jobId !== 'undefined') {
+    payload.job_id = jobId
+  }
+  if (isValidMongoId(conversationId)) {
+    payload.conversation_id = conversationId.trim()
+  }
+  return request('POST', '/agent-chat/retry-batch', { data: payload })
 }
 
 export const getActiveShopifyStore = async () =>

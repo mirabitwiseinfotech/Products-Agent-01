@@ -1,6 +1,13 @@
 
+from pathlib import Path
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+try:
+    from dotenv import load_dotenv as _load_dotenv
+    _load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+except Exception:
+    pass
 
 
 class Settings(BaseSettings):
@@ -15,6 +22,7 @@ class Settings(BaseSettings):
     SHOPIFY_TOKEN_ENCRYPTION_KEY: SecretStr = SecretStr("")
     SHOPIFY_SCOPES: str = "read_products,write_products"
     SHOPIFY_REDIRECT_URI: str = ""
+    SHOPIFY_APPLICATION_ID: str = ""
     SHOPIFY_ADMIN_ACCESS_TOKEN: str = ""
 
     # MONGODB CONFIGURATION
@@ -35,6 +43,18 @@ class Settings(BaseSettings):
     AI_PROVIDER_COOLDOWN_SECONDS: int = 60
     AI_RETRY_DELAY_SECONDS: float = 5
     AI_MAX_RETRIES_PER_REQUEST: int = 1
+    AI_GEMINI_RPM: int = 12
+    AI_REQUEST_TIMEOUT_SECONDS: float = 45.0
+    AI_MODEL_DISCOVERY_TIMEOUT_SECONDS: float = 45.0
+    AI_OLLAMA_ENABLED: bool = True
+    AI_OLLAMA_TIMEOUT_SECONDS: float = 120.0
+    AI_MAX_CONCURRENT_CALLS: int = 4
+    AI_MAX_TOTAL_ATTEMPTS: int = 5
+    AI_MODEL_COOLDOWN_SECONDS: int = 60
+    AI_DAILY_QUOTA_COOLDOWN_SECONDS: int = 900
+    AI_REQUEST_FAILED_COOLDOWN_SECONDS: int = 600
+    AI_MODEL_BLOCKLIST: str = ""
+    AGENT_MESSAGE_INLINE_WAIT_SECONDS: float = 60.0
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     GROQ_MODELS: str = ""

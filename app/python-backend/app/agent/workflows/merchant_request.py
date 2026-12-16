@@ -190,11 +190,11 @@ async def run_merchant_request(
         return {"task_id": None, "conversation_id": conversation_id, "status": "completed", "result": {"task_type": "greeting", "message": reply, "shopify_updated": False}}
 
     # Check if merchant is requesting actual AI image generation
-    raw_product_ids = [
+    raw_product_ids = list(dict.fromkeys(
         str(p).rstrip("/").split("/")[-1].strip()
         for p in (product_ids or [])
         if str(p).strip()
-    ]
+    ))
     is_media_target = bool(target_fields and target_fields == ["media"])
     val_msg = (message or "").lower()
     is_prompt_only_msg = bool(re.search(r"\b(prompts?|image[\s-]*prompts?|photo[\s-]*prompts?)\b", val_msg))
@@ -213,14 +213,34 @@ async def run_merchant_request(
         and not is_prompt_only_msg
     )
 
+    def _match_candidate_by_id(candidates: list, pids: list[str]) -> dict | None:
+        if not candidates or not pids:
+            return None
+        wanted = {str(p).strip().rstrip("/").split("/")[-1] for p in pids if str(p).strip()}
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            for key in ("numeric_product_id", "product_id", "product_gid"):
+                val = str(item.get(key) or "").strip().rstrip("/").split("/")[-1]
+                if val and val in wanted:
+                    matched = dict(item)
+                    if not matched.get("product_id"):
+                        matched["product_id"] = matched.get("product_gid") or matched.get("numeric_product_id")
+                    return matched
+        return None
+
     active_task = get_active_task_fn(conversation_id)
     selection_reply_is_valid = False
     if active_task and active_task.get("status") == "awaiting_product_selection":
         selection_result = task_result_fn(active_task)
-        selection_reply_is_valid, _ = referenced_selected_candidate(
-            message,
-            selection_result.get("description_candidates") or [],
-        )
+        selection_candidates = selection_result.get("description_candidates") or []
+        if raw_product_ids:
+            selection_reply_is_valid = _match_candidate_by_id(selection_candidates, raw_product_ids) is not None
+        else:
+            selection_reply_is_valid, _ = referenced_selected_candidate(
+                message,
+                selection_candidates,
+            )
 
     explicit_product_match = None
     explicit_product_matches = []
@@ -259,39 +279,41 @@ async def run_merchant_request(
         try:
             if raw_product_ids:
                 # ID-first: when product_ids are known, resolve directly by ID and never match by name.
+                # For large bulk selections (>10), defer live inspection to BulkJobService batch-by-batch.
                 mentioned_products = []
-                for requested_pid in raw_product_ids[:10]:
-                    resolved_item = None
-                    try:
-                        _insp = await inspect_product_tool_fn(f"gid://shopify/Product/{requested_pid}")
-                        _insp_prod = _insp.get("product") if isinstance(_insp, dict) and _insp.get("product") else _insp
-                        if isinstance(_insp_prod, dict) and (_insp_prod.get("id") or _insp_prod.get("title")):
-                            _feat = _insp_prod.get("featuredImage") or {}
-                            _imgs = (_insp_prod.get("images") or {}).get("nodes") or []
-                            _thumb = _feat.get("url") or (_imgs[0].get("url") if _imgs and isinstance(_imgs[0], dict) else None)
-                            resolved_item = {
-                                "product_id": requested_pid,
-                                "numeric_product_id": requested_pid,
-                                "product_gid": f"gid://shopify/Product/{requested_pid}",
-                                "product_title": str(_insp_prod.get("title") or f"Product {requested_pid}"),
-                                "product": _insp_prod,
-                                "image_url": _thumb,
-                            }
-                    except Exception:
+                if len(raw_product_ids) <= 10 or scope != "selected_products":
+                    for requested_pid in raw_product_ids[:10]:
                         resolved_item = None
-                    if not resolved_item:
-                        id_matches = await search_products_by_name_fn(
-                            [],
-                            message=f"product id: {requested_pid}",
-                        )
-                        for m in id_matches or []:
-                            if isinstance(m, dict) and m.get("product_id"):
-                                resolved_item = m
-                                break
-                    if resolved_item:
-                        mentioned_products.append(resolved_item)
-                    else:
-                        mentioned_products.append({"not_found": True, "requested_name": requested_pid})
+                        try:
+                            _insp = await inspect_product_tool_fn(f"gid://shopify/Product/{requested_pid}")
+                            _insp_prod = _insp.get("product") if isinstance(_insp, dict) and _insp.get("product") else _insp
+                            if isinstance(_insp_prod, dict) and (_insp_prod.get("id") or _insp_prod.get("title")):
+                                _feat = _insp_prod.get("featuredImage") or {}
+                                _imgs = (_insp_prod.get("images") or {}).get("nodes") or []
+                                _thumb = _feat.get("url") or (_imgs[0].get("url") if _imgs and isinstance(_imgs[0], dict) else None)
+                                resolved_item = {
+                                    "product_id": requested_pid,
+                                    "numeric_product_id": requested_pid,
+                                    "product_gid": f"gid://shopify/Product/{requested_pid}",
+                                    "product_title": str(_insp_prod.get("title") or f"Product {requested_pid}"),
+                                    "product": _insp_prod,
+                                    "image_url": _thumb,
+                                }
+                        except Exception:
+                            resolved_item = None
+                        if not resolved_item:
+                            id_matches = await search_products_by_name_fn(
+                                [],
+                                message=f"product id: {requested_pid}",
+                            )
+                            for m in id_matches or []:
+                                if isinstance(m, dict) and m.get("product_id"):
+                                    resolved_item = m
+                                    break
+                        if resolved_item:
+                            mentioned_products.append(resolved_item)
+                        else:
+                            mentioned_products.append({"not_found": True, "requested_name": requested_pid})
             else:
                 extracted_names = extract_explicit_product_names(message)
                 mentioned_products = await search_products_by_name_fn(
@@ -579,6 +601,26 @@ async def run_merchant_request(
             if explicit_product_match
             else list(explicit_product_matches or [])
         )
+        if (
+            not target_matches
+            and active_task
+            and active_task.get("status") == "awaiting_product_selection"
+            and selection_reply_is_valid
+        ):
+            _sel_res = task_result_fn(active_task)
+            _sel_cands = _sel_res.get("description_candidates") or []
+            _chosen = (
+                _match_candidate_by_id(_sel_cands, raw_product_ids)
+                if raw_product_ids
+                else referenced_selected_candidate(message, _sel_cands)[1]
+            )
+            if _chosen:
+                target_matches = [_chosen]
+                transition_task_fn(
+                    task_id=str(active_task.get("_id")),
+                    expected_status="awaiting_product_selection",
+                    new_status="completed",
+                )
         if not target_matches:
             reply = (
                 "Please select a product or provide the exact Shopify product name so I can "
@@ -1326,10 +1368,14 @@ async def run_merchant_request(
     ):
         selection_result = task_result_fn(active_task)
         candidates = selection_result.get("description_candidates") or []
-        found, chosen = referenced_selected_candidate(
-            message,
-            candidates,
-        )
+        if raw_product_ids:
+            chosen = _match_candidate_by_id(candidates, raw_product_ids)
+            found = chosen is not None
+        else:
+            found, chosen = referenced_selected_candidate(
+                message,
+                candidates,
+            )
         if not found or not chosen:
             choices = "\n".join(
                 f"{index + 1}. {candidate.get('product_title')} "
@@ -1387,8 +1433,13 @@ async def run_merchant_request(
             message,
             conversation_id=conversation_id,
         )
+        effective_message = (
+            plan.get("original_message")
+            or selection_result.get("original_message")
+            or message
+        )
         return await execute_planned_task(
-            message,
+            effective_message,
             conversation_id,
             plan,
             str(active_task.get("_id")),
@@ -1587,11 +1638,11 @@ async def run_merchant_request(
         elif scope == "specific_product" and product_ids:
             plan["product_id"] = product_ids[0]
             plan["selected_product_ids"] = [product_ids[0]]
-            plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
+            plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": None}]
             plan["requires_research"] = False
         elif scope == "selected_products" and product_ids:
             plan["selected_product_ids"] = product_ids
-            plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
+            plan["resolved_products"] = [{"product_id": pid, "product_title": None} for pid in product_ids]
             plan["requires_research"] = False
 
     if target_fields:
@@ -1703,11 +1754,11 @@ async def run_merchant_request(
         elif scope == "specific_product" and product_ids:
             plan["product_id"] = product_ids[0]
             plan["selected_product_ids"] = [product_ids[0]]
-            plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": "Selected product"}]
+            plan["resolved_products"] = [{"product_id": product_ids[0], "product_title": None}]
             plan["requires_research"] = False
         elif scope == "selected_products" and product_ids:
             plan["selected_product_ids"] = product_ids
-            plan["resolved_products"] = [{"product_id": pid, "product_title": "Selected product"} for pid in product_ids]
+            plan["resolved_products"] = [{"product_id": pid, "product_title": None} for pid in product_ids]
             plan["requires_research"] = False
 
     if target_fields:

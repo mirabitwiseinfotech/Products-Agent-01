@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Banner, BlockStack, Button, Card, Checkbox, Collapsible, InlineStack, Modal, ProgressBar, Text, TextField } from "@shopify/polaris";
+import { Box, Badge, Banner, BlockStack, Button, Card, Checkbox, Collapsible, InlineStack, Modal, ProgressBar, Text, TextField } from "@shopify/polaris";
 import { useFetcher, useRevalidator } from "../../services/collections/router";
-import { COLLECTION_FIELDS, PRODUCT_FIELD_GROUPS } from "../../services/collections/collectionsConstants";
+import { COLLECTION_FIELDS, COLLECTION_PRODUCT_BATCH_SIZE, PRODUCT_FIELD_GROUPS } from "../../services/collections/collectionsConstants";
 import { expandProductFields, submitIntent, toApprovedPayload } from "../../services/collections/collectionsClient";
 import { approveGeneratedProductImage } from "../../services/api";
 import ProposalReviewTable from "./ProposalReviewTable";
@@ -75,6 +75,8 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
   const [instructions, setInstructions] = useState("");
 
   const [proposals, setProposals] = useState([]);
+  const proposalsRef = useRef([]);
+  useEffect(() => { proposalsRef.current = proposals; }, [proposals]);
   const [selected, setSelected] = useState(() => new Set());
   const [warnings, setWarnings] = useState([]);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -95,42 +97,181 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
   const abortRef = useRef(null);
   const generatingRef = useRef(false);
 
+  const batchStorageKey = shop ? `collection_seo_batch_${shop}` : null;
+  const retryStorageKey = shop ? `collection_seo_retry_${shop}` : null;
   const storageKey = shop ? `collection_seo_job_${shop}` : null;
   const { collections, products, history, historyError } = workspace;
+  const batchSize = COLLECTION_PRODUCT_BATCH_SIZE;
+  const collectionKey = useMemo(() => collections.map((c) => c.id).sort().join(","), [collections]);
+  const isBatched = includeProducts && products.length > batchSize;
+  const totalBatches = isBatched ? Math.ceil(products.length / batchSize) : 1;
+
+  const [batchState, setBatchState] = useState(null);
+  const batchStateRef = useRef(null);
+  const [skippedNoticesOpen, setSkippedNoticesOpen] = useState(false);
+  const [failureDetailsOpen, setFailureDetailsOpen] = useState(false);
+  const [failedRetryState, setFailedRetryState] = useState({ failedProductIds: [], failedFieldsByProduct: {} });
+  const failedRetryRef = useRef({ failedProductIds: [], failedFieldsByProduct: {} });
+
+  const updateFailedRetryState = useCallback((next) => {
+    const normalized = next || { failedProductIds: [], failedFieldsByProduct: {} };
+    failedRetryRef.current = normalized;
+    setFailedRetryState(normalized);
+    if (retryStorageKey && typeof window !== "undefined") {
+      try {
+        if ((normalized.failedProductIds || []).length > 0) {
+          window.sessionStorage.setItem(retryStorageKey, JSON.stringify({ ...normalized, collectionKey }));
+        } else {
+          window.sessionStorage.removeItem(retryStorageKey);
+        }
+      } catch { }
+    }
+  }, [retryStorageKey, collectionKey]);
+
+  const updateBatchState = useCallback((updater) => {
+    setBatchState((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      batchStateRef.current = next;
+      if (batchStorageKey && typeof window !== "undefined") {
+        try {
+          if (next) window.sessionStorage.setItem(batchStorageKey, JSON.stringify(next));
+          else window.sessionStorage.removeItem(batchStorageKey);
+        } catch { }
+      }
+      return next;
+    });
+  }, [batchStorageKey]);
+
   const proposing = proposeFetcher.state !== "idle" || preparing || Boolean(jobId);
   const applying = applyFetcher.state !== "idle" || imageApplying;
   const undoing = undoFetcher.state !== "idle";
   const undoingId = undoing ? undoFetcher.formData && safePayload(undoFetcher.formData).auditId : null;
 
-  const applyProposalResult = (data) => {
-    setProposals(data.proposals || []);
-    setSelected(new Set((data.proposals || []).map((p) => p.id)));
-    const hasProviderFailures = Boolean(data.auditSummary?.failedCount) || (data.statuses || []).some(
-      (s) => s.statusCode === "generation_failed",
+  const clearSavedJob = useCallback(() => {
+    if (storageKey && typeof window !== "undefined") {
+      try { window.sessionStorage.removeItem(storageKey); } catch { }
+    }
+  }, [storageKey]);
+
+  const applyProposalResult = (data, { isRetry = false, resolvedIds = [] } = {}) => {
+    const resolvedSet = new Set(resolvedIds || []);
+    const incomingProposals = (data.proposals || []).filter((p) => !resolvedSet.has(p.id));
+    const curBatch = batchStateRef.current;
+    const retryMode = isRetry || Boolean(curBatch?.isRetry);
+    const batchIds = curBatch?.currentBatchProductIds || [];
+    const batchIdSet = new Set(batchIds);
+
+    let nextProposalCount = incomingProposals.length;
+    if (retryMode) {
+      const incomingIdSet = new Set(incomingProposals.map((p) => p.id));
+      const kept = (proposalsRef.current || []).filter((p) => !incomingIdSet.has(p.id));
+      const merged = [...kept, ...incomingProposals];
+      nextProposalCount = merged.length;
+      setProposals(merged);
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const p of incomingProposals) next.add(p.id);
+        return next;
+      });
+    } else {
+      setProposals(incomingProposals);
+      setSelected(new Set(incomingProposals.map((p) => p.id)));
+    }
+
+    const failedIds = extractFailedProductIds(data, batchIdSet);
+    const failedFieldsMap = extractFailedFieldsByProduct(data, batchIdSet);
+    const unresolvedCount = Number(data.auditSummary?.unresolvedFailureCount ?? ((data.auditSummary?.failedCount || 0) + (data.auditSummary?.partialCount || 0))) || failedIds.length;
+    const hasProviderFailures = Boolean(unresolvedCount) || Boolean(failedIds.length) || data.status === "partial_success" || (data.statuses || []).some(
+      (s) => s.statusCode === "generation_failed" || s.statusCode === "lookup_failed" || s.statusCode === "partial",
     );
     const filteredWarnings = (data.warnings || []).filter(
       (w) => hasProviderFailures || !String(w || "").startsWith("No AI text was produced"),
     );
-    setWarnings((prev) => [...new Set([...prev, ...filteredWarnings])]);
+    setWarnings((prev) => (retryMode ? [...new Set([...(prev || []).filter((w) => !String(w).startsWith("No AI text")), ...filteredWarnings])] : [...new Set(filteredWarnings)]));
     setAuditSummary(data.auditSummary || null);
     const hasCatLookupErr = (data.statuses || []).some(
       (s) => s.statusCode === "lookup_failed" || (s.kept || []).some((k) => k.field === "category" && String(k.reason || "").toLowerCase().includes("lookup failed")),
     );
     setNeedsCategoryRetry(hasCatLookupErr);
-    const count = (data.proposals || []).length;
-    const alreadyGoodCount = data.auditSummary?.alreadyCompleteCount ?? 0;
-    setNotice(
-      count
-        ? { tone: "success", title: `Done: ${count} proposals ready` }
-        : !hasProviderFailures
-          ? { tone: "info", title: `Nothing to change - ${alreadyGoodCount} products already look good` }
-          : { tone: "info", title: "Nothing to change", text: "No proposals were generated - check the warnings below for details." },
-    );
-  };
 
-  const clearSavedJob = () => {
-    if (storageKey && typeof window !== "undefined") {
-      try { window.sessionStorage.removeItem(storageKey); } catch { }
+    const retriedIds = batchIds.length
+      ? batchIds
+      : Object.keys(lastPayloadRef.current?.retryFieldsByProduct || failedRetryRef.current?.failedFieldsByProduct || {});
+    if (retryMode) {
+      const mergedRetry = mergeRetryFailureState(
+        failedRetryRef.current,
+        retriedIds,
+        lastPayloadRef.current?.retryFieldsByProduct || curBatch?.retryFieldsByProduct || null,
+        failedIds,
+        failedFieldsMap,
+        incomingProposals,
+      );
+      updateFailedRetryState(mergedRetry);
+    } else {
+      updateFailedRetryState({ failedProductIds: failedIds, failedFieldsByProduct: failedFieldsMap });
+    }
+
+    if (isBatched && curBatch) {
+      const effectiveFailedIds = failedRetryRef.current?.failedProductIds || failedIds;
+      const failedSet = new Set(effectiveFailedIds);
+      const prevProcessed = new Set(curBatch.processedProductIds || []);
+      for (const pid of batchIds) {
+        if (!failedSet.has(pid)) prevProcessed.add(pid);
+      }
+      const nextStatus = nextProposalCount > 0
+        ? "awaiting_approval"
+        : effectiveFailedIds.length > 0
+          ? "failed"
+          : (curBatch.batchIndex + 1 < totalBatches ? "ready_for_next" : "completed");
+      updateBatchState({
+        ...curBatch,
+        status: nextStatus,
+        isRetry: false,
+        retryFieldsByProduct: null,
+        failedProductIds: effectiveFailedIds,
+        processedProductIds: Array.from(prevProcessed),
+        activeJobId: nextStatus === "awaiting_approval" ? curBatch.activeJobId : null,
+      });
+      if (nextStatus !== "awaiting_approval") {
+        clearSavedJob();
+      }
+    }
+
+    const count = retryMode ? nextProposalCount : incomingProposals.length;
+    const displayFailedCount = (failedRetryRef.current?.failedProductIds || []).length;
+    const actualFailedCount = displayFailedCount || unresolvedCount || failedIds.length;
+    const stillHasFailures = actualFailedCount > 0;
+    const alreadyGoodCount = data.auditSummary?.alreadyCompleteCount ?? 0;
+    if (data.status === "waiting_for_ai_provider") {
+      setNotice({
+        tone: "warning",
+        title: "Waiting for AI provider",
+        text: data.estimatedResumeAt
+          ? `All AI models are cooling down. Estimated resume: ${new Date(data.estimatedResumeAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
+          : "All AI models are cooling down. You can resume when ready.",
+      });
+    } else {
+      setNotice(
+        count && stillHasFailures
+          ? {
+              tone: "warning",
+              title: `Partial completion: ${count} proposal(s) ready, ${actualFailedCount} product(s) failed`,
+              text: "Review ready proposals or retry only the failed products/fields below.",
+            }
+          : count
+            ? { tone: "success", title: `Done: ${count} proposals ready` }
+            : !stillHasFailures
+              ? { tone: "info", title: `Nothing to change - ${alreadyGoodCount} products already look good` }
+              : {
+                  tone: "critical",
+                  title: `Generation failed for ${displayFailedCount || unresolvedCount || "selected"} product(s)`,
+                  text: "No proposals were generated - check the details below and retry failed products.",
+                },
+      );
+    }
+    if (!stillHasFailures && data.status !== "waiting_for_ai_provider") {
+      setCategorySkipInfo(null);
+      setNeedsCategoryRetry(false);
     }
   };
 
@@ -154,32 +295,68 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
   // cleanup on unmount
   useEffect(() => () => { abortRef.current?.abort(); }, []);
 
-  // resume saved jobId from sessionStorage on load
+  // resume saved jobId and batchState from sessionStorage on load
   useEffect(() => {
-    if (!storageKey || typeof window === "undefined") return;
+    if ((!storageKey && !batchStorageKey) || typeof window === "undefined") return;
     let saved = null;
-    try { saved = window.sessionStorage.getItem(storageKey); } catch { }
-    if (!saved) return;
+    let savedBatch = null;
+    try { saved = storageKey ? window.sessionStorage.getItem(storageKey) : null; } catch { }
+    try {
+      const rawBatch = batchStorageKey ? window.sessionStorage.getItem(batchStorageKey) : null;
+      if (rawBatch) savedBatch = JSON.parse(rawBatch);
+    } catch { }
+
+    if (savedBatch && savedBatch.collectionKey === collectionKey) {
+      setBatchState(savedBatch);
+      batchStateRef.current = savedBatch;
+    } else if (savedBatch && savedBatch.collectionKey !== collectionKey) {
+      updateBatchState(null);
+      savedBatch = null;
+    }
+
+    try {
+      const rawRetry = retryStorageKey ? window.sessionStorage.getItem(retryStorageKey) : null;
+      if (rawRetry) {
+        const parsedRetry = JSON.parse(rawRetry);
+        if (parsedRetry && parsedRetry.collectionKey === collectionKey) {
+          updateFailedRetryState({
+            failedProductIds: parsedRetry.failedProductIds || [],
+            failedFieldsByProduct: parsedRetry.failedFieldsByProduct || {},
+          });
+        } else {
+          updateFailedRetryState({ failedProductIds: [], failedFieldsByProduct: {} });
+        }
+      }
+    } catch { }
+
+    const targetJobId = saved || savedBatch?.activeJobId;
+    if (!targetJobId) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     (async () => {
-      const st = await statusSubmit("propose_status", { jobId: saved });
+      const st = await statusSubmit("propose_status", { jobId: targetJobId });
       if (ctrl.signal.aborted) return;
       if (st?.status === "queued" || st?.status === "running") {
-        setJobId(saved);
+        setJobId(targetJobId);
         setJobProgress(st.progress || { totalCollections: collections.length, completedCollections: 0, totalProducts: products.length, completedProducts: 0, currentCollection: "" });
-      } else if (st?.status === "completed") {
-        const res = await fetchAllJobResults(saved, ctrl.signal);
+      } else if (st?.status === "completed" || st?.status === "partial_success") {
+        const res = await fetchAllJobResults(targetJobId, ctrl.signal);
         if (!ctrl.signal.aborted && res && !res.error && !res.gatewayTimeout) {
-          applyProposalResult(res);
-          clearSavedJob();
+          applyProposalResult(res, {
+            isRetry: Boolean(savedBatch?.isRetry),
+            resolvedIds: savedBatch?.resolvedProposalIds || [],
+          });
+          if (!isBatched) clearSavedJob();
         }
       } else if (!st?.gatewayTimeout) {
+        if (savedBatch && isBatched && savedBatch.status === "running") {
+          updateBatchState({ ...savedBatch, status: "failed", activeJobId: null });
+        }
         clearSavedJob();
       }
     })().catch(() => { });
     return () => ctrl.abort();
-  }, [storageKey]);
+  }, [storageKey, batchStorageKey, collectionKey]);
 
   // legacy sync fallback result
   useEffect(() => {
@@ -222,7 +399,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
         pollRetriesRef.current = 0;
         if (data?.progress) setJobProgress(data.progress);
 
-        if (data?.status === "completed") {
+        if (data?.status === "completed" || data?.status === "partial_success") {
           fetchingResults = true;
           clearInterval(timer);
           const result = await fetchAllJobResults(jobId, ctrl.signal);
@@ -232,13 +409,16 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
           if (result?.gatewayTimeout || result?.error) {
             setNotice({ tone: "critical", title: "Could not load proposals", text: result?.error || "Temporary gateway timeout. Reload page to retry." });
           } else {
-            applyProposalResult(result);
-            clearSavedJob();
+            applyProposalResult(result, { isRetry: Boolean(lastPayloadRef.current?.retryFieldsByProduct) });
+            if (!isBatched) clearSavedJob();
           }
         } else if (data?.status === "failed") {
           setJobId(null);
           setJobProgress(null);
           clearSavedJob();
+          if (isBatched && batchStateRef.current) {
+            updateBatchState({ ...batchStateRef.current, status: "failed", activeJobId: null });
+          }
           setNotice({ tone: "critical", title: "Could not generate proposals", text: data.error || "Background job failed." });
         }
       } catch (err) {
@@ -272,7 +452,25 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
     const verifiedIds = new Set(
       (data.groups || []).flatMap((g) => g.items.filter((item) => item.status === "verified").map((item) => item.proposalId)),
     );
-    setProposals((prev) => prev.filter((p) => !verifiedIds.has(p.id)));
+    setProposals((prev) => {
+      const remaining = prev.filter((p) => !verifiedIds.has(p.id));
+      if (isBatched && batchStateRef.current) {
+        const cur = batchStateRef.current;
+        const resolved = Array.from(new Set([...(cur.resolvedProposalIds || []), ...verifiedIds]));
+        const hasUnresolvedFailures = (cur.failedProductIds || []).length > 0;
+        const nextStatus = remaining.length === 0
+          ? (hasUnresolvedFailures ? "failed" : (cur.batchIndex + 1 < totalBatches ? "ready_for_next" : "completed"))
+          : cur.status;
+        updateBatchState({
+          ...cur,
+          status: nextStatus,
+          resolvedProposalIds: resolved,
+          activeJobId: nextStatus === "awaiting_approval" ? cur.activeJobId : null,
+        });
+        if (nextStatus !== "awaiting_approval") clearSavedJob();
+      }
+      return remaining;
+    });
     setSelected(new Set());
     const { verified, verification_required: needsCheck, failed } = data.summary;
     setNotice({
@@ -311,8 +509,9 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
     };
   }, [groups]);
 
-  const generate = async () => {
+  const runBatch = async (targetProducts, batchIndex = 0, { isRetry = false, resetProcessed = false, retryFieldsByProduct = null } = {}) => {
     if (generatingRef.current) return;
+    if (isBatched && !isRetry && proposals.length > 0) return;
     generatingRef.current = true;
     try {
       abortRef.current?.abort();
@@ -328,12 +527,35 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
       setJobId(null);
       setJobProgress(null);
 
-      const selectedProductFields = includeProducts ? expandProductFields(productGroups) : [];
+      const targetIds = targetProducts.map((p) => p.id);
+      if (isBatched) {
+        const prev = resetProcessed ? null : batchStateRef.current;
+        updateBatchState({
+          collectionKey,
+          batchIndex,
+          totalBatches,
+          totalProducts: products.length,
+          status: "running",
+          processedProductIds: prev?.processedProductIds || [],
+          failedProductIds: isRetry ? (prev?.failedProductIds || []) : [],
+          resolvedProposalIds: isRetry ? (prev?.resolvedProposalIds || []) : [],
+          currentBatchProductIds: targetIds,
+          activeJobId: null,
+          isRetry,
+          retryFieldsByProduct: isRetry ? retryFieldsByProduct : null,
+        });
+      }
+
+      const rawSelectedProductFields = includeProducts ? expandProductFields(productGroups) : [];
+      const retryFieldUnion = retryFieldsByProduct
+        ? Array.from(new Set(Object.values(retryFieldsByProduct).flat())).filter((f) => rawSelectedProductFields.includes(f))
+        : null;
+      const selectedProductFields = retryFieldUnion && retryFieldUnion.length ? retryFieldUnion : rawSelectedProductFields;
       const candidatesById = {};
       const isMissingCat = (p) => !p.category || !p.category.id || String(p.category.id).endsWith("/na") || String(p.category.name || "").trim().toLowerCase() === "uncategorized";
 
-      if (includeProducts && selectedProductFields.includes("category") && products.length > 0) {
-        const eligibleCatProducts = products.filter(isMissingCat);
+      if (includeProducts && selectedProductFields.includes("category") && targetProducts.length > 0) {
+        const eligibleCatProducts = targetProducts.filter(isMissingCat);
         if (eligibleCatProducts.length > 0) {
           setPreparing(true);
           setPrepareProgress({ done: 0, total: eligibleCatProducts.length });
@@ -401,7 +623,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
       const needDesc = selectedProductFields.includes("descriptionHtml") || selectedProductFields.includes("generateImage") || selectedProductFields.includes("category");
       const needAlt = selectedProductFields.includes("altText");
       const slimProducts = includeProducts
-        ? products.map((p) => ({
+        ? targetProducts.map((p) => ({
           id: p.id,
           title: p.title,
           handle: p.handle,
@@ -427,6 +649,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
+      const effectiveCollectionFields = (!isRetry && (!isBatched || batchIndex === 0)) ? [...collectionFields] : [];
       const payload = {
         clientRequestId,
         collectionIds: collections.map((c) => c.id),
@@ -436,9 +659,10 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
         })),
         products: slimProducts,
         candidatesById,
-        collectionFields: [...collectionFields],
+        collectionFields: effectiveCollectionFields,
         includeProducts,
         productFields: selectedProductFields,
+        ...(retryFieldsByProduct ? { retryFieldsByProduct } : {}),
         onlyMissing,
         fillWeak,
         instructions,
@@ -465,10 +689,16 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
         return;
       }
       if (startRes?.gatewayTimeout) {
+        if (isBatched && batchStateRef.current) {
+          updateBatchState({ ...batchStateRef.current, status: "failed", activeJobId: null });
+        }
         setNotice({ tone: "warning", title: "Could not start proposal job", text: "Request timed out while starting. Please try again." });
         return;
       }
       if (startRes?.error) {
+        if (isBatched && batchStateRef.current) {
+          updateBatchState({ ...batchStateRef.current, status: "failed", activeJobId: null });
+        }
         setNotice({ tone: "critical", title: "Could not start proposal job", text: startRes.error });
         return;
       }
@@ -477,17 +707,96 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
         if (storageKey && typeof window !== "undefined") {
           try { window.sessionStorage.setItem(storageKey, startRes.jobId); } catch { }
         }
+        if (isBatched && batchStateRef.current) {
+          updateBatchState({ ...batchStateRef.current, activeJobId: startRes.jobId });
+        }
         setJobId(startRes.jobId);
         setJobProgress({
           totalCollections: collections.length,
           completedCollections: 0,
-          totalProducts: includeProducts ? products.length : 0,
+          totalProducts: includeProducts ? targetProducts.length : 0,
           completedProducts: 0,
           currentCollection: "",
         });
       }
     } finally {
       generatingRef.current = false;
+    }
+  };
+
+  const generate = async () => {
+    if (isBatched && proposals.length > 0) return;
+    const firstBatch = isBatched ? products.slice(0, batchSize) : products;
+    await runBatch(firstBatch, 0, { isRetry: false, resetProcessed: true });
+  };
+
+  const nextBatch = async () => {
+    if (!isBatched || proposals.length > 0 || proposing || applying) return;
+    const cur = batchStateRef.current;
+    const nextIdx = (cur?.batchIndex ?? 0) + 1;
+    if (nextIdx >= totalBatches) return;
+    const processedSet = new Set(cur?.processedProductIds || []);
+    const slice = products
+      .slice(nextIdx * batchSize, (nextIdx + 1) * batchSize)
+      .filter((p) => !processedSet.has(p.id));
+    if (!slice.length) {
+      const nextStatus = nextIdx + 1 < totalBatches ? "ready_for_next" : "completed";
+      updateBatchState({ ...cur, batchIndex: nextIdx, status: nextStatus, activeJobId: null });
+      return;
+    }
+    await runBatch(slice, nextIdx, { isRetry: false });
+  };
+
+  const retryCurrentBatch = async () => {
+    if (!isBatched || proposing || applying) return;
+    const cur = batchStateRef.current;
+    const idx = cur?.batchIndex ?? 0;
+    const processedSet = new Set(cur?.processedProductIds || []);
+    const slice = products
+      .slice(idx * batchSize, (idx + 1) * batchSize)
+      .filter((p) => !processedSet.has(p.id));
+    if (!slice.length) return;
+    await runBatch(slice, idx, { isRetry: false });
+  };
+
+  const categoryFailedIds = useMemo(
+    () => Object.entries(failedRetryState.failedFieldsByProduct || {})
+      .filter(([, fields]) => Array.isArray(fields) && fields.includes("category"))
+      .map(([pid]) => pid),
+    [failedRetryState],
+  );
+
+  const retryCategoryFailed = async () => {
+    if (!categoryFailedIds.length || proposing || applying) return;
+    const catSet = new Set(categoryFailedIds);
+    const catProducts = products.filter((p) => catSet.has(p.id));
+    if (!catProducts.length) return;
+    const retryFieldsByProduct = Object.fromEntries(catProducts.map((p) => [p.id, ["category"]]));
+    await runBatch(catProducts, batchStateRef.current?.batchIndex ?? 0, { isRetry: true, retryFieldsByProduct });
+  };
+
+  const retryFailed = async () => {
+    const failedIds = (failedRetryRef.current?.failedProductIds?.length
+      ? failedRetryRef.current.failedProductIds
+      : batchStateRef.current?.failedProductIds) || [];
+    if (!failedIds.length || proposing || applying) return;
+    const failedSet = new Set(failedIds);
+    const failedProducts = products.filter((p) => failedSet.has(p.id));
+    if (!failedProducts.length) return;
+    const fieldsByProduct = failedRetryRef.current?.failedFieldsByProduct || {};
+    const retryFieldsByProduct = Object.keys(fieldsByProduct).length ? fieldsByProduct : null;
+    await runBatch(failedProducts, batchStateRef.current?.batchIndex ?? 0, { isRetry: true, retryFieldsByProduct });
+  };
+
+  const discardProposals = () => {
+    setProposals([]);
+    setSelected(new Set());
+    if (isBatched && batchStateRef.current) {
+      const cur = batchStateRef.current;
+      const hasUnresolvedFailures = (cur.failedProductIds || []).length > 0;
+      const nextStatus = hasUnresolvedFailures ? "failed" : (cur.batchIndex + 1 < totalBatches ? "ready_for_next" : "completed");
+      updateBatchState({ ...cur, status: nextStatus, activeJobId: null });
+      clearSavedJob();
     }
   };
 
@@ -583,11 +892,69 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
             autoComplete="off"
             maxLength={1000}
           />
-          <InlineStack>
-            <Button variant="primary" loading={proposing} disabled={nothingChosen || applying} onClick={generate}>
-              Generate proposals
-            </Button>
+          <InlineStack gap="200">
+            {proposing ? (
+              <Button variant="primary" loading disabled>
+                {isBatched
+                  ? `Running batch ${(batchState?.batchIndex ?? 0) + 1} of ${totalBatches}...`
+                  : "Generating proposals..."}
+              </Button>
+            ) : !isBatched ? (
+              <Button variant="primary" disabled={nothingChosen || applying} onClick={generate}>
+                Generate proposals
+              </Button>
+            ) : !batchState ? (
+              <Button variant="primary" disabled={nothingChosen || applying} onClick={generate}>
+                {`Generate batch 1 of ${totalBatches}`}
+              </Button>
+            ) : batchState.status === "ready_for_next" && (batchState.batchIndex ?? 0) + 1 < totalBatches ? (
+              <Button variant="primary" disabled={applying || proposals.length > 0} onClick={nextBatch}>
+                {`Continue to batch ${batchState.batchIndex + 2} of ${totalBatches}`}
+              </Button>
+            ) : batchState.status === "failed" ? (
+              <Button variant="primary" disabled={applying} onClick={retryCurrentBatch}>
+                {`Retry batch ${batchState.batchIndex + 1}`}
+              </Button>
+            ) : null}
+            {!proposing && (failedRetryState.failedProductIds.length > 0 || (batchState?.failedProductIds?.length || 0) > 0) ? (
+              <Button disabled={proposing || applying} onClick={retryFailed}>
+                {`Retry ${failedRetryState.failedProductIds.length || batchState?.failedProductIds?.length || 0} failed product(s)`}
+              </Button>
+            ) : null}
           </InlineStack>
+          {!proposing && isBatched && batchState && !["running", "awaiting_approval", "failed"].includes(batchState.status) && !(batchState.status === "ready_for_next" && (batchState.batchIndex ?? 0) + 1 < totalBatches) ? (
+            <Button onClick={() => updateBatchState(null)}>Start new run</Button>
+          ) : null}
+          {isBatched && batchState ? (() => {
+            const bIdx = batchState.batchIndex ?? 0;
+            const startNum = bIdx * batchSize + 1;
+            const endNum = Math.min((bIdx + 1) * batchSize, products.length);
+            const remainingProducts = Math.max(0, products.length - endNum);
+            const hasBatchFailures = (batchState.failedProductIds?.length || 0) > 0 || failedRetryState.failedProductIds.length > 0;
+            const statusText = batchState.status === "running"
+              ? "Batch running"
+              : batchState.status === "awaiting_approval"
+                ? (hasBatchFailures
+                  ? "Batch partially completed — Waiting for approval and failed-product retry"
+                  : "Batch completed - Waiting for approval")
+                : batchState.status === "ready_for_next"
+                  ? "Batch completed - Ready for next batch"
+                  : batchState.status === "failed"
+                    ? "Batch failed"
+                    : "All batches completed";
+            return (
+              <BlockStack gap="100">
+                <InlineStack gap="200" wrap>
+                  <Badge tone="info">{`Batch ${bIdx + 1} of ${totalBatches}`}</Badge>
+                  <Badge>{`Products ${startNum}-${endNum} of ${products.length}`}</Badge>
+                  <Badge tone={batchState.status === "failed" ? "critical" : batchState.status === "awaiting_approval" ? "attention" : "success"}>
+                    {statusText}
+                  </Badge>
+                  {remainingProducts > 0 ? <Badge>{`Products remaining: ${remainingProducts}`}</Badge> : null}
+                </InlineStack>
+              </BlockStack>
+            );
+          })() : null}
           {preparing && prepareProgress ? (
             <BlockStack gap="150">
               <ProgressBar
@@ -627,43 +994,86 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
         </BlockStack>
       </Card>
 
-      {categorySkipInfo ? (
-        <Banner
-          tone="warning"
-          title={`Category lookup was partly skipped for ${categorySkipInfo.count} product(s) - the backend will check them itself`}
-          onDismiss={() => setCategorySkipInfo(null)}
-        >
-          <BlockStack gap="150">
-            <Button variant="plain" onClick={() => setSkipDetailOpen((v) => !v)}>
-              {skipDetailOpen ? "Hide details" : "Show details"}
-            </Button>
-            <Collapsible open={skipDetailOpen} id="category-skip-details">
-              <Text as="p" variant="bodySm" tone="subdued">{categorySkipInfo.detail}</Text>
-            </Collapsible>
-          </BlockStack>
-        </Banner>
-      ) : null}
-      {needsCategoryRetry ? (
-        <Banner
-          tone="warning"
-          title="Some products still had category lookup errors"
-          action={{ content: "Retry category check", onAction: generate }}
-          onDismiss={() => setNeedsCategoryRetry(false)}
-        />
-      ) : null}
-      {auditSummary ? (
-        <Card>
-          <InlineStack gap="200" wrap>
-            <Badge>{`Unique products: ${auditSummary.totalUniqueProducts ?? 0}`}</Badge>
-            <Badge>{`Memberships: ${auditSummary.totalCollectionMemberships ?? 0}`}</Badge>
-            <Badge tone="info">{`Proposals: ${auditSummary.totalProposalsGenerated ?? proposals.length}`}</Badge>
-            <Badge tone="success">{`Already complete: ${auditSummary.alreadyCompleteCount ?? 0}`}</Badge>
-            {auditSummary.failedCount ? <Badge tone="critical">{`Failed: ${auditSummary.failedCount}`}</Badge> : null}
-          </InlineStack>
-        </Card>
-      ) : null}
+      {auditSummary ? (() => {
+        const completedCount = auditSummary.completedCount ?? 0;
+        const alreadyCompleteCount = auditSummary.alreadyCompleteCount ?? 0;
+        const partialCount = auditSummary.partialCount ?? 0;
+        const failedCount = auditSummary.failedCount ?? 0;
+        const unresolvedCount = auditSummary.unresolvedFailureCount ?? (failedCount + partialCount);
+        return (
+          <Card>
+            <InlineStack gap="200" wrap>
+              <Badge>{`Unique products: ${auditSummary.totalUniqueProducts ?? 0}`}</Badge>
+              <Badge>{`Memberships: ${auditSummary.totalCollectionMemberships ?? 0}`}</Badge>
+              <Badge tone="info">{`Proposals: ${auditSummary.totalProposalsGenerated ?? proposals.length}`}</Badge>
+              {completedCount > 0 ? <Badge tone="success">{`Completed: ${completedCount}`}</Badge> : null}
+              <Badge tone="success">{`Already complete: ${alreadyCompleteCount}`}</Badge>
+              {partialCount > 0 ? <Badge tone="attention">{`Partial: ${partialCount}`}</Badge> : null}
+              {failedCount > 0 ? <Badge tone="critical">{`Failed: ${failedCount}`}</Badge> : null}
+              {unresolvedCount > 0 && (partialCount > 0 || unresolvedCount !== failedCount) ? (
+                <Badge tone="warning">{`Unresolved: ${unresolvedCount} (${failedCount} failed + ${partialCount} partial)`}</Badge>
+              ) : null}
+            </InlineStack>
+          </Card>
+        );
+      })() : null}
       {notice ? <Banner tone={notice.tone} title={notice.title} onDismiss={() => setNotice(null)}>{notice.text}</Banner> : null}
-      {warnings.map((w) => <Banner key={w} tone="info">{w}</Banner>)}
+      {(() => {
+        const isSkippedMsg = (w) =>
+          /\b(skipped|no safe title|left unchanged|already complete|already good|nothing to fix)\b/i.test(String(w || ""));
+        const isRealFailure = (w) =>
+          !isSkippedMsg(w) && /\b(fail|error|unable|timed out|timeout|unavailable|exception|429|500|502|503|504)\b/i.test(String(w || ""));
+        const realFailures = warnings.filter(isRealFailure);
+        const skippedNotices = warnings.filter((w) => !isRealFailure(w));
+        const hasRealFailureBanner = Boolean(realFailures.length || (needsCategoryRetry && categoryFailedIds.length) || categorySkipInfo);
+        const failureCountLabel = realFailures.length || categoryFailedIds.length || categorySkipInfo?.count || 0;
+        const retryHandler = needsCategoryRetry && categoryFailedIds.length && !realFailures.length ? retryCategoryFailed : retryFailed;
+        return (
+          <>
+            {hasRealFailureBanner && failureCountLabel > 0 ? (
+              <Banner
+                tone="critical"
+                title={`${failureCountLabel} item(s) encountered issues`}
+                action={{
+                  content: "Retry failed",
+                  disabled: proposing || applying,
+                  onAction: retryHandler,
+                }}
+              >
+                <BlockStack gap="150">
+                  <Button variant="plain" onClick={() => setFailureDetailsOpen((v) => !v)}>
+                    {failureDetailsOpen ? "Hide details" : "Show details"}
+                  </Button>
+                  <Collapsible open={failureDetailsOpen} id="collection-failure-details">
+                    <BlockStack gap="100">
+                      {categorySkipInfo?.detail ? (
+                        <Text as="p" variant="bodySm" tone="subdued">{categorySkipInfo.detail}</Text>
+                      ) : null}
+                      {realFailures.map((w) => (
+                        <Text key={w} as="p" variant="bodySm" tone="subdued">{w}</Text>
+                      ))}
+                    </BlockStack>
+                  </Collapsible>
+                </BlockStack>
+              </Banner>
+            ) : null}
+            {skippedNotices.length > 0 ? (
+              <Box>
+                <Button variant="plain" onClick={() => setSkippedNoticesOpen((v) => !v)}>
+                  {skippedNoticesOpen ? "Hide skipped details" : `View skipped details (${skippedNotices.length})`}
+                </Button>
+                <Collapsible open={skippedNoticesOpen} id="collection-skipped-notices">
+                  <BlockStack gap="150">
+                    {skippedNotices.map((w) => (
+                      <Text key={w} as="p" variant="bodySm" tone="subdued">{w}</Text>
+                    ))}
+                  </BlockStack>
+                </Collapsible>
+              </Box>
+            ) : null}
+          </>
+        );
+      })()}
 
       {proposals.length ? (
         <Card>
@@ -687,7 +1097,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
               onToggleAll={() => setSelected(selected.size === proposals.length ? new Set() : new Set(proposals.map((p) => p.id)))}
             />
             <InlineStack align="space-between">
-              <Button onClick={() => { setProposals([]); setSelected(new Set()); }}>Discard</Button>
+              <Button onClick={discardProposals}>Discard</Button>
               <Button variant="primary" loading={applying} disabled={!selected.size} onClick={() => setConfirmOpen(true)}>
                 {`Approve & apply ${selected.size} change(s)`}
               </Button>
@@ -717,6 +1127,97 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
       </Modal>
     </BlockStack>
   );
+}
+
+function extractFailedProductIds(data, batchIdSet) {
+  const ids = new Set();
+  for (const cs of data?.collectionStats || []) {
+    for (const fp of cs?.failedProducts || []) {
+      if (fp?.productId && (!batchIdSet?.size || batchIdSet.has(fp.productId))) {
+        ids.add(fp.productId);
+      }
+    }
+  }
+  for (const s of data?.statuses || []) {
+    const pid = s?.productId || s?.resourceId;
+    if ((s?.statusCode === "generation_failed" || s?.statusCode === "lookup_failed" || s?.statusCode === "partial") && pid) {
+      if (!batchIdSet?.size || batchIdSet.has(pid)) {
+        ids.add(pid);
+      }
+    }
+  }
+  return Array.from(ids);
+}
+
+function extractFailedFieldsByProduct(data, batchIdSet) {
+  const map = {};
+  const normalizeField = (f) => (f === "generatedImage" ? "generateImage" : f);
+  for (const cs of data?.collectionStats || []) {
+    for (const fp of cs?.failedProducts || []) {
+      const pid = fp?.productId;
+      if (pid && Array.isArray(fp?.failedFields) && fp.failedFields.length && (!batchIdSet?.size || batchIdSet.has(pid))) {
+        map[pid] = Array.from(new Set([...(map[pid] || []), ...fp.failedFields.map(normalizeField)]));
+      }
+    }
+  }
+  for (const s of data?.statuses || []) {
+    const pid = s?.productId || s?.resourceId;
+    if ((s?.statusCode === "generation_failed" || s?.statusCode === "lookup_failed" || s?.statusCode === "partial") && pid) {
+      if (!batchIdSet?.size || batchIdSet.has(pid)) {
+        const fields = Array.isArray(s?.failedFields) && s.failedFields.length
+          ? s.failedFields
+          : (s?.statusCode === "lookup_failed" ? ["category"] : []);
+        if (fields.length) {
+          map[pid] = Array.from(new Set([...(map[pid] || []), ...fields.map(normalizeField)]));
+        }
+      }
+    }
+  }
+  return map;
+}
+
+function mergeRetryFailureState(prevState, retriedIds, retriedFieldsByProduct, newFailedIds, newFailedFieldsMap, incomingProposals) {
+  const normalizeField = (f) => (f === "generatedImage" ? "generateImage" : f);
+  const retriedSet = new Set(retriedIds || []);
+  const prevMap = { ...(prevState?.failedFieldsByProduct || {}) };
+  const generatedByProduct = {};
+  for (const p of incomingProposals || []) {
+    if (p?.resourceId && p?.field) {
+      if (!generatedByProduct[p.resourceId]) generatedByProduct[p.resourceId] = new Set();
+      generatedByProduct[p.resourceId].add(normalizeField(p.field));
+    }
+  }
+
+  const nextMap = {};
+  for (const [pid, fields] of Object.entries(prevMap)) {
+    if (!retriedSet.has(pid)) {
+      if (Array.isArray(fields) && fields.length) nextMap[pid] = [...fields];
+      continue;
+    }
+    const attemptedRaw = retriedFieldsByProduct?.[pid];
+    const attempted = new Set(
+      (Array.isArray(attemptedRaw) && attemptedRaw.length ? attemptedRaw : (fields || [])).map(normalizeField),
+    );
+    const genSet = generatedByProduct[pid] || new Set();
+    const keptUnretried = (fields || [])
+      .map(normalizeField)
+      .filter((f) => !attempted.has(f) && !genSet.has(f));
+    const stillFailed = (newFailedFieldsMap?.[pid] || []).map(normalizeField);
+    const mergedFields = Array.from(new Set([...keptUnretried, ...stillFailed]));
+    if (mergedFields.length) {
+      nextMap[pid] = mergedFields;
+    }
+  }
+
+  for (const [pid, fields] of Object.entries(newFailedFieldsMap || {})) {
+    if (!retriedSet.has(pid) && Array.isArray(fields) && fields.length) {
+      nextMap[pid] = Array.from(new Set([...(nextMap[pid] || []), ...fields.map(normalizeField)]));
+    }
+  }
+
+  const prevIds = (prevState?.failedProductIds || []).filter((id) => !retriedSet.has(id) || Boolean(nextMap[id]?.length));
+  const mergedIds = Array.from(new Set([...prevIds, ...Object.keys(nextMap), ...(newFailedIds || [])]));
+  return { failedProductIds: mergedIds, failedFieldsByProduct: nextMap };
 }
 
 function safePayload(formData) {

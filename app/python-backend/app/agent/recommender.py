@@ -692,6 +692,27 @@ async def generate_product_suggestions(
         description = clean_description(
             str(result.get("description_suggestion") or "")
         )
+        from app.agent_guides.seo.qualifiers import detect_description_material_or_type_conflict
+        desc_conflicts = detect_description_material_or_type_conflict(description, product)
+        if desc_conflicts:
+            retry_prompt = (
+                f"{prompt}\n\n"
+                f"CRITICAL FACTUAL CONSTRAINT: Your previous description mentioned unverified material/stone/type "
+                f"word(s): {', '.join(desc_conflicts)}. Regenerate the JSON using ONLY the verified material, "
+                f"stone, and product type present in the Shopify product record ({product.get('title')!r})."
+            )
+            try:
+                retry_raw = await generate_gemini_text(retry_prompt)
+                retry_result = parse_ai_json(retry_raw)
+                if isinstance(retry_result, dict):
+                    retry_desc = clean_description(str(retry_result.get("description_suggestion") or ""))
+                    if not detect_description_material_or_type_conflict(retry_desc, product):
+                        description = retry_desc
+                        result = retry_result
+                    else:
+                        description = ""
+            except Exception:
+                description = ""
         validated_meta = validate_seo_and_title_fields(
             product,
             seo_title=result.get("seo_title_suggestion"),
@@ -861,6 +882,8 @@ async def prepare_description_proposal(
 
     if not isinstance(evidence, dict):
         evidence = {}
+
+    _seo_fail_reason = None
 
     # Determine which fields to target based on improvement_type
     effective_improvement = (improvement_type or "").strip().lower()
@@ -1225,7 +1248,8 @@ async def prepare_description_proposal(
                 and _re_seo.search(r"\btrend(?:ing|s)?\s+keywords?\b|\bkeyword\s+research\b", message, _re_seo.IGNORECASE)
             )
         seo_updates = {}
-        _seo_fail_reason = None  # unified-patch4
+        _seo_fail_reason = None
+        _seo_validation_failed = False  # unified-patch4
         _kw_mode = bool(
             (message and _re_seo.search(r"\bresearched\s+keywords?\b", message, _re_seo.IGNORECASE))
             or effective_improvement in {"combined", "all", "improve_all", "improve_all_issues"}
@@ -1251,6 +1275,8 @@ async def prepare_description_proposal(
                 if shopify_only_draft
                 else f"Reuses existing verified details ({len(seo_description)} chars) within optimal search length."
             )
+        _seo_fail_reason = None
+        _seo_validation_failed = False
         if (
             "seo" in fields_to_change
             and evidence.get("validation_status") != "insufficient_evidence"
@@ -1281,8 +1307,17 @@ async def prepare_description_proposal(
                     field_reasons.update(seo_res.get("field_reasons", {}))
                 if seo_res.get("seo_metadata"):
                     seo_metadata = seo_res["seo_metadata"]
-                if seo_res.get("validation_failed"):  # unified-patch4
+                if seo_res.get("validation_failed") or (not seo_res.get("is_updated") and seo_res.get("reason")):  # unified-patch4
                     _seo_fail_reason = seo_res.get("reason")
+                    _seo_validation_failed = bool(seo_res.get("validation_failed"))
+                if seo_res.get("missing_information"):
+                    _seo_missing_list = suggestions.get("missing_information")
+                    if not isinstance(_seo_missing_list, list):
+                        _seo_missing_list = []
+                        suggestions["missing_information"] = _seo_missing_list
+                    for _m_item in seo_res["missing_information"]:
+                        if _m_item and _m_item not in _seo_missing_list:
+                            _seo_missing_list.append(_m_item)
                 if seo_res.get("keyword_research"):
                     keyword_research = seo_res["keyword_research"]
             except Exception:
@@ -1494,12 +1529,53 @@ async def prepare_description_proposal(
             )
 
     is_image_only = effective_improvement == "image" or fields_to_change == {"media"}
-    has_extras_only = bool(fields_to_change & {"category", "alt_text"}) and not (fields_to_change - {"category", "alt_text"})
+    has_extras_only = bool(fields_to_change & {"media", "category", "alt_text"}) and not (fields_to_change - {"media", "category", "alt_text"})
     if not proposed_updates and not is_image_only and not has_extras_only:
-        raise ValueError(
-            "No safe field changes can be prepared from the available verified information. "
-            "Provide the missing product facts or approve external research."
+        _missing_info_list = [str(m).strip() for m in (suggestions.get("missing_information") or []) if str(m).strip()]
+        _exact_reason = _seo_fail_reason or (_missing_info_list[0] if _missing_info_list else None)
+        if "seo" in fields_to_change and _exact_reason:
+            import logging as _logging_no_upd
+            _logging_no_upd.getLogger("uvicorn.error").warning(
+                "No SEO proposal prepared for product %s (%s): %s",
+                product.get("id"),
+                product.get("title"),
+                _exact_reason,
+            )
+            _no_upd_status = "validation_failed" if _seo_validation_failed else "needs_information"
+            return {
+                "product_id": product["id"],
+                "product_title": product.get("title"),
+                "improvement_type": effective_improvement or "seo",
+                "target_fields": list(fields_to_change),
+                "current_values": current_values,
+                "proposed_updates": {},
+                "before_and_after": {},
+                "missing_information": _missing_info_list or [_exact_reason],
+                "explanations": already_good_explanations + (suggestions.get("explanations") or []),
+                "field_reasons": field_reasons,
+                "seo_metadata": seo_metadata or {},
+                "keyword_research": keyword_research or {},
+                "validation_failed": _seo_validation_failed,
+                "reason": _exact_reason,
+                "approval_status": _no_upd_status,
+                "lifecycle_status": _no_upd_status,
+                "status": "failed" if _seo_validation_failed else "needs_information",
+                "is_updated": False,
+            }
+        _missing_req = [
+            f_name for f_name, f_val in (
+                ("title", product.get("title")),
+                ("description", product.get("descriptionHtml")),
+                ("vendor", product.get("vendor")),
+                ("productType", product.get("productType")),
+            ) if not str(f_val or "").strip()
+        ]
+        _missing_detail = (
+            f"Missing product fields: {', '.join(_missing_req)}."
+            if _missing_req
+            else (_exact_reason or "No safe field changes can be prepared from the available verified information.")
         )
+        raise ValueError(_missing_detail)
 
     # Before-and-after comparison summary
     before_and_after = {}
@@ -1587,6 +1663,8 @@ async def prepare_description_proposal(
         "keyword_research": keyword_research or {},
         "requires_separate_approval": bool((seo_metadata or {}).get("requires_separate_approval")),
         "validation_warnings": (seo_metadata or {}).get("validation_warnings") or [],
+        "validation_failed": bool("seo" in fields_to_change and _seo_fail_reason and not proposed_updates),
+        "reason": _seo_fail_reason if ("seo" in fields_to_change and _seo_fail_reason and not proposed_updates) else None,
         "approval_status": "prompt_generated" if is_image_only else "pending",
         "lifecycle_status": "prompt_generated" if is_image_only else "pending",
     }

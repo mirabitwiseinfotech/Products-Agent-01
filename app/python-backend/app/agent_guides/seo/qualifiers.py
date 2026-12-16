@@ -7,6 +7,7 @@ signals are derived at runtime from the Shopify product record.
 
 from __future__ import annotations
 
+import difflib
 import re
 from typing import Any
 
@@ -27,12 +28,31 @@ _GENERIC_TRANSACTIONAL_WORDS = frozenset({
 # Generic marketing adjectives that do not count as ungrounded identity shifts.
 _GENERIC_MARKETING_WORDS = frozenset({
     "premium", "classic", "stylish", "quality", "new",
+    "collection", "collections", "design", "designs", "style", "styles",
+    "edition", "series", "range", "gift", "gifts", "official",
+    "authentic", "original", "genuine", "luxury", "elegant",
+    "modern", "traditional", "everyday",
 })
 
 _UNCERTAIN_COMPLETENESS_THRESHOLD = 0.40
 _MAX_HARD_QUALIFIERS_IN_TITLE = 3
 _MAX_METAFIELD_VALUE_LEN = 80
 _LATIN_WORD_RE = re.compile(r"[A-Za-z0-9]+")
+_TITLE_SPELLING_EQUIVALENTS = {
+    "neckless": "necklace",
+    "neckles": "necklace",
+}
+
+
+def _correct_title_spelling(term: str) -> str:
+    """Return corrected spelling for known title head-noun misspellings, preserving capitalization."""
+    t = (term or "").strip()
+    if not t:
+        return ""
+    repl = _TITLE_SPELLING_EQUIVALENTS.get(t.casefold())
+    if not repl:
+        return t
+    return repl.capitalize() if t[:1].isupper() else repl
 
 
 def _stem(token: str) -> str:
@@ -71,6 +91,37 @@ def _english_tokens(text: str) -> list[str]:
 
 def _token_stems(text: str) -> set[str]:
     return {_stem(t) for t in _english_tokens(text)}
+
+
+def _normalize_compact(text: str) -> str:
+    """Lowercase, strip spaces/hyphens/punctuation, and singularize."""
+    cleaned = re.sub(r"[^a-z0-9]+", "", (text or "").casefold())
+    return _stem(cleaned)
+
+
+def _normalized_spans_in_text(text: str, max_words: int = 3) -> set[str]:
+    """Return normalized compact 1..max_words contiguous spans from text."""
+    words = [w.casefold() for w in _LATIN_WORD_RE.findall(text or "") if w]
+    spans: set[str] = set()
+    for i in range(len(words)):
+        for n in range(1, max_words + 1):
+            if i + n <= len(words):
+                joined = "".join(words[i : i + n])
+                if joined:
+                    spans.add(_stem(joined))
+    return spans
+
+
+def text_contains_normalized_term(text: str, term: str) -> bool:
+    """Return True if text contains term after lowercase, strip spaces/hyphens/punct, and singularize."""
+    norm_term = _normalize_compact(term)
+    if not norm_term:
+        return False
+    if norm_term in _normalized_spans_in_text(text, max_words=3):
+        return True
+    if len(norm_term) >= 4 and norm_term in _normalize_compact(text):
+        return True
+    return False
 
 
 def build_product_identity_profile(
@@ -129,9 +180,15 @@ def build_product_identity_profile(
                     head_noun_term = part_tokens[-1]
                 class_tokens.add(part_tokens[-1].casefold())
 
-    if not product_type and not cat_segments and title_surf:
-        head_noun_term = title_surf[-1]
-        class_tokens.add(title_surf[-1].casefold())
+    inferred_product_type = ""
+    if not product_type and title_surf:
+        inferred_product_type = _correct_title_spelling(title_surf[-1])
+        if not cat_segments:
+            head_noun_term = inferred_product_type
+            class_tokens.add(inferred_product_type.casefold())
+        elif not head_noun_term:
+            head_noun_term = inferred_product_type
+            class_tokens.add(inferred_product_type.casefold())
 
     class_stems = {_stem(t) for t in class_tokens}
     brand_stems = _token_stems(vendor)
@@ -222,10 +279,22 @@ def build_product_identity_profile(
         completeness += 0.10
     evidence_completeness = round(min(1.0, completeness), 2)
 
+    title_head_noun_term = title_surf[-1] if title_surf else ""
+    product_type_head_noun_term = ""
+    if product_type:
+        pt_surf_all = _english_tokens(product_type)
+        if pt_surf_all:
+            product_type_head_noun_term = pt_surf_all[-1]
+    elif inferred_product_type:
+        product_type_head_noun_term = inferred_product_type
+
     return {
         "supported_language": True,
         "head_noun_term": head_noun_term,
         "head_noun_stem": _stem(head_noun_term) if head_noun_term else "",
+        "title_head_noun_term": title_head_noun_term,
+        "product_type_head_noun_term": product_type_head_noun_term,
+        "inferred_product_type": inferred_product_type,
         "title_stems": _token_stems(title),
         "class_tokens": class_tokens,
         "class_stems": class_stems,
@@ -250,16 +319,36 @@ def check_qualifiers_in_text(
         return {"errors": errors, "warnings": warnings}
 
     text_stems = _token_stems(text)
+    text_spans = _normalized_spans_in_text(text, max_words=3)
+    text_spans_2 = _normalized_spans_in_text(text, max_words=2)
     hard_count = 0
     for q in identity_profile.get("required_qualifiers") or []:
+        q_norm = _normalize_compact(q.get("term") or "")
+        from_title = "title" in (q.get("signals") or [])
+        equiv_norm = _normalize_compact(_TITLE_SPELLING_EQUIVALENTS.get(q_norm, "")) if from_title else ""
+        q_present = (
+            q["stem"] in text_stems
+            or (q_norm and q_norm in text_spans)
+            or (len(q_norm) >= 4 and q_norm in _normalize_compact(text))
+            or (
+                from_title
+                and (
+                    (equiv_norm and (equiv_norm in text_spans or equiv_norm in text_stems))
+                    or (
+                        len(q_norm) >= 4
+                        and any(difflib.SequenceMatcher(None, q_norm, sp).ratio() >= 0.8 for sp in text_spans_2)
+                    )
+                )
+            )
+        )
         if q.get("hard"):
             hard_count += 1
-            if q["stem"] not in text_stems:
+            if not q_present:
                 if hard_count <= _MAX_HARD_QUALIFIERS_IN_TITLE:
                     errors.append(f"Required qualifier '{q['term']}' is missing from {field_name}.")
                 else:
                     warnings.append(f"Additional qualifier '{q['term']}' is absent from {field_name}.")
-        elif q["stem"] not in text_stems:
+        elif not q_present:
             warnings.append(f"Optional qualifier '{q['term']}' is absent from {field_name}.")
     return {"errors": errors, "warnings": warnings}
 
@@ -282,6 +371,57 @@ def check_keyword_class_conflict(
     return f"Names product class without required qualifier(s): {missing_terms}"
 
 
+_SPECIFIC_MATERIAL_STONE_TYPE_WORDS = frozenset({
+    "diamond", "diamonds", "pearl", "pearls", "ruby", "rubies", "emerald", "emeralds",
+    "sapphire", "sapphires", "opal", "topaz", "garnet", "amethyst", "turquoise", "jade",
+    "onyx", "amber", "coral", "cubic", "zirconia", "moissanite", "rhinestone", "crystal",
+    "gold", "silver", "platinum", "titanium", "brass", "copper", "bronze", "steel",
+    "stainless", "sterling", "vermeil", "leather", "suede", "cotton", "silk", "wool",
+    "linen", "denim", "velvet", "polyester", "nylon", "cashmere", "wood", "wooden",
+    "ceramic", "porcelain", "glass", "bamboo", "acrylic", "silicone",
+    "ring", "rings", "earring", "earrings", "necklace", "necklaces", "bracelet", "bracelets",
+    "bangle", "bangles", "anklet", "anklets", "pendant", "pendants", "chain", "chains",
+    "choker", "chokers", "mangalsutra", "brooch", "stud", "studs", "hoop", "hoops",
+})
+
+
+def detect_description_material_or_type_conflict(
+    description_text: str,
+    product: dict[str, Any],
+) -> list[str]:
+    """Return sorted list of specific material/stone/product-type terms introduced in description_text that are absent from the product record."""
+    if not description_text:
+        return []
+    plain = re.sub(r"<[^>]+>", " ", str(description_text))
+    desc_tokens = {t.casefold() for t in _LATIN_WORD_RE.findall(plain)}
+
+    grounded_parts = [
+        str(product.get("title") or ""),
+        str(product.get("productType") or ""),
+        str(product.get("descriptionHtml") or ""),
+    ]
+    tags = product.get("tags")
+    if isinstance(tags, list):
+        grounded_parts.extend(str(t) for t in tags if t)
+    elif isinstance(tags, str):
+        grounded_parts.append(tags)
+    cat = product.get("category")
+    if isinstance(cat, dict):
+        grounded_parts.append(str(cat.get("fullName") or cat.get("name") or ""))
+    elif isinstance(cat, str):
+        grounded_parts.append(cat)
+
+    grounded_tokens = {t.casefold() for t in _LATIN_WORD_RE.findall(" ".join(grounded_parts))}
+    grounded_stems = {_stem(t) for t in grounded_tokens}
+
+    conflicts = []
+    for tok in sorted(desc_tokens):
+        if tok in _SPECIFIC_MATERIAL_STONE_TYPE_WORDS:
+            if tok not in grounded_tokens and _stem(tok) not in grounded_stems:
+                conflicts.append(tok)
+    return conflicts
+
+
 def detect_product_name_synonym_replacement(
     text: str,
     identity_profile: dict[str, Any],
@@ -291,15 +431,16 @@ def detect_product_name_synonym_replacement(
 
     text_stems = _token_stems(text)
     warnings: list[str] = []
+    ignored_stems = {_stem(w) for w in _GENERIC_TRANSACTIONAL_WORDS} | {_stem(w) for w in _GENERIC_MARKETING_WORDS}
     class_stems = identity_profile.get("class_stems") or set()
     title_qual_stems = (
         (identity_profile.get("title_stems") or set())
         - class_stems
         - (identity_profile.get("brand_stems") or set())
+        - ignored_stems
     )
     dropped_title = sorted(st for st in title_qual_stems if st not in text_stems)
 
-    ignored_stems = {_stem(w) for w in _GENERIC_TRANSACTIONAL_WORDS} | {_stem(w) for w in _GENERIC_MARKETING_WORDS}
     ungrounded_new = sorted(
         st for st in text_stems
         if st not in (identity_profile.get("allowed_stems") or set()) and st not in ignored_stems

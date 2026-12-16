@@ -86,7 +86,7 @@ def record_ai_usage(
 
     record = {
         "application_id": application_id or getattr(settings, "DEFAULT_APPLICATION_ID", "default"),
-        "shop_domain": normalized_store or getattr(settings, "SHOPIFY_STORE_DOMAIN", "global"),
+        "shop_domain": normalized_store or "unknown",
         "provider": p_lower,
         "model": model,
         "is_local": is_local,
@@ -107,6 +107,12 @@ def record_ai_usage(
 
     record.update(_credit_fields(record))  # credits-at-write
     record.update(_link_fields(record))
+    if not normalized_store:
+        logger.warning(
+            "record_ai_usage called without shop_domain; defaulting to 'unknown' (feature=%s, agent=%s)",
+            feature or "unknown",
+            record.get("agent_name") or "unknown",
+        )
 
     try:
         ai_usage_collection.insert_one(record)

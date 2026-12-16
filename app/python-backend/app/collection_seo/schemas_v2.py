@@ -1,5 +1,5 @@
 """Request models for the chat-pipeline collection endpoint (/collection-seo/propose-v2)."""
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -35,6 +35,7 @@ class ProposeRequestV2(BaseModel):
     collectionFields: List[str] = Field(default_factory=list)
     products: List[ProductInV2] = Field(default_factory=list)
     productFields: List[str] = Field(default_factory=list)
+    retryFieldsByProduct: Optional[Dict[str, List[str]]] = None
     onlyMissing: bool = True
     fillWeak: bool = True
     instructions: str = ""

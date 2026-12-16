@@ -73,6 +73,15 @@ function ProposalCardInner({
     return null
   }
 
+  const fieldChips = []
+  if (updates.seo) fieldChips.push('SEO')
+  if (updates.descriptionHtml || updates.description) fieldChips.push('description')
+  if (hasCategoryProposal || updates.category) fieldChips.push('category')
+  if (updates.tags) fieldChips.push('tags')
+  if (updates.title) fieldChips.push('title')
+  if (hasAltTextProposals || updates.alt_text) fieldChips.push('alt text')
+  if (generatedImage || updates.media) fieldChips.push('image')
+
   const isVerified =
     lifecycle === 'verified' ||
     genStatus === 'verified' ||
@@ -301,9 +310,9 @@ function ProposalCardInner({
                 Proposal ID: {proposal.proposal_id || taskId || 'Active Task'}
               </Text>
             </BlockStack>
-            {targetFields.length > 0 && (
-              <InlineStack gap="100">
-                {targetFields.map((field) => (
+            {fieldChips.length > 0 && (
+              <InlineStack gap="100" wrap>
+                {fieldChips.map((field) => (
                   <Badge key={field} tone="info">
                     {field}
                   </Badge>
@@ -313,6 +322,52 @@ function ProposalCardInner({
           </InlineStack>
 
           <Divider />
+
+          {/* Generated Product Image Preview (for combined Improve All Catalog Fields) */}
+          {(generatedImage || proposal.generated_image_error) && (
+            <Box background="bg-surface-secondary" padding="200" borderRadius="100">
+              <BlockStack gap="200">
+                <InlineStack align="space-between" blockAlign="center" wrap>
+                  <Text variant="headingXs" as="h4">
+                    Generated Product Image (Cloudflare FLUX)
+                  </Text>
+                  <Badge tone={generatedImage?.shopify_uploaded ? 'success' : 'attention'}>
+                    {generatedImage?.shopify_uploaded ? 'Uploaded to Shopify' : 'Pending Approval'}
+                  </Badge>
+                </InlineStack>
+                {proposal.generated_image_error && (
+                  <Banner tone="warning">
+                    <Text variant="bodySm">{proposal.generated_image_error}</Text>
+                  </Banner>
+                )}
+                {generatedImageUrl && !genPreviewUrl && !genPreviewError && (
+                  <InlineStack gap="200" blockAlign="center">
+                    <Spinner size="small" />
+                    <Text variant="bodyXs" tone="subdued">Loading generated image preview...</Text>
+                  </InlineStack>
+                )}
+                {genPreviewError && (
+                  <Banner tone="critical">
+                    <Text variant="bodySm">{genPreviewError}</Text>
+                  </Banner>
+                )}
+                {(genPreviewUrl || generatedImage?.shopify_image_url) && (
+                  <Box maxWidth="240px">
+                    <img
+                      src={genPreviewUrl || generatedImage.shopify_image_url}
+                      alt={generatedImage?.alt_text || proposal.product_title || 'Generated product image'}
+                      width="240"
+                    />
+                  </Box>
+                )}
+                {generatedImage?.alt_text && (
+                  <Text variant="bodyXs" tone="subdued">
+                    <strong>Alt Text:</strong> {generatedImage.alt_text}
+                  </Text>
+                )}
+              </BlockStack>
+            </Box>
+          )}
 
           {proposal.downgrade_message && (
             <Banner tone="info">
@@ -585,6 +640,19 @@ function ProposalCardInner({
                     </Badge>
                   </InlineStack>
                 </InlineStack>
+
+                {providersUsed.length > 0 && (
+                  <InlineStack gap="150" blockAlign="center" wrap>
+                    <Text variant="bodyXs" as="span" tone="subdued">
+                      Sources:
+                    </Text>
+                    {providersUsed.map((src) => (
+                      <Badge key={src} tone={src === 'Google Trends' ? 'success' : 'info'}>
+                        {src}
+                      </Badge>
+                    ))}
+                  </InlineStack>
+                )}
 
                 {primaryKeyword && (
                   <InlineStack gap="200" blockAlign="center" wrap>
@@ -958,52 +1026,6 @@ function ProposalCardInner({
             )
           })()}
 
-          {/* 5. Generated Product Image Preview (for combined Improve All Catalog Fields) */}
-          {(generatedImage || proposal.generated_image_error) && (
-            <Box background="bg-surface-secondary" padding="200" borderRadius="100">
-              <BlockStack gap="200">
-                <InlineStack align="space-between" blockAlign="center" wrap>
-                  <Text variant="headingXs" as="h4">
-                    Generated Product Image (Cloudflare FLUX)
-                  </Text>
-                  <Badge tone={generatedImage?.shopify_uploaded ? 'success' : 'attention'}>
-                    {generatedImage?.shopify_uploaded ? 'Uploaded to Shopify' : 'Pending Approval'}
-                  </Badge>
-                </InlineStack>
-                {proposal.generated_image_error && (
-                  <Banner tone="warning">
-                    <Text variant="bodySm">{proposal.generated_image_error}</Text>
-                  </Banner>
-                )}
-                {generatedImageUrl && !genPreviewUrl && !genPreviewError && (
-                  <InlineStack gap="200" blockAlign="center">
-                    <Spinner size="small" />
-                    <Text variant="bodyXs" tone="subdued">Loading generated image preview...</Text>
-                  </InlineStack>
-                )}
-                {genPreviewError && (
-                  <Banner tone="critical">
-                    <Text variant="bodySm">{genPreviewError}</Text>
-                  </Banner>
-                )}
-                {(genPreviewUrl || generatedImage?.shopify_image_url) && (
-                  <Box maxWidth="240px">
-                    <img
-                      src={genPreviewUrl || generatedImage.shopify_image_url}
-                      alt={generatedImage?.alt_text || proposal.product_title || 'Generated product image'}
-                      width="240"
-                    />
-                  </Box>
-                )}
-                {generatedImage?.alt_text && (
-                  <Text variant="bodyXs" tone="subdued">
-                    <strong>Alt Text:</strong> {generatedImage.alt_text}
-                  </Text>
-                )}
-              </BlockStack>
-            </Box>
-          )}
-
           {/* 6. Unified Fix All extras: Shopify category and image alt text (applied by the same approval) */}
           {(() => {
             const catProposedName =
@@ -1170,7 +1192,7 @@ function ProposalCardInner({
               <InlineStack gap="150" blockAlign="center" wrap={false}>
                 <X size={14} />
                 <Text variant="bodySm" as="span" tone="critical">
-                  Verification failed. Proposed changes could not be confirmed on live Shopify.
+                  {proposal.error || 'Verification failed. Proposed changes could not be confirmed on live Shopify.'}
                 </Text>
               </InlineStack>
             </Box>
@@ -1260,7 +1282,10 @@ export function ProposalCard(props) {
           const done = !mode ? true : mode === 'score' ? Boolean(score) : verified
           if (!done) retry()
         })
-        .catch(retry)
+        .catch((err) => {
+          if (err?.status === 404) return
+          retry()
+        })
     }
     attempt(0)
     return () => {

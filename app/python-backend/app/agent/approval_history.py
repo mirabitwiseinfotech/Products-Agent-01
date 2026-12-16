@@ -1,7 +1,8 @@
 import html
 import re
 
-from app.db.mongodb import proposal_collection
+from app.db.mongodb import database, proposal_collection
+from app.schemas.shopify_connection import normalize_shop_domain
 
 _PATTERN = re.compile(
     r"(approved|pushed|applied)\b.*\b(changes?|updates?|proposals?)"
@@ -110,15 +111,40 @@ def is_pending_proposals_question(message: str) -> bool:
     )
 
 
+def _extract_leaf_fields(doc: dict) -> list[str]:
+    proposed = doc.get("proposed_updates") or {}
+    if isinstance(proposed, dict) and proposed:
+        fields: list[str] = []
+        for k, v in proposed.items():
+            if k == "seo" and isinstance(v, dict) and v:
+                fields.extend(f"seo.{sub}" for sub in v.keys())
+            else:
+                fields.append(str(k))
+        return fields
+    if doc.get("target_fields"):
+        return [str(f) for f in doc.get("target_fields") if f]
+    if doc.get("mutation_fields"):
+        return [str(f) for f in doc.get("mutation_fields") if f]
+    return ["descriptionHtml"]
+
+
 def build_approved_changes_payload(
     collection,
     store: str,
     application_id: str | None = None,
+    *,
+    audit_collection=None,
+    bulk_job_collection=None,
 ) -> dict:
-    norm_store = str(store).strip().lower()
+    try:
+        norm_store = normalize_shop_domain(store)
+    except Exception:
+        norm_store = str(store).strip().lower()
+
     base_query: dict = {"store": norm_store}
-    if application_id is not None:
-        base_query["application_id"] = str(application_id).strip()
+    app_id_str = str(application_id).strip() if application_id is not None else None
+    if app_id_str is not None:
+        base_query["application_id"] = app_id_str
 
     approved_query = {
         **base_query,
@@ -133,15 +159,24 @@ def build_approved_changes_payload(
         "approval_status": "pending",
     }
 
+    rejected_query = {
+        **base_query,
+        "approval_status": {"$in": ["rejected", "declined"]},
+    }
+
     cursor = collection.find(approved_query)
     if hasattr(cursor, "sort"):
         cursor = cursor.sort([("updated_at", -1), ("created_at", -1)])
     approved_docs = list(cursor)
 
-    pending_cursor = collection.find(pending_query)
-    pending_docs = list(pending_cursor)
+    pending_docs = list(collection.find(pending_query))
+    rejected_docs = list(collection.find(rejected_query))
 
     rows = []
+    verified_product_ids: set[str] = set()
+    verified_product_fields: set[tuple[str, str]] = set()
+    failed_proposal_pids: set[str] = set()
+
     for doc in approved_docs:
         approval = str(doc.get("approval_status") or "").strip().lower()
         lifecycle = str(doc.get("lifecycle_status") or "").strip().lower()
@@ -180,6 +215,8 @@ def build_approved_changes_payload(
             status_label = doc.get("status_label") or "Failed"
             shopify_result = doc.get("shopify_result") or error_text or "Verification failed"
             verified = False
+            if doc.get("product_id"):
+                failed_proposal_pids.add(str(doc.get("product_id")))
         elif is_verification_required:
             status_label = doc.get("status_label") or "Verification required"
             shopify_result = doc.get("shopify_result") or error_text or "Verification required"
@@ -215,6 +252,12 @@ def build_approved_changes_payload(
             or "Product"
         )
         proposal_id = str(doc.get("_id") or doc.get("proposal_id") or "")
+        pid_key = str(doc.get("product_id") or proposal_id)
+
+        if verified:
+            verified_product_ids.add(pid_key)
+            for leaf in _extract_leaf_fields(doc):
+                verified_product_fields.add((pid_key, leaf))
 
         row = {
             "proposal_id": proposal_id,
@@ -230,23 +273,78 @@ def build_approved_changes_payload(
         }
         rows.append(row)
 
+    # B. Collection SEO (audit_history)
+    audit_coll = audit_collection if audit_collection is not None else database["audit_history"]
+    audit_docs = list(audit_coll.find({"record_type": "collection_optimization", "shop": norm_store}))
+    collection_approved = 0
+    collection_verified_applied = 0
+    collection_failed = 0
+    collection_verification_required = 0
+    verified_collection_ids: set[str] = set()
+
+    for adoc in audit_docs:
+        doc_app = adoc.get("application_id")
+        if doc_app and app_id_str is not None and str(doc_app).strip() != app_id_str:
+            continue
+        if str(adoc.get("approval_status") or "").strip().lower() == "approved":
+            collection_approved += 1
+        col_key = str(adoc.get("collection_id") or adoc.get("audit_id") or adoc.get("_id") or "")
+        col_has_verified = False
+        for item in (adoc.get("items") or []):
+            if not isinstance(item, dict):
+                continue
+            ist = str(item.get("status") or "").strip().lower()
+            if ist == "verified":
+                collection_verified_applied += 1
+                col_has_verified = True
+            elif ist == "failed":
+                collection_failed += 1
+            elif ist in ("verification_required", "unverified", "pending_verification"):
+                collection_verification_required += 1
+        if col_has_verified and col_key:
+            verified_collection_ids.add(col_key)
+
+    # C. Bulk job failures (bulk_jobs)
+    jobs_coll = bulk_job_collection if bulk_job_collection is not None else database["bulk_jobs"]
+    bulk_query: dict = {"store": norm_store}
+    if app_id_str is not None:
+        bulk_query["application_id"] = app_id_str
+    bulk_failed_pids: set[str] = set()
+    for jdoc in jobs_coll.find(bulk_query, {"failed_product_ids": 1}):
+        for fpid in (jdoc.get("failed_product_ids") or []):
+            if fpid:
+                bulk_failed_pids.add(str(fpid))
+    unrepresented_bulk_failures = bulk_failed_pids - failed_proposal_pids
+
     approved_count = len(rows)
     verified_count = sum(1 for r in rows if r["verified"] is True)
     unverified_count = sum(1 for r in rows if r["status_label"] == "Approved (not verified)")
-    failed_count = sum(1 for r in rows if r["status_label"] == "Failed")
-    verification_required_count = sum(1 for r in rows if r["status_label"] == "Verification required")
-    failed_or_verification_required_count = failed_count + verification_required_count
+    product_proposal_failed = sum(1 for r in rows if r["status_label"] == "Failed")
+    product_failed = product_proposal_failed + len(unrepresented_bulk_failures)
+    product_verification_required = sum(1 for r in rows if r["status_label"] == "Verification required")
+    verification_required_count = product_verification_required + collection_verification_required
+    failed_or_verification_required_count = product_failed + collection_failed + verification_required_count
     pending_count = len(pending_docs)
+    rejected_count = len(rejected_docs)
+    unique_products_updated = len(verified_product_ids)
+    unique_collections_updated = len(verified_collection_ids)
+    total_verified_field_updates = len(verified_product_fields) + collection_verified_applied
 
-    if approved_count > 0:
-        lines = [f"{approved_count} product proposal(s) have already been approved:"]
-        for r in rows[:10]:
-            lines.append(f"- {r['product_title']}: {r['status_label']} ({r['shopify_result']})")
-        if len(rows) > 10:
-            lines.append(f"... and {len(rows) - 10} more.")
+    if approved_count > 0 or collection_verified_applied > 0:
+        lines = []
+        if approved_count > 0:
+            lines.append(f"{approved_count} product proposal(s) have been approved ({unique_products_updated} unique product(s) verified):")
+            for r in rows[:10]:
+                lines.append(f"- {r['product_title']}: {r['status_label']} ({r['shopify_result']})")
+            if len(rows) > 10:
+                lines.append(f"... and {len(rows) - 10} more.")
+        if collection_verified_applied > 0:
+            lines.append(
+                f"Collection SEO: {collection_verified_applied} verified field update(s) across {unique_collections_updated} collection(s)."
+            )
         message_text = "\n".join(lines)
     else:
-        message_text = "No product changes have been approved or applied in Shopify yet."
+        message_text = "No product or collection changes have been approved or applied in Shopify yet."
 
     return {
         "task_type": "approved_changes_status",
@@ -254,16 +352,30 @@ def build_approved_changes_payload(
         "approved_count": approved_count,
         "verified_count": verified_count,
         "unverified_count": unverified_count,
-        "failed_count": failed_count,
+        "failed_count": product_failed + collection_failed,
         "verification_required_count": verification_required_count,
         "failed_or_verification_required_count": failed_or_verification_required_count,
         "pending_count": pending_count,
+        "rejected_count": rejected_count,
         "approval_summary": {
             "total_approved": approved_count,
             "verified_applied": verified_count,
             "approved_not_verified": unverified_count,
             "failed_or_verification_required": failed_or_verification_required_count,
             "pending_approval": pending_count,
+            "product_approved": approved_count,
+            "product_verified_applied": verified_count,
+            "product_pending": pending_count,
+            "product_rejected": rejected_count,
+            "product_failed": product_failed,
+            "collection_approved": collection_approved,
+            "collection_verified_applied": collection_verified_applied,
+            "collection_failed": collection_failed,
+            "collection_verification_required": collection_verification_required,
+            "total_verified_field_updates": total_verified_field_updates,
+            "unique_products_updated": unique_products_updated,
+            "unique_collections_updated": unique_collections_updated,
+            "verification_required_count": verification_required_count,
         },
         "approved_proposals": rows,
         "message": message_text,

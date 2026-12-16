@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { useFetcher } from "react-router";
 import {
   Badge, BlockStack, Banner, InlineStack, Select, Spinner, Text,
 } from "@shopify/polaris";
 import { ChartPie, Coins, Cpu, Inbox, Info } from "lucide-react";
 import DataCardTable from "../common/DataCardTable";
 import SectionTitle from "../common/SectionTitle";
+import { fetchUsageJson, getLastUsageEventTime, invalidateUsageCache } from "./usageClient";
 
 const nf = new Intl.NumberFormat("en-US");
 
@@ -44,63 +44,69 @@ function timeAgo(iso) {
 }
 
 export default function PlanUsageBreakdown({ currentPlanKey }) {
-  const fetcher = useFetcher();
   const [days, setDays] = useState("30");
   const [plan, setPlan] = useState("all");
-  const inFlightRef = useRef(false);
-  const pendingRef = useRef(false);
-  const loadRef = useRef(null);
+  const [state, setState] = useState({ data: null, loading: true });
+  const lastLoadedAtRef = useRef(0);
 
   useEffect(() => {
-    const load = () => {
-      if (inFlightRef.current) {
-        pendingRef.current = true;
-        return;
+    let cancelled = false;
+    const qs = new URLSearchParams({
+      days,
+      tz_offset: String(new Date().getTimezoneOffset()),
+    });
+    if (plan !== "all") qs.set("plan", plan);
+    const url = `/app/ai-usage-plans?${qs.toString()}`;
+
+    const run = async (force = false) => {
+      setState((prev) => ({ ...prev, loading: true }));
+      try {
+        const result = await fetchUsageJson(url, { force });
+        if (!cancelled) {
+          lastLoadedAtRef.current = Date.now();
+          setState({ data: result, loading: false });
+        }
+      } catch {
+        if (!cancelled) {
+          setState((prev) => ({
+            data: prev.data || { error: "Could not load plan usage. Please try again." },
+            loading: false,
+          }));
+        }
       }
-      inFlightRef.current = true;
-      const qs = new URLSearchParams({
-        days,
-        tz_offset: String(new Date().getTimezoneOffset()),
-      });
-      if (plan !== "all") qs.set("plan", plan);
-      fetcher.load(`/app/ai-usage-plans?${qs.toString()}`);
     };
-    loadRef.current = load;
-    load();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") load();
-    }, 60000);
+
+    run(false);
+
     const onVisibility = () => {
-      if (document.visibilityState === "visible") load();
+      if (document.visibilityState === "visible" && getLastUsageEventTime() > lastLoadedAtRef.current) {
+        invalidateUsageCache("/app/ai-usage-plans");
+        run(true);
+      }
     };
-    const onUsageUpdated = () => load();
+    const onUsageUpdated = () => {
+      invalidateUsageCache("/app/ai-usage-plans");
+      run(true);
+    };
     const onStorage = (e) => {
-      if (e.key === "ai_usage_last_updated") load();
+      if (e.key === "ai_usage_last_updated") {
+        invalidateUsageCache("/app/ai-usage-plans");
+        run(true);
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("ai-usage-updated", onUsageUpdated);
     window.addEventListener("storage", onStorage);
     return () => {
-      clearInterval(id);
+      cancelled = true;
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("ai-usage-updated", onUsageUpdated);
       window.removeEventListener("storage", onStorage);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days, plan]);
 
-  useEffect(() => {
-    if (fetcher.state === "idle" && inFlightRef.current) {
-      inFlightRef.current = false;
-      if (pendingRef.current) {
-        pendingRef.current = false;
-        loadRef.current?.();
-      }
-    }
-  }, [fetcher.state]);
-
-  const data = fetcher.data;
-  const loading = !data && fetcher.state !== "idle";
+  const data = state.data;
+  const loading = state.loading;
   const byPlan = data?.by_plan || [];
   const rows = data?.rows || [];
   const totals = data?.totals || {};
@@ -161,7 +167,7 @@ export default function PlanUsageBreakdown({ currentPlanKey }) {
             resourceName={{ singular: "plan", plural: "plans" }}
             columns={[
               { title: "Plan" },
-              { title: "Requests", numeric: true },
+              { title: "AI calls", numeric: true },
               { title: "Answers", numeric: true },
               { title: "Total tokens", numeric: true },
               { title: "Avg tokens per answer", numeric: true },
@@ -173,7 +179,7 @@ export default function PlanUsageBreakdown({ currentPlanKey }) {
             emptyContent={
               <InlineStack gap="200" blockAlign="center" wrap={false}>
                 <Inbox size={18} aria-hidden="true" />
-                <Text as="p" tone="subdued">No AI requests recorded for this selection yet.</Text>
+                <Text as="p" tone="subdued">No AI calls recorded for this selection yet.</Text>
               </InlineStack>
             }
           />
@@ -188,7 +194,7 @@ export default function PlanUsageBreakdown({ currentPlanKey }) {
                 { title: "Provider" },
                 { title: "Model" },
                 { title: "Key" },
-                { title: "Requests", numeric: true },
+                { title: "AI calls", numeric: true },
                 { title: "Prompt tokens", numeric: true },
                 { title: "Completion tokens", numeric: true },
                 { title: "Total tokens", numeric: true },

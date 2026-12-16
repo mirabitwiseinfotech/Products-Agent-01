@@ -257,32 +257,14 @@ async def agent_health():
 
 @router.get("/shopify/test")
 async def test_shopify(
-    application: dict = Depends(require_connection("catalog:read")),
-    x_shop_domain: str | None = Header(default=None, alias="X-Shop-Domain"),
-    shop: str | None = Query(default=None),
+    context: StoreContext = Depends(require_store_context("catalog:read", allow_legacy_fallback=True)),
 ):
     try:
-        target_shop = x_shop_domain or shop or application.get("shop_domain")
-        if not target_shop:
-            from app.repositories.shopify_connections import get_active_store
-            active_store_doc = get_active_store(application["application_id"])
-            if active_store_doc:
-                target_shop = active_store_doc.get("shop_domain")
-
-        if target_shop:
-            from app.schemas.shopify_connection import normalize_shop_domain
-            from app.shopify.client_factory import get_shopify_client_for_store
-            norm_shop = normalize_shop_domain(target_shop)
-            client = get_shopify_client_for_store(application["application_id"], norm_shop)
-            shop_info = await client.test_connection()
-        else:
-            shop_info = await shopify_client.test_connection()
-
+        shop_info = await context.shopify_client.test_connection()
         return {
             "connected": True,
             "shop": shop_info,
         }
-
     except Exception as exc:
         raise HTTPException(
             status_code=502,
@@ -581,7 +563,7 @@ async def list_proposals(
     resolved_store = normalize_shop_domain(context.shop_domain) if context.shop_domain else settings.SHOPIFY_STORE_DOMAIN
     query = {"store": resolved_store}
     if context.application_id:
-        query["application_id"] = context.application_id
+        query["application_id"] = {"$in": [context.application_id, None]}
     if product_id:
         query["product_id"] = product_id
     if task_id:
@@ -670,6 +652,14 @@ async def read_proposal(
         )
         return {"proposal": proposal}
     except ValueError as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Proposal detail 404 for id=%s store=%s app_id=%s: %s",
+            proposal_id,
+            context.shop_domain,
+            context.application_id,
+            exc,
+        )
         raise HTTPException(status_code=404, detail=str(exc))
 
 
@@ -681,23 +671,67 @@ async def approve_proposal(
 ):
     try:
         action_ctx = _validate_proposal_action(proposal_id, request, context=context)
-        if action_ctx:
-            result = await approve_description_proposal_bound(
+
+        # Check if this is an image-only / category-only / alt-text-only proposal (no proposed_updates)
+        _prop_rec = None
+        try:
+            _prop_rec = get_proposal_record(
                 proposal_id,
-                shopify_client=context.shopify_client,
                 shop_domain=context.shop_domain,
                 application_id=context.application_id,
+            )
+        except Exception:
+            _prop_rec = None
+
+        if isinstance(_prop_rec, dict) and not (_prop_rec.get("proposed_updates") or {}):
+            _gen_img = _prop_rec.get("generated_image")
+            _has_img = isinstance(_gen_img, dict) and bool(_gen_img.get("image_id"))
+            _has_cat = isinstance(_prop_rec.get("category_proposal"), dict) and bool(_prop_rec["category_proposal"].get("proposal_id"))
+            _has_alt = any(isinstance(a, dict) and bool(a.get("proposal_id")) for a in (_prop_rec.get("alt_text_proposals") or []))
+            if _has_img or _has_cat or _has_alt:
+                from app.db.mongodb import proposal_collection as _prop_coll
+                from app.agent.proposals.executor import apply_and_verify_proposal
+
+                _shared_res = await apply_and_verify_proposal(
+                    proposal_id,
+                    shopify_client=context.shopify_client,
+                    proposal_collection=_prop_coll,
+                    settings=settings,
+                    task_id=action_ctx.get("task_id"),
+                    product_id=action_ctx.get("product_id"),
+                    proposal_version=action_ctx.get("proposal_version"),
+                    approved_fields=action_ctx.get("approved_fields"),
+                    application_id=context.application_id,
+                    shop_domain=context.shop_domain,
+                )
+                _sync_proposal_task(proposal_id, _shared_res, task_id=action_ctx.get("task_id"))
+                return _shared_res
+
+        from app.db.mongodb import proposal_collection as _prop_coll
+        from app.agent.proposals.executor import apply_and_verify_proposal
+
+        if action_ctx:
+            result = await apply_and_verify_proposal(
+                proposal_id,
+                shopify_client=context.shopify_client,
+                proposal_collection=_prop_coll,
+                settings=settings,
+                application_id=context.application_id,
+                shop_domain=context.shop_domain,
                 confirm_identity_change=bool(request and request.confirm_identity_change),
                 **action_ctx,
             )
         else:
-            result = await approve_description_proposal(
+            result = await apply_and_verify_proposal(
                 proposal_id,
                 shopify_client=context.shopify_client,
-                shop_domain=context.shop_domain,
+                proposal_collection=_prop_coll,
+                settings=settings,
                 application_id=context.application_id,
+                shop_domain=context.shop_domain,
                 confirm_identity_change=bool(request and request.confirm_identity_change),
             )
+        _warnings_combined: list[str] = []
         try:
             from app.agent.proposals.image_apply import apply_generated_image_for_proposal
             _img_apply = await apply_generated_image_for_proposal(
@@ -705,8 +739,33 @@ async def approve_proposal(
             )
             if isinstance(_img_apply, dict) and isinstance(result, dict):
                 result = {**result, "image_result": _img_apply}
+                if _img_apply.get("shopify_uploaded") is False:
+                    _warnings_combined.append(_img_apply.get("upload_error") or "Image upload to Shopify failed.")
         except Exception:
             pass
+        try:
+            from app.agent.unified_extras import apply_extras_for_proposal_id, summarize_extras
+            _extras = await apply_extras_for_proposal_id(
+                proposal_id,
+                client=context.shopify_client,
+                store=context.shop_domain,
+                application_id=context.application_id,
+            )
+            if _extras and isinstance(result, dict):
+                result = {**result, "extras_result": _extras}
+                _extras_txt = summarize_extras(_extras)
+                if _extras_txt:
+                    result["message"] = (result.get("message") or "").rstrip() + f"\n\n{_extras_txt}"
+                _cat_r = _extras.get("category")
+                if isinstance(_cat_r, dict) and not _cat_r.get("verified"):
+                    _warnings_combined.append(_cat_r.get("message") or "Category update could not be verified on Shopify.")
+                for _alt_r in _extras.get("alt_text") or []:
+                    if isinstance(_alt_r, dict) and not _alt_r.get("verified"):
+                        _warnings_combined.append(_alt_r.get("message") or "Alt text update could not be verified on Shopify.")
+        except Exception:
+            pass
+        if _warnings_combined and isinstance(result, dict):
+            result["extras_warning"] = " ".join(_warnings_combined)
         _sync_proposal_task(
             proposal_id,
             result,

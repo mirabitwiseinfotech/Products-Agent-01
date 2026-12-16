@@ -25,16 +25,47 @@ def _get_default_collection():
     return proposal_collection
 
 
+def _client_for_connected_store(store):
+    """Build a Shopify client for any store that has an active connection."""
+    try:
+        from app.db.mongodb import database
+        from app.shopify.client_factory import get_shopify_client_for_store
+
+        conn = database["shopify_connections"].find_one(
+            {"shop_domain": store, "status": "active"},
+            {"application_id": 1},
+        )
+        if not conn or not conn.get("application_id"):
+            return None
+        return get_shopify_client_for_store(conn["application_id"], store)
+    except Exception:
+        return None
+
+
 def _resolve_client_and_store(client_arg=None, shop_domain=None):
-    client = client_arg if client_arg is not None else default_shopify_client
     if shop_domain:
         try:
             store = normalize_shop_domain(shop_domain)
         except ValueError:
             store = str(shop_domain).strip().lower()
     else:
-        store = getattr(client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN
-    return client, store
+        store = None
+
+    if client_arg is not None:
+        client = client_arg
+        if not store:
+            store = getattr(client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN
+        return client, store
+
+    if store and store != settings.SHOPIFY_STORE_DOMAIN.lower():
+        store_client = _client_for_connected_store(store)
+        if store_client is None:
+            raise ValueError(f"A store-specific Shopify client is required for '{store}'.")
+        return store_client, store
+
+    client = default_shopify_client
+    resolved_store = store or getattr(client, "shop_domain", None) or settings.SHOPIFY_STORE_DOMAIN
+    return client, resolved_store
 
 
 async def get_proposal_status(
@@ -251,7 +282,13 @@ def get_proposal_record(
         "store": store,
     }
     if application_id is not None:
-        query["application_id"] = str(application_id).strip()
+        clean_app_id = str(application_id).strip()
+        query["$or"] = [
+            {"application_id": clean_app_id},
+            {"application_id": None},
+            {"application_id": {"$exists": False}},
+            {"application_id": "default_app"},
+        ]
 
     proposal = collection.find_one(query)
     if not proposal:

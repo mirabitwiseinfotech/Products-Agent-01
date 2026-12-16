@@ -54,7 +54,7 @@ def _data(result: Any) -> dict[str, Any]:
 def _scope(store: str, application_id: str | None) -> dict[str, Any]:
     query: dict[str, Any] = {"store": store}
     if application_id:
-        query["application_id"] = application_id
+        query["application_id"] = {"$in": [application_id, None]}
     return query
 
 
@@ -94,7 +94,10 @@ def create_category_proposal(*, store, application_id, product_id, product_title
 
     cur = current_category if isinstance(current_category, dict) else {}
     doc = {
-        **base,
+        "store": store,
+        "application_id": application_id,
+        "product_id": product_id,
+        "kind": "category",
         "product_title": product_title,
         "status": "pending",
         "proposal_version": 1,

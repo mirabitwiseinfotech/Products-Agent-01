@@ -24,10 +24,27 @@ NEGATIVE_CONSTRAINTS = (
     "Negative instructions: No text, typography, watermarks, logos, brand badges, or decorative borders. "
     "No blurry details, distorted shapes, pixelation, or low resolution. "
     "No incorrect plant species, fictional cultivars, invented flowers on planters, or mismatched colors. "
-    "No clutter, unrelated objects, or invented accessories. "
+    "No clutter, unrelated objects, people, or invented accessories. "
     "No cartoon, illustration, painting, 3D-render or CGI look. "
-    "No duplicated products, floating or disembodied objects, exposed bare roots, or fake logos and labels."
+    "No duplicated products, floating objects, or fake logos and labels."
 )
+
+
+def build_safe_object_prompt(
+    title: str,
+    product_type: str = "",
+    category: str = "",
+) -> str:
+    """Build a short, strictly object-focused studio product photography prompt from verified fields."""
+    clean_title = " ".join(str(title or "Product").split()).strip() or "Product"
+    detail = " ".join(str(category or product_type or "").split()).strip()
+    subject = f"{clean_title} ({detail})" if detail else clean_title
+    return (
+        f"Clean commercial studio product photograph of {subject}, "
+        "isolated single product centered on a neutral seamless light studio background, "
+        "soft diffused studio lighting, realistic material texture and accurate proportions, "
+        "no people, no text, no watermarks, no unrelated objects."
+    )[:1000]
 
 
 def build_ecommerce_image_prompt(
@@ -93,7 +110,7 @@ def build_ecommerce_image_prompt(
                 )
             else:
                 prompt_parts.append(
-                    f"Subject: The authentic {title} displaying natural fleshy succulent foliage arranged in a compact rosette formation, "
+                    f"Subject: The authentic {title} displaying natural succulent foliage arranged in a compact rosette formation, "
                     f"healthy organic textures, clean details, and verified botanical plant proportions."
                 )
         elif is_pink_flower:

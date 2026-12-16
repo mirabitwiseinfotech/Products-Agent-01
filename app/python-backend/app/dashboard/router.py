@@ -24,7 +24,12 @@ _http = httpx.AsyncClient()
 
 
 def _client_for(shop: str) -> ShopifyGraphQL:
-    token = _store.access_token(shop) or config.DEV_ADMIN_TOKEN
+    token = _store.access_token(shop)
+    if not token and config.ALLOW_DEV_AUTH:
+        from app.core.config import settings
+
+        if shop.lower() == settings.SHOPIFY_STORE_DOMAIN.lower():
+            token = config.DEV_ADMIN_TOKEN
     if not token:
         raise HTTPException(404, f"No access token stored for {shop}")
     return ShopifyGraphQLAutoRefresh(shop, token, _http)

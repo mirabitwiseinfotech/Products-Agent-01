@@ -60,7 +60,7 @@ async def approve_description_proposal(
         "store": resolved_store,
     }
     if application_id:
-        proposal_filter["application_id"] = application_id
+        proposal_filter["application_id"] = {"$in": [application_id, None]}
     proposal = proposal_collection.find_one(proposal_filter)
     if not proposal:
         raise ValueError("Proposal not found.")
@@ -384,9 +384,18 @@ async def approve_description_proposal(
 
         update_started = True
 
+        mutation_updates = dict(proposed_updates)
+        if isinstance(mutation_updates.get("seo"), dict):
+            seo_payload = dict(mutation_updates["seo"])
+            if "title" not in seo_payload:
+                seo_payload["title"] = current_seo.get("title") or ""
+            if "description" not in seo_payload:
+                seo_payload["description"] = current_seo.get("description") or ""
+            mutation_updates["seo"] = seo_payload
+
         mutation_result = await shopify_client.update_product_fields(
             product_id=product_id,
-            updates=proposed_updates,
+            updates=mutation_updates,
             return_response=True,
         )
         mutation_product = mutation_result.get("product")
@@ -491,6 +500,17 @@ async def approve_description_proposal(
         except Exception:
             logging.getLogger("uvicorn.error").exception("Verified SEO score failed")
 
+        now_dt = datetime.now(timezone.utc)
+        is_below_threshold = bool(
+            isinstance(verified_score, dict)
+            and verified_score.get("is_weak")
+        )
+        final_app_status = "applied_below_threshold" if is_below_threshold else "approved"
+        final_life_status = "applied_below_threshold" if is_below_threshold else "verified"
+        failing_rubric_items = list((verified_score or {}).get("issues") or []) if is_below_threshold else []
+        scored_at = (verified_score or {}).get("scored_at") or now_dt.isoformat()
+        weak_seo_flag = bool((verified_score or {}).get("is_weak")) if isinstance(verified_score, dict) else None
+
         saved = proposal_collection.update_one(
             {
                 **proposal_filter,
@@ -498,18 +518,22 @@ async def approve_description_proposal(
             },
             {
                 "$set": {
-                    "approval_status": "approved",
-                    "lifecycle_status": "verified",
+                    "approval_status": final_app_status,
+                    "lifecycle_status": final_life_status,
                     "updated_product": saved_product,
-                    "verified_at": datetime.now(timezone.utc),
+                    "verified_at": now_dt,
                     "verification_result": "matched",
                     "verified_score": verified_score,
                     "previous_score": previous_score,
+                    "seo_score": (verified_score or {}).get("score"),
+                    "seo_scored_at": scored_at,
+                    **({"weak_seo": weak_seo_flag} if weak_seo_flag is not None else {}),
+                    "failing_rubric_items": failing_rubric_items,
                     "field_results": _compare_approved_fields(
                         saved_product,
                         proposed_updates,
                     ),
-                    "approved_at": datetime.now(timezone.utc),
+                    "approved_at": now_dt,
                     "proposal_version": proposal.get("proposal_version", 1),
                     "mutation_result": mutation_product,
                     "mutation_response": mutation_response,
@@ -526,10 +550,37 @@ async def approve_description_proposal(
                 "do not approve or update it again."
             )
 
+        # Save score, date, and weak flag on the product record if stored in MongoDB
+        if isinstance(verified_score, dict) and saved_product.get("id"):
+            try:
+                from app.db.mongodb import database
+                database["products"].update_one(
+                    {"id": saved_product["id"], **({"store": resolved_store} if resolved_store else {})},
+                    {
+                        "$set": {
+                            "seo_score": verified_score.get("score"),
+                            "seo_scored_at": scored_at,
+                            "weak_seo": weak_seo_flag,
+                        }
+                    },
+                )
+            except Exception:
+                pass
+
         # Invalidate/refresh cached audit records so that recent updates reflect immediately
         invalidate_audit_cache_for_product(saved_product, resolved_store)
+        try:
+            from app.dashboard.router import service as dashboard_service
+            if resolved_store:
+                dashboard_service.invalidate(resolved_store)
+        except Exception:
+            pass
 
-        message = "Approved product fields updated and verified in Shopify."
+        message = (
+            "Approved product fields updated and verified in Shopify (score still below 80)."
+            if is_below_threshold
+            else "Approved product fields updated and verified in Shopify."
+        )
         if mutation_user_errors or mutation_graphql_errors:
             message += (
                 " Shopify also returned mutation errors; they were saved, "
@@ -537,9 +588,10 @@ async def approve_description_proposal(
             )
         return {
             "message": message,
-            "approval_status": "approved",
-            "lifecycle_status": "verified",
+            "approval_status": final_app_status,
+            "lifecycle_status": final_life_status,
             "verified": True,
+            "failing_rubric_items": failing_rubric_items,
             "updated_fields": list(proposed_updates.keys()),
             "verified_score": verified_score,
             "previous_score": previous_score,
@@ -643,7 +695,7 @@ def reject_description_proposal(
         "store": resolved_store,
     }
     if application_id:
-        proposal_filter["application_id"] = application_id
+        proposal_filter["application_id"] = {"$in": [application_id, None]}
     proposal = proposal_collection.find_one(proposal_filter)
     if not proposal:
         raise ValueError("Proposal not found.")
@@ -692,3 +744,182 @@ def reject_description_proposal(
         "message": "Description proposal rejected.",
         "approval_status": "rejected",
     }
+
+
+async def apply_and_verify_proposal(
+    proposal_id: str,
+    *,
+    shopify_client,
+    proposal_collection,
+    settings,
+    task_id: str | None = None,
+    product_id: str | None = None,
+    proposal_version: int | None = None,
+    approved_fields: dict | None = None,
+    application_id: str | None = None,
+    shop_domain: str | None = None,
+    confirm_identity_change: bool = False,
+) -> dict[str, Any]:
+    """Shared apply-and-verify path for both Chat 'Approve All Eligible' and Sidebar 'Approve All & Push'."""
+    try:
+        object_id = ObjectId(proposal_id)
+    except (InvalidId, TypeError):
+        raise ValueError("Invalid proposal ID.")
+
+    resolved_store = _resolve_proposal_store(shop_domain, shopify_client, settings)
+    proposal_filter: dict[str, Any] = {"_id": object_id, "store": resolved_store}
+    if application_id:
+        proposal_filter["application_id"] = {"$in": [application_id, None]}
+    proposal = proposal_collection.find_one(proposal_filter)
+    if not proposal:
+        raise ValueError("Proposal not found.")
+
+    proposed_updates = proposal.get("proposed_updates") or {}
+    gen_img = proposal.get("generated_image")
+    has_img = isinstance(gen_img, dict) and bool(gen_img.get("image_id"))
+    cat_prop = proposal.get("category_proposal")
+    has_cat = isinstance(cat_prop, dict) and bool(cat_prop.get("proposal_id"))
+    alt_props = proposal.get("alt_text_proposals") or []
+    has_alt = any(isinstance(a, dict) and bool(a.get("proposal_id")) for a in alt_props)
+
+    if not proposed_updates and (has_img or has_cat or has_alt):
+        _validate_proposal_action_context(
+            proposal,
+            proposal_id,
+            task_id=task_id,
+            product_id=product_id,
+            proposal_version=proposal_version,
+            approved_fields=approved_fields,
+        )
+        if (
+            proposal.get("approval_status") == "approved"
+            and proposal_lifecycle_status(proposal) == "verified"
+        ):
+            return {
+                "message": "This proposal was already approved and verified.",
+                "approval_status": "approved",
+                "lifecycle_status": "verified",
+                "verified": True,
+                "idempotent": True,
+                "image_only": has_img and not (has_cat or has_alt),
+                **({"generated_image": gen_img} if has_img else {}),
+            }
+
+        from app.agent.proposals.image_apply import apply_generated_image_for_proposal
+        from app.agent.unified_extras import apply_extras_for_proposal_id, summarize_extras
+
+        _img_apply = None
+        _img_ok = True
+        if has_img:
+            _img_apply = await apply_generated_image_for_proposal(
+                proposal_id,
+                shopify_client=shopify_client,
+                shop_domain=resolved_store,
+                application_id=application_id,
+            )
+            _img_ok = isinstance(_img_apply, dict) and _img_apply.get("shopify_uploaded") is True
+
+        _extras = None
+        _cat_ok = True
+        _alt_ok = True
+        if has_cat or has_alt:
+            try:
+                _extras = await apply_extras_for_proposal_id(
+                    proposal_id,
+                    client=shopify_client,
+                    store=resolved_store,
+                    application_id=application_id,
+                )
+                _cat_ok = (not has_cat) or bool(((_extras or {}).get("category") or {}).get("verified") is True)
+                _alt_list = (_extras or {}).get("alt_text") or []
+                _alt_ok = (not has_alt) or (bool(_alt_list) and all(a.get("verified") is True for a in _alt_list))
+            except Exception as exc:
+                _extras = (
+                    {"category": {"status": "failed", "verified": False, "message": str(exc)}}
+                    if has_cat
+                    else {"alt_text": [{"status": "failed", "verified": False, "message": str(exc)}]}
+                )
+                _cat_ok = not has_cat
+                _alt_ok = not has_alt
+
+        _all_ok = _img_ok and _cat_ok and _alt_ok
+        _warnings: list[str] = []
+        if not _img_ok:
+            _warnings.append(
+                (_img_apply.get("upload_error") if isinstance(_img_apply, dict) else None)
+                or "Image upload to Shopify failed."
+            )
+        if not _cat_ok:
+            _warnings.append(((_extras or {}).get("category") or {}).get("message") or "Category update could not be verified on Shopify.")
+        if not _alt_ok:
+            _alt_errs = [a.get("message") for a in ((_extras or {}).get("alt_text") or []) if not a.get("verified") and a.get("message")]
+            _warnings.append(" ".join(_alt_errs) if _alt_errs else "Alt text update could not be verified on Shopify.")
+
+        _set_doc: dict[str, Any] = {}
+        if _extras:
+            _set_doc["extras_result"] = _extras
+        if _all_ok:
+            _set_doc.update({
+                "approval_status": "approved",
+                "lifecycle_status": "verified",
+                "status": "verified",
+                "verified_at": datetime.now(timezone.utc),
+            })
+        if _set_doc:
+            proposal_collection.update_one({"_id": object_id}, {"$set": _set_doc})
+
+        _parts: list[str] = []
+        if has_img:
+            _parts.append("Image: verified on Shopify." if _img_ok else f"Image: verification failed ({_warnings[0]}).")
+        if _extras:
+            _extras_summary = summarize_extras(_extras)
+            if _extras_summary:
+                _parts.append(_extras_summary)
+
+        return {
+            "message": "\n".join(_parts) or "Changes processed.",
+            "approval_status": "approved" if _all_ok else "pending",
+            "lifecycle_status": "verified" if _all_ok else "pending",
+            "verified": _all_ok,
+            "image_only": has_img and not (has_cat or has_alt),
+            **({"generated_image": _img_apply} if isinstance(_img_apply, dict) else ({ "generated_image": gen_img } if has_img else {})),
+            **({"image_result": _img_apply} if isinstance(_img_apply, dict) else {}),
+            **({"extras_result": _extras} if _extras else {}),
+            **({"extras_warning": " ".join(_warnings)} if _warnings else {}),
+            **({"error": " ".join(_warnings)} if _warnings else {}),
+        }
+
+    # Text / combined proposal: if it also carries a generated_image and "media" in proposed_updates,
+    # apply/re-check via image_apply first so we never duplicate uploads and verifier gets media_id/URL.
+    if has_img and isinstance(proposed_updates, dict) and "media" in proposed_updates:
+        from app.agent.proposals.image_apply import apply_generated_image_for_proposal
+        _img_pre = await apply_generated_image_for_proposal(
+            proposal_id,
+            shopify_client=shopify_client,
+            shop_domain=resolved_store,
+            application_id=application_id,
+        )
+        if isinstance(_img_pre, dict) and _img_pre.get("shopify_uploaded") is True:
+            _media_upd = dict(proposed_updates["media"]) if isinstance(proposed_updates["media"], dict) else {}
+            if _img_pre.get("shopify_media_id"):
+                _media_upd["shopify_media_id"] = _img_pre["shopify_media_id"]
+            if _img_pre.get("shopify_image_url"):
+                _media_upd["url"] = _img_pre["shopify_image_url"]
+            proposed_updates = {**proposed_updates, "media": _media_upd}
+            proposal_collection.update_one({"_id": object_id}, {"$set": {"proposed_updates": proposed_updates}})
+            if approved_fields is not None and isinstance(approved_fields, dict) and "media" in approved_fields:
+                approved_fields = {**approved_fields, "media": _media_upd}
+
+    return await approve_description_proposal(
+        proposal_id,
+        shopify_client=shopify_client,
+        proposal_collection=proposal_collection,
+        settings=settings,
+        task_id=task_id,
+        product_id=product_id,
+        proposal_version=proposal_version,
+        approved_fields=approved_fields,
+        application_id=application_id,
+        shop_domain=shop_domain,
+        confirm_identity_change=confirm_identity_change,
+    )

@@ -78,18 +78,17 @@ def compute_verified_score(product: dict[str, Any], proposal: dict[str, Any]) ->
             return None
         meta = proposal.get("seo_metadata") if isinstance(proposal.get("seo_metadata"), dict) else {}
         kr = proposal.get("keyword_research") if isinstance(proposal.get("keyword_research"), dict) else {}
-        from app.agent_guides.seo.rubric import evaluate_proposal_seo
+        from app.agent_guides.seo.rubric import assess_seo_weakness, derive_primary_keyword
 
-        primary_kw = meta.get("primary_keyword") or kr.get("primary_keyword") or ""
+        primary_kw = meta.get("primary_keyword") or kr.get("primary_keyword") or derive_primary_keyword(product)
         supporting_kws = meta.get("supporting_keywords") or kr.get("supporting_keywords") or []
 
-        # proposed_updates=None -> score the real Shopify state exactly as read back
-        result = evaluate_proposal_seo(
+        weakness = assess_seo_weakness(
             product,
-            None,
             primary_keyword=primary_kw,
             supporting_keywords=supporting_kws,
         )
+        result = weakness["evaluation"]
         keyword_counts = compute_keyword_counts(
             product,
             None,
@@ -97,7 +96,11 @@ def compute_verified_score(product: dict[str, Any], proposal: dict[str, Any]) ->
             supporting_keywords=supporting_kws,
         )
         return {
-            "score": result["score"],
+            "score": weakness["score"],
+            "fixable_score": weakness.get("fixable_score", weakness["score"]),
+            "is_weak": bool(weakness["is_weak"]),
+            "issues": list(result.get("issues") or []),
+            "non_fixable_issues": list(weakness.get("non_fixable_issues") or []),
             "max": result["max"],
             "label": result["label"],
             "source": "shopify_readback",

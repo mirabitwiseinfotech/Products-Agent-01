@@ -71,6 +71,20 @@ async def handle_pending_proposal(
                     shopify_client=shopify_client,
                     message=message,
                 )
+                if batch_res.get("gated"):
+                    gate_msg = batch_res.get("gate_reason") or "Current batch must be approved, applied, and verified in Shopify before continuing to the next 10 products."
+                    gated_result = {
+                        **task_result,
+                        "message": gate_msg,
+                        **({"batch_gate": batch_res["batch_gate"]} if batch_res.get("batch_gate") else {}),
+                    }
+                    return save_response_fn(
+                        task_id,
+                        conversation_id,
+                        gate_msg,
+                        task_status,
+                        gated_result,
+                    )
                 job = batch_res.get("job") or {}
                 new_batch_proposals = batch_res.get("batch_proposals", [])
                 total_candidates = job.get("total_products", len(task_result.get("description_candidates", [])))
@@ -95,7 +109,7 @@ async def handle_pending_proposal(
                     batch_msg = (
                         f"Batch {job.get('batch_number', 1)} generated {len(new_batch_proposals)} proposals "
                         f"({current_idx} of {total_candidates} eligible products processed, {remaining} remaining). "
-                        "Review and approve eligible proposals below, or click Next 10 Products to continue."
+                        "Review and approve eligible proposals below, or click Next 10 Products to process the next batch."
                     )
                 else:
                     batch_msg = (
@@ -116,6 +130,8 @@ async def handle_pending_proposal(
                     "is_incomplete": remaining > 0,
                     "proposals_prepared": prep_count,
                     "approval_required": prep_count > 0,
+                    **({"batch_gate": batch_res["batch_gate"]} if batch_res.get("batch_gate") else {}),
+                    **({"progress_counts": batch_res["counts"]} if batch_res.get("counts") else {}),
                 }
                 transition_fn(
                     task_id=task_id,

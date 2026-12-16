@@ -1,5 +1,6 @@
 
 import html
+import logging
 import re
 
 from app.agent_guides.rules import is_meaningless_or_gibberish
@@ -56,7 +57,8 @@ def audit_product(product: dict) -> dict:
             })
 
     title = (product.get("title") or "").strip()
-    description = clean_text(product.get("descriptionHtml"))
+    description_text = clean_text(product.get("descriptionHtml") or product.get("description") or "")
+    description = description_text
     vendor = (product.get("vendor") or "").strip()
     product_type = (product.get("productType") or "").strip()
     tags = product.get("tags") or []
@@ -368,18 +370,57 @@ def audit_product(product: dict) -> dict:
         "Suggest relevant product attributes after identifying the product type.",
     )
 
-    # 14. SEO title
+    # 14 & 15. SEO title & description (shared Weak SEO rule)
+    from app.agent_guides.seo.rubric import assess_seo_weakness
+
+    seo_weakness = assess_seo_weakness(product)
     seo_title = (seo.get("title") or "").strip()
     is_seo_title_gib, seo_title_gib_reason = is_meaningless_or_gibberish(seo_title)
     seo_title_issue = None
-    if not seo_title:
-        seo_title_issue = "SEO title is missing."
-    elif is_seo_title_gib:
-        seo_title_issue = f"SEO title is meaningless or gibberish ({seo_title_gib_reason})."
-    elif len(seo_title) < 15:
-        seo_title_issue = f"SEO title is very short ({len(seo_title)} chars)."
-    elif len(seo_title) > 75:
-        seo_title_issue = f"SEO title is too long and may be truncated ({len(seo_title)} chars)."
+    if seo_weakness["is_weak"]:
+        if not seo_title:
+            seo_title_issue = "SEO title is missing."
+        elif is_seo_title_gib:
+            seo_title_issue = f"SEO title is meaningless or gibberish ({seo_title_gib_reason})."
+        elif len(seo_title) < 15:
+            seo_title_issue = f"SEO title is very short ({len(seo_title)} chars)."
+        elif len(seo_title) > 75:
+            seo_title_issue = f"SEO title is too long and may be truncated ({len(seo_title)} chars)."
+
+    seo_description = (seo.get("description") or "").strip()
+    is_seo_desc_gib, seo_desc_gib_reason = is_meaningless_or_gibberish(seo_description)
+    seo_desc_issue = None
+    if seo_weakness["is_weak"]:
+        if not seo_description:
+            seo_desc_issue = "SEO description is missing."
+        elif is_seo_desc_gib:
+            seo_desc_issue = f"SEO description is meaningless or gibberish ({seo_desc_gib_reason})."
+        elif len(seo_description) < 50:
+            seo_desc_issue = f"SEO description is very short ({len(seo_description)} chars)."
+        elif len(seo_description) > 165:
+            seo_desc_issue = f"SEO description is too long and may be truncated ({len(seo_description)} chars)."
+
+    if seo_weakness["is_weak"] and seo_title_issue is None and seo_desc_issue is None:
+        seo_reasons = seo_weakness.get("reasons") or []
+        seo_title_issue = " ".join(seo_reasons) if seo_reasons else (seo_weakness.get("reason") or "SEO needs improvement.")
+
+    seo_improvable = True
+    seo_no_improvement_reason = None
+    if seo_weakness["is_weak"]:
+        _missing_seo_inputs = [
+            f_name for f_name, f_val in (
+                ("title", title),
+                ("description", description_text),
+                ("vendor", str(product.get("vendor") or "").strip()),
+                ("productType", str(product.get("productType") or "").strip()),
+            ) if not f_val
+        ]
+        if not title:
+            seo_improvable = False
+            seo_no_improvement_reason = "missing required field: title"
+        elif not has_desc and not str(product.get("vendor") or "").strip() and not str(product.get("productType") or "").strip():
+            seo_improvable = False
+            seo_no_improvement_reason = f"missing {', '.join(_missing_seo_inputs)}"
 
     add_field(
         "seo_title",
@@ -387,19 +428,6 @@ def audit_product(product: dict) -> dict:
         seo_title_issue,
         "Generate an SEO title using verified product facts.",
     )
-
-    # 15. SEO description
-    seo_description = (seo.get("description") or "").strip()
-    is_seo_desc_gib, seo_desc_gib_reason = is_meaningless_or_gibberish(seo_description)
-    seo_desc_issue = None
-    if not seo_description:
-        seo_desc_issue = "SEO description is missing."
-    elif is_seo_desc_gib:
-        seo_desc_issue = f"SEO description is meaningless or gibberish ({seo_desc_gib_reason})."
-    elif len(seo_description) < 50:
-        seo_desc_issue = f"SEO description is very short ({len(seo_description)} chars)."
-    elif len(seo_description) > 165:
-        seo_desc_issue = f"SEO description is too long and may be truncated ({len(seo_description)} chars)."
 
     add_field(
         "seo_description",
@@ -436,16 +464,25 @@ def audit_product(product: dict) -> dict:
         "has_images": has_images,
         "images_count": image_count,
         "images_missing": images_missing,
+        "seo_score": seo_weakness["score"],
+        "weak_seo": seo_weakness["is_weak"],
+        "seo_improvable": seo_improvable,
+        "seo_no_improvement_reason": seo_no_improvement_reason,
+        "needs_info": bool(seo_weakness["is_weak"] and not seo_improvable),
         "fields": fields,
         "issues": issues,
     }
 
 
 def audit_products(products: list) -> dict:
-    results = [
-        audit_product(product)
-        for product in products
-    ]
+    results = []
+    _logger = logging.getLogger(__name__)
+    for product in products:
+        try:
+            results.append(audit_product(product))
+        except Exception as exc:
+            pid = product.get("id") if isinstance(product, dict) else None
+            _logger.exception("Failed to audit product %s: %s", pid, exc)
 
     return {
         "total_products": len(results),

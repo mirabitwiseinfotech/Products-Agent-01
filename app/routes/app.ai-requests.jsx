@@ -3,14 +3,9 @@ import { getBillingState } from "../src/services/billing.server";
 import { BYO_GEMINI_PLAN_KEYS } from "../src/services/billingplans";
 
 export const loader = async ({ request }) => {
-  const { admin, session } = await authenticate.admin(request);
+  const { session } = await authenticate.admin(request);
   const url = new URL(request.url);
-  let ownKey = false;
-  try {
-    ownKey = BYO_GEMINI_PLAN_KEYS.includes((await getBillingState(admin)).plan.key);
-  } catch {
-    ownKey = false;
-  }
+  const ownKey = true;
   const base = (process.env.PYTHON_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
   const get = async (path, page) => {

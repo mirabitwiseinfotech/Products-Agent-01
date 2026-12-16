@@ -64,8 +64,9 @@ export default function GeneratedImagePreview({
   }, [imageUrl, retryCount])
 
   const resolvedImageId = imageId || (imageUrl ? imageUrl.split('/').filter(Boolean).pop() : null)
-  const isApproved = currentStatus === 'approved_applied' || isUploaded
-  const isRejected = currentStatus === 'rejected'
+  const normalizedStatus = String(currentStatus || '').toLowerCase()
+  const isApproved = isUploaded || ['approved_applied', 'applied', 'approved', 'verified', 'applied_elsewhere'].includes(normalizedStatus)
+  const isRejected = ['rejected', 'declined'].includes(normalizedStatus)
   const isPending = !isApproved && !isRejected
   const isUploading = submitting === 'approve'
 
@@ -118,9 +119,9 @@ export default function GeneratedImagePreview({
   }
 
   const badgeProps = isUploading
-    ? { tone: 'info', label: 'Uploading to Shopify...' }
+    ? { tone: 'info', label: 'Applying...' }
     : isApproved
-      ? { tone: 'success', label: 'Applied as featured image' }
+      ? { tone: 'success', label: 'Applied to Shopify' }
       : isRejected
         ? { tone: 'critical', label: 'Rejected' }
         : { tone: 'attention', label: 'Pending merchant approval' }
@@ -209,7 +210,7 @@ export default function GeneratedImagePreview({
               Download
             </Button>
           )}
-          {onSendMessage && productTitle !== 'Product' && (
+          {isPending && onSendMessage && productTitle !== 'Product' && (
             <Button
               disabled={Boolean(submitting)}
               onClick={() => onSendMessage(`Regenerate image for ${productTitle}`)}
@@ -228,7 +229,7 @@ export default function GeneratedImagePreview({
               disabled={Boolean(submitting)}
               onClick={handleApprove}
             >
-              Approve &amp; Apply to Shopify
+              {isUploading ? 'Applying...' : 'Approve & Apply to Shopify'}
             </Button>
             <Button
               tone="critical"

@@ -1,7 +1,12 @@
 """Official xAI Chat Completions API integration."""
 
+import logging
+
 import httpx
 
+from app.agent.ai_providers.provider_errors import redact_provider_message
+
+logger = logging.getLogger(__name__)
 
 API_URL = "https://api.x.ai/v1/chat/completions"
 
@@ -16,7 +21,19 @@ def generate(prompt, *, api_key, model, timeout_seconds=30):
         },
         timeout=timeout_seconds,
     )
-    response.raise_for_status()
+    if not response.is_success:
+        safe_body = redact_provider_message(response.text, max_len=1000)
+        logger.warning(
+            "xAI Grok API error HTTP %s (model=%s): %s",
+            response.status_code,
+            model,
+            safe_body,
+        )
+        raise httpx.HTTPStatusError(
+            f"xAI Grok HTTP {response.status_code}: {safe_body}",
+            request=response.request,
+            response=response,
+        )
     result = response.json()
     try:
         text = result["choices"][0]["message"]["content"]

@@ -15,6 +15,7 @@ _FILTER_LABELS = {
     "all": "products with issues",
     "catalog": "products in the catalog",
     "ready": "ready products",
+    
     "attention": "products needing attention",
     "title": "products with title issues",
     "missing_title": "products with missing titles",

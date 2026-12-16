@@ -54,10 +54,161 @@ router = APIRouter(
 )
 
 
+import asyncio as _asyncio_jobs
+import os as _os_jobs
+import time as _time_jobs
+import uuid as _uuid_jobs
+from fastapi import HTTPException as _HTTPException_jobs
+from fastapi.encoders import jsonable_encoder as _jsonable_jobs
+
+# Slow chat requests (bulk improve, confirm, next batch, report) finish in the background so no
+# browser / proxy / tunnel timeout can cut them off. Results are kept 1 hour in MongoDB (with in-memory fallback).
+_MESSAGE_JOBS: dict = {}
+_MESSAGE_JOBS_TTL_SECONDS = 3600
+_MESSAGE_INLINE_WAIT_SECONDS = float(_os_jobs.getenv("AGENT_MESSAGE_INLINE_WAIT_SECONDS", "60") or "60")
+_MESSAGE_JOBS_INDEX_READY = False
+
+
+def _jobs_collection():
+    global _MESSAGE_JOBS_INDEX_READY
+    try:
+        from app.db.mongodb import database
+        coll = database["agent_message_jobs"]
+        if not _MESSAGE_JOBS_INDEX_READY:
+            try:
+                coll.create_index("expires_at", expireAfterSeconds=0, name="agent_message_jobs_ttl_idx")
+                coll.create_index("job_id", unique=True, name="agent_message_jobs_id_idx")
+            except Exception:
+                pass
+            _MESSAGE_JOBS_INDEX_READY = True
+        return coll
+    except Exception:
+        return None
+
+
+def _save_bg_job(job_id: str, doc: dict) -> None:
+    from datetime import datetime, timedelta, timezone
+    _MESSAGE_JOBS[job_id] = doc
+    coll = _jobs_collection()
+    if coll is not None:
+        try:
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=_MESSAGE_JOBS_TTL_SECONDS)
+            coll.update_one(
+                {"job_id": job_id},
+                {"$set": {**doc, "job_id": job_id, "expires_at": expires_at}},
+                upsert=True,
+            )
+        except Exception:
+            pass
+
+
+def _load_bg_job(job_id: str) -> dict | None:
+    coll = _jobs_collection()
+    if coll is not None:
+        try:
+            doc = coll.find_one({"job_id": job_id}, {"_id": 0})
+            if doc:
+                return doc
+        except Exception:
+            pass
+    return _MESSAGE_JOBS.get(job_id)
+
+
+def _prune_message_jobs():
+    cutoff = _time_jobs.time() - _MESSAGE_JOBS_TTL_SECONDS
+    stale = [k for k, v in _MESSAGE_JOBS.items() if v.get("status") != "processing" and v.get("updated", 0) < cutoff]
+    for k in stale:
+        _MESSAGE_JOBS.pop(k, None)
+
+
 @router.post("/message")
 async def send_agent_message(
     request: AgentMessageRequest,
     context: StoreContext = Depends(require_store_context("catalog:read", allow_legacy_fallback=True)),
+):
+    _prune_message_jobs()
+    try:
+        import re as _re_norm
+        if _re_norm.match(
+            r"^\s*improve\s+(?:all\s+)?issues\s+for\s+(?:the\s+)?(?:first\s+|next\s+)?\d+\s+incomplete\s+products?\W*$",
+            request.message or "",
+            _re_norm.I,
+        ):
+            request.message = "Improve all issues for all incomplete products"
+    except Exception:
+        pass
+    return await _run_with_background_fallback(
+        _send_agent_message_impl(request, context),
+        context.shop_domain,
+        request.conversation_id,
+    )
+
+
+@router.get("/message-jobs/{job_id}")
+async def get_agent_message_job(
+    job_id: str,
+    context: StoreContext = Depends(require_store_context("catalog:read", allow_legacy_fallback=True)),
+):
+    job = _load_bg_job(job_id)
+    if not job or job.get("shop_domain") != context.shop_domain:
+        raise _HTTPException_jobs(
+            status_code=404,
+            detail="This background job was not found (the backend may have restarted). Refresh to see saved results.",
+        )
+    out = {"status": job["status"], "job_id": job_id}
+    if job["status"] == "completed":
+        out["result"] = job.get("result")
+    elif job["status"] == "failed":
+        out["error"] = job.get("error")
+        out["http_status"] = job.get("http_status")
+    return out
+
+
+async def _run_with_background_fallback(coro, shop_domain, conversation_id=None):
+    """Run a slow bulk request; if it takes too long, continue in background and return a job id."""
+    _prune_message_jobs()
+    task = _asyncio_jobs.ensure_future(coro)
+    try:
+        return await _asyncio_jobs.wait_for(_asyncio_jobs.shield(task), timeout=_MESSAGE_INLINE_WAIT_SECONDS)
+    except _asyncio_jobs.TimeoutError:
+        pass
+
+    job_id = _uuid_jobs.uuid4().hex
+    job = {
+        "status": "processing",
+        "shop_domain": shop_domain,
+        "created": _time_jobs.time(),
+        "updated": _time_jobs.time(),
+    }
+    _save_bg_job(job_id, job)
+
+    def _on_done(t):
+        job["updated"] = _time_jobs.time()
+        try:
+            job["result"] = _jsonable_jobs(t.result())
+            job["status"] = "completed"
+        except _HTTPException_jobs as exc:
+            job["status"] = "failed"
+            job["http_status"] = exc.status_code
+            job["error"] = str(exc.detail)
+        except BaseException as exc:
+            job["status"] = "failed"
+            job["error"] = str(exc) or "The agent stopped before finishing. Please try again."
+            logger.exception("Background agent batch job failed")
+        _save_bg_job(job_id, job)
+
+    task.add_done_callback(_on_done)
+    return {
+        "status": "processing",
+        "job_id": job_id,
+        "conversation_id": conversation_id,
+        "message": "Working on it in the background.",
+    }
+
+
+async def _send_agent_message_impl(
+    request: AgentMessageRequest,
+    context: StoreContext,
 ):
     application_id = context.application_id
     shop_domain = context.shop_domain
@@ -263,7 +414,7 @@ async def send_agent_message(
             }
 
         _extra = {"seo_mode": request.seo_mode} if getattr(request, "seo_mode", None) else {}
-        return await _call_async(
+        agent_res = await _call_async(
             run_merchant_agent_fn,
             request.message,
             conversation_id=conversation_id,
@@ -276,6 +427,87 @@ async def send_agent_message(
             target_fields=request.target_fields,
             **_extra,
         )
+        replace_pid = getattr(request, "replace_proposal_id", None)
+        if replace_pid and isinstance(agent_res, dict):
+            try:
+                from bson import ObjectId
+                from datetime import datetime, timezone
+                from app.db.mongodb import proposal_collection
+                from app.schemas.shopify_connection import normalize_shop_domain
+
+                norm_store = normalize_shop_domain(shop_domain) if shop_domain else settings.SHOPIFY_STORE_DOMAIN
+                new_props = ((agent_res.get("result") or {}).get("proposals") or [])
+                if ObjectId.is_valid(str(replace_pid)) and new_props and isinstance(new_props[0], dict):
+                    np = new_props[0]
+                    created_pid = str(np.get("proposal_id") or "")
+                    existing_doc = proposal_collection.find_one({"_id": ObjectId(str(replace_pid)), "store": norm_store})
+                    if existing_doc:
+                        next_ver = int(existing_doc.get("proposal_version") or 1) + 1
+                        patch = {
+                            "proposed_updates": np.get("proposed_updates") or existing_doc.get("proposed_updates") or {},
+                            "before_and_after": np.get("before_and_after") or existing_doc.get("before_and_after") or {},
+                            "field_reasons": np.get("field_reasons") or existing_doc.get("field_reasons") or {},
+                            "seo_metadata": np.get("seo_metadata") or existing_doc.get("seo_metadata") or {},
+                            "keyword_research": np.get("keyword_research") or existing_doc.get("keyword_research") or {},
+                            "current_values": np.get("current_values") or existing_doc.get("current_values") or {},
+                            "proposal_version": next_ver,
+                            "updated_at": datetime.now(timezone.utc),
+                        }
+                        proposal_collection.update_one({"_id": existing_doc["_id"]}, {"$set": patch})
+                        from app.db.mongodb import database
+                        orig_task_id = existing_doc.get("task_id")
+                        if orig_task_id and ObjectId.is_valid(str(orig_task_id)):
+                            t_doc = database["agent_tasks"].find_one({"_id": ObjectId(str(orig_task_id))})
+                            if t_doc and isinstance((t_doc.get("result") or {}).get("proposals"), list):
+                                updated_t_props = [
+                                    {**tp, **patch, "proposal_id": str(replace_pid)}
+                                    if str(tp.get("proposal_id") or tp.get("_id") or "") == str(replace_pid)
+                                    else tp
+                                    for tp in t_doc["result"]["proposals"]
+                                ]
+                                database["agent_tasks"].update_one(
+                                    {"_id": t_doc["_id"]},
+                                    {"$set": {"result.proposals": updated_t_props, "updated_at": datetime.now(timezone.utc)}},
+                                )
+                        orig_job_id = existing_doc.get("job_id")
+                        if orig_job_id and ObjectId.is_valid(str(orig_job_id)):
+                            j_doc = database["bulk_jobs"].find_one({"_id": ObjectId(str(orig_job_id))})
+                            if j_doc and isinstance(j_doc.get("proposals"), list):
+                                updated_j_props = [
+                                    {**jp, **patch, "proposal_id": str(replace_pid)}
+                                    if str(jp.get("proposal_id") or jp.get("_id") or "") == str(replace_pid)
+                                    else jp
+                                    for jp in j_doc["proposals"]
+                                ]
+                                database["bulk_jobs"].update_one(
+                                    {"_id": j_doc["_id"]},
+                                    {"$set": {"proposals": updated_j_props, "updated_at": datetime.now(timezone.utc)}},
+                                )
+                        if orig_task_id and existing_doc.get("conversation_id"):
+                            m_doc = database["agent_messages"].find_one(
+                                {"conversation_id": existing_doc["conversation_id"], "task_id": str(orig_task_id), "role": "agent", "data.proposals.0": {"$exists": True}},
+                                sort=[("created_at", 1)],
+                            )
+                            if m_doc and isinstance((m_doc.get("data") or {}).get("proposals"), list):
+                                updated_m_props = [
+                                    {**mp, **patch, "proposal_id": str(replace_pid)}
+                                    if str(mp.get("proposal_id") or mp.get("_id") or "") == str(replace_pid)
+                                    else mp
+                                    for mp in m_doc["data"]["proposals"]
+                                ]
+                                database["agent_messages"].update_one(
+                                    {"_id": m_doc["_id"]},
+                                    {"$set": {"data.proposals": updated_m_props}},
+                                )
+                        if created_pid and created_pid != str(replace_pid) and ObjectId.is_valid(created_pid):
+                            proposal_collection.delete_one({"_id": ObjectId(created_pid), "store": norm_store, "approval_status": "pending"})
+                        np["proposal_id"] = str(replace_pid)
+                        np["proposal_version"] = next_ver
+                        if "current_proposal_id" in (agent_res.get("result") or {}):
+                            agent_res["result"]["current_proposal_id"] = str(replace_pid)
+            except Exception as _rep_exc:
+                logger.warning("In-place proposal replacement failed for %s: %s", replace_pid, _rep_exc)
+        return agent_res
 
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -298,6 +530,17 @@ async def send_agent_message(
 async def confirm_agent_task(
     request: AgentConfirmationRequest,
     context: StoreContext = Depends(require_store_context("tasks:confirm", allow_legacy_fallback=True)),
+):
+    return await _run_with_background_fallback(
+        _confirm_agent_task_impl(request=request, context=context),
+        context.shop_domain,
+        getattr(request, "task_id", None),
+    )
+
+
+async def _confirm_agent_task_impl(
+    request: AgentConfirmationRequest,
+    context: StoreContext,
 ):
     confirm_merchant_task_fn = get_chat_symbol("confirm_merchant_task", confirm_merchant_task, globals())
     from app.key_usage.linking import bind_origin  # request-link
@@ -361,6 +604,17 @@ async def next_bulk_batch(
     request: AgentNextBatchRequest,
     context: StoreContext = Depends(require_store_context("catalog:read", allow_legacy_fallback=True)),
 ):
+    return await _run_with_background_fallback(
+        _next_bulk_batch_impl(request=request, context=context),
+        context.shop_domain,
+        getattr(request, "conversation_id", None),
+    )
+
+
+async def _next_bulk_batch_impl(
+    request: AgentNextBatchRequest,
+    context: StoreContext = Depends(require_store_context("catalog:read", allow_legacy_fallback=True)),
+):
     """Generate the next 10-product batch for an existing bulk task, isolated to the active store."""
     from bson import ObjectId
     from app.db.mongodb import database
@@ -382,6 +636,8 @@ async def next_bulk_batch(
         job_doc = job_coll.find_one({"task_id": request.task_id, "store": resolved_store})
 
     if not job_doc:
+        raise HTTPException(status_code=404, detail="Bulk job not found for this store.")
+    if context.application_id and job_doc.get("application_id") and str(job_doc.get("application_id")) != str(context.application_id):
         raise HTTPException(status_code=404, detail="Bulk job not found for this store.")
 
     job_id = str(job_doc["_id"])
@@ -433,10 +689,16 @@ async def next_bulk_batch(
         create_proposal_fn=_bound_create_proposal,
         shopify_client=context.shopify_client,
         message="Next 10 Products",
+        seo_mode=getattr(request, "seo_mode", None),
     )
 
     if batch_res.get("already_in_flight"):
         raise HTTPException(status_code=409, detail="A batch is already being generated for this job. Please wait.")
+    if batch_res.get("gated"):
+        raise HTTPException(
+            status_code=409,
+            detail=batch_res.get("gate_reason") or "Current batch must be approved, applied, and verified in Shopify before continuing to the next 10 products.",
+        )
 
     job = batch_res.get("job") or job_doc
     new_batch_proposals = batch_res.get("batch_proposals", [])
@@ -469,18 +731,22 @@ async def next_bulk_batch(
             if isinstance(p, dict) and p.get("proposed_updates") and p.get("approval_status") == "pending"
         )
 
+    progress_counts = BulkJobService.compute_progress_counts(job, existing_proposals)
+    remaining = progress_counts["still_to_generate"]
     batch_num = job.get("batch_number", task_result.get("batch_number", 1))
+    inspected_count = len(new_batch_proposals)
     if remaining > 0:
         batch_msg = (
-            f"Batch {batch_num}: {len(new_batch_proposals)} products generated "
-            f"({current_idx} of {total_candidates} eligible products processed, {remaining} products remaining)."
+            f"Batch {batch_num}: {inspected_count} inspected / {remaining} remaining "
+            f"(Applied: {progress_counts['applied']}, Awaiting approval: {progress_counts['awaiting_approval']}, Failed: {progress_counts['failed']})."
         )
     else:
         batch_msg = (
-            f"All eligible products have been processed ({prep_count} proposals prepared across {total_candidates} eligible products)."
+            f"All eligible products have been processed ({inspected_count} inspected in final batch; "
+            f"Applied: {progress_counts['applied']}, Awaiting approval: {progress_counts['awaiting_approval']}, Failed: {progress_counts['failed']})."
         )
 
-    progress_counts = BulkJobService.compute_progress_counts(job, existing_proposals)
+    batch_gate = batch_res.get("batch_gate") or BulkJobService.compute_batch_gate_state(job, existing_proposals)
     new_status = "completed" if (is_image_job and remaining == 0) else "awaiting_proposal_approval"
     new_result = {
         **task_result,
@@ -488,14 +754,16 @@ async def next_bulk_batch(
         "message": batch_msg,
         "proposals": existing_proposals,
         "batch_number": batch_num,
+        "batch_size": job.get("batch_size", 10),
         "batches": job.get("batches", task_result.get("batches", [])),
         "product_tracking": job.get("product_tracking", task_result.get("product_tracking", {})),
-        "products_inspected": current_idx,
+        "products_inspected": inspected_count,
         "total_selected": total_candidates,
         "remaining_products": remaining,
         "is_incomplete": remaining > 0,
         "proposals_prepared": prep_count,
         "progress_counts": progress_counts,
+        "batch_gate": batch_gate,
         "approval_required": prep_count > 0,
     }
 
@@ -521,6 +789,136 @@ async def next_bulk_batch(
                 )
         except Exception as exc:
             logger.warning("Could not update agent message for task %s: %s", resolved_task_id, exc)
+
+    return {
+        "task_id": resolved_task_id,
+        "job_id": job_id,
+        "conversation_id": conv_id,
+        "status": new_status,
+        "result": new_result,
+    }
+
+
+@router.post("/retry-batch")
+async def retry_bulk_batch(
+    request: AgentNextBatchRequest,
+    context: StoreContext = Depends(require_store_context("catalog:write", allow_legacy_fallback=True)),
+):
+    return await _run_with_background_fallback(
+        _retry_bulk_batch_impl(request=request, context=context),
+        context.shop_domain,
+        getattr(request, "conversation_id", None),
+    )
+
+
+async def _retry_bulk_batch_impl(
+    request: AgentNextBatchRequest,
+    context: StoreContext = Depends(require_store_context("catalog:write", allow_legacy_fallback=True)),
+):
+    """Retry only failed products and failed fields for an existing bulk job, isolated to the active store."""
+    from bson import ObjectId
+    from app.db.mongodb import database
+    from app.schemas.shopify_connection import normalize_shop_domain
+    from app.services.bulk_job_service import BulkJobService
+    from app.agent.service import create_shopify_facts_proposal_for_task
+    from app.repositories.workflow_state import get_task, update_task, message_collection
+
+    resolved_store = normalize_shop_domain(context.shop_domain) if context.shop_domain else settings.SHOPIFY_STORE_DOMAIN
+    job_coll = database["bulk_jobs"]
+
+    job_doc = None
+    if request.job_id:
+        try:
+            job_doc = job_coll.find_one({"_id": ObjectId(request.job_id), "store": resolved_store})
+        except Exception:
+            job_doc = None
+    if not job_doc and request.task_id:
+        job_doc = job_coll.find_one({"task_id": request.task_id, "store": resolved_store})
+
+    if not job_doc:
+        raise HTTPException(status_code=404, detail="Bulk job not found for this store.")
+    if context.application_id and job_doc.get("application_id") and str(job_doc.get("application_id")) != str(context.application_id):
+        raise HTTPException(status_code=404, detail="Bulk job not found for this store.")
+
+    job_id = str(job_doc["_id"])
+    resolved_task_id = request.task_id or job_doc.get("task_id")
+    from app.key_usage.linking import bind_origin
+    bind_origin(resolved_task_id, resolved_store)
+    task_doc = get_task(resolved_task_id, application_id=context.application_id, shop_domain=resolved_store) if resolved_task_id else None
+    task_result = (task_doc or {}).get("result") or {}
+    conv_id = request.conversation_id or (task_doc or {}).get("conversation_id") or job_doc.get("conversation_id")
+
+    def _bound_create_proposal(pid, **kwargs):
+        return create_shopify_facts_proposal_for_task(
+            pid,
+            application_id=kwargs.pop("application_id", context.application_id or job_doc.get("application_id")),
+            shop_domain=kwargs.pop("shop_domain", resolved_store),
+            shopify_client=kwargs.pop("shopify_client", context.shopify_client),
+            **kwargs,
+        )
+
+    retry_res = await BulkJobService.retry_failed_items(
+        job_id,
+        create_proposal_fn=_bound_create_proposal,
+        shopify_client=context.shopify_client,
+        message="Retry failed items",
+    )
+
+    job = retry_res.get("job") or job_doc
+    updated_proposals = list(job.get("proposals") or task_result.get("proposals") or [])
+    still_failed = retry_res.get("still_failed_ids") or []
+    retried_count = int(retry_res.get("retried_count") or 0)
+    batch_gate = retry_res.get("batch_gate") or BulkJobService.compute_batch_gate_state(job, updated_proposals)
+    progress_counts = retry_res.get("counts") or BulkJobService.compute_progress_counts(job, updated_proposals)
+
+    if retried_count == 0:
+        retry_msg = "No failed items required retrying."
+    elif still_failed:
+        retry_msg = f"Retried {retried_count} failed product(s); {len(still_failed)} still require attention."
+    else:
+        retry_msg = f"Retried {retried_count} failed product(s) successfully."
+
+    has_pending = any(
+        isinstance(p, dict) and str(p.get("approval_status") or "").lower() == "pending"
+        for p in updated_proposals
+    )
+    remaining = int(batch_gate.get("remaining_products") or 0)
+    is_gate_completed = batch_gate.get("batch_state") == "completed"
+    new_status = "completed" if (is_gate_completed and not has_pending and remaining == 0 and not still_failed) else "awaiting_proposal_approval"
+    new_result = {
+        **task_result,
+        "job_id": job_id,
+        "message": retry_msg,
+        "proposals": updated_proposals,
+        "failed_product_ids": still_failed,
+        "still_failed_ids": still_failed,
+        "retried_count": retried_count,
+        "products_failed": len(still_failed),
+        "product_tracking": job.get("product_tracking", task_result.get("product_tracking", {})),
+        "batch_gate": batch_gate,
+        "progress_counts": progress_counts,
+        "approval_required": has_pending,
+    }
+
+    if resolved_task_id:
+        try:
+            update_task(resolved_task_id, new_status, new_result)
+        except Exception as exc:
+            logger.warning("Could not update task %s after retry: %s", resolved_task_id, exc)
+
+    if conv_id and resolved_task_id:
+        try:
+            review_msg = message_collection.find_one(
+                {"conversation_id": conv_id, "task_id": resolved_task_id, "role": "agent", "data.proposals.0": {"$exists": True}},
+                sort=[("created_at", 1)],
+            )
+            if review_msg:
+                message_collection.update_one(
+                    {"_id": review_msg["_id"]},
+                    {"$set": {"content": retry_msg, "data": new_result}},
+                )
+        except Exception as exc:
+            logger.warning("Could not update agent message for task %s after retry: %s", resolved_task_id, exc)
 
     return {
         "task_id": resolved_task_id,
@@ -651,12 +1049,47 @@ async def read_conversation_messages(
         if skip:
             kwargs["skip"] = skip
 
+        msgs = _call(
+            get_conversation_messages_fn,
+            **kwargs,
+        )
+        try:
+            from bson import ObjectId
+            from app.db.mongodb import proposal_collection
+            from app.schemas.shopify_connection import normalize_shop_domain
+
+            norm_store = normalize_shop_domain(context.shop_domain) if context.shop_domain else settings.SHOPIFY_STORE_DOMAIN
+            all_oids = []
+            for m in msgs or []:
+                for p in ((m.get("data") or {}).get("proposals") or []):
+                    pid = str((p or {}).get("proposal_id") or (p or {}).get("_id") or "")
+                    if ObjectId.is_valid(pid):
+                        all_oids.append(ObjectId(pid))
+            if all_oids:
+                live_docs = {
+                    str(d["_id"]): d
+                    for d in proposal_collection.find(
+                        {"_id": {"$in": all_oids}, "store": norm_store},
+                        {"approval_status": 1, "lifecycle_status": 1, "status": 1, "verified": 1, "failed_fields": 1, "error": 1},
+                    )
+                }
+                for m in msgs or []:
+                    data = m.get("data")
+                    if isinstance(data, dict) and isinstance(data.get("proposals"), list):
+                        for p in data["proposals"]:
+                            if not isinstance(p, dict):
+                                continue
+                            pid = str(p.get("proposal_id") or p.get("_id") or "")
+                            live = live_docs.get(pid)
+                            if live:
+                                for k in ("approval_status", "lifecycle_status", "status", "verified", "failed_fields", "error"):
+                                    if k in live and live[k] is not None:
+                                        p[k] = live[k]
+        except Exception:
+            pass
         return {
             "conversation_id": conversation_id,
-            "messages": _call(
-                get_conversation_messages_fn,
-                **kwargs,
-            ),
+            "messages": msgs,
         }
 
     except ValueError as exc:
@@ -1067,6 +1500,23 @@ async def delete_store_memory(
     except Exception:
         logger.exception("Failed to delete memory record")
         raise HTTPException(status_code=500, detail="Failed to delete memory record.")
+
+
+@router.get("/approved-summary")
+async def get_approved_summary(
+    context: StoreContext = Depends(require_store_context("tasks:read", allow_legacy_fallback=True)),
+):
+    """Return a live Approved Changes Summary for the authenticated store without mutating history."""
+    from app.agent.approval_history import build_approved_changes_payload
+    from app.db.mongodb import proposal_collection
+    from app.schemas.shopify_connection import normalize_shop_domain
+
+    resolved_store = normalize_shop_domain(context.shop_domain) if context.shop_domain else settings.SHOPIFY_STORE_DOMAIN
+    return build_approved_changes_payload(
+        proposal_collection,
+        store=resolved_store,
+        application_id=context.application_id,
+    )
 
 
 __all__ = [

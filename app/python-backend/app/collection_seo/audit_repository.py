@@ -5,8 +5,16 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from . import config
+from app.schemas.shopify_connection import normalize_shop_domain
 
 _client = None
+
+
+def _norm_shop(shop: str) -> str:
+    try:
+        return normalize_shop_domain(shop)
+    except ValueError:
+        return str(shop or "").strip().lower()
 
 
 def _collection():
@@ -40,12 +48,13 @@ def _overall_status(items):
 
 
 def create_audit(payload) -> Dict[str, Any]:
+    shop = _norm_shop(payload.shop)
     items = list(payload.items)
     restorable = any(item.get("status") != "failed" for item in items)
     doc = {
         "audit_id": uuid.uuid4().hex,
         "record_type": config.RECORD_TYPE,
-        "shop": payload.shop,
+        "shop": shop,
         "collection_id": payload.collection_id,
         "collection_title": payload.collection_title,
         "collection_handle": payload.collection_handle,
@@ -64,7 +73,7 @@ def create_audit(payload) -> Dict[str, Any]:
 
 
 def list_history(shop: str, collection_ids: Optional[List[str]] = None, limit: int = 50) -> List[Dict[str, Any]]:
-    query: Dict[str, Any] = {"record_type": config.RECORD_TYPE, "shop": shop}
+    query: Dict[str, Any] = {"record_type": config.RECORD_TYPE, "shop": _norm_shop(shop)}
     if collection_ids:
         query["collection_id"] = {"$in": collection_ids}
     cursor = _collection().find(query).sort("created_at", -1).limit(max(1, min(limit, 200)))
@@ -72,12 +81,12 @@ def list_history(shop: str, collection_ids: Optional[List[str]] = None, limit: i
 
 
 def get_audit(shop: str, audit_id: str) -> Optional[Dict[str, Any]]:
-    return _clean(_collection().find_one({"record_type": config.RECORD_TYPE, "shop": shop, "audit_id": audit_id}))
+    return _clean(_collection().find_one({"record_type": config.RECORD_TYPE, "shop": _norm_shop(shop), "audit_id": audit_id}))
 
 
 def update_restoration(shop: str, audit_id: str, status: str, results: List[Dict[str, Any]]):
     fields = {"restoration_status": status, "restoration_results": results, "restored_at": _now()}
     outcome = _collection().update_one(
-        {"record_type": config.RECORD_TYPE, "shop": shop, "audit_id": audit_id}, {"$set": fields}
+        {"record_type": config.RECORD_TYPE, "shop": _norm_shop(shop), "audit_id": audit_id}, {"$set": fields}
     )
     return outcome.matched_count > 0

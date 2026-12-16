@@ -131,9 +131,9 @@ export function AuditSummaryCard({ summary, onActionClick }) {
                 size="micro"
                 variant="plain"
                 icon={<ArrowRight size={14} />}
-                onClick={() => onActionClick('Improve all issues for all incomplete products')}
+                onClick={() => onActionClick('Improve issues for 10 incomplete products')}
               >
-                Improve Incomplete Products
+                Improve 10 Incomplete Products
               </Button>
             </InlineStack>
           )}

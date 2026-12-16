@@ -1,4 +1,4 @@
-﻿"""Alt text proposals for existing Shopify product images.
+"""Alt text proposals for existing Shopify product images.
 
 Additive and approval-gated:
 - nothing is written to Shopify until the merchant approves a proposal;
@@ -184,7 +184,7 @@ def serialize(doc) -> dict:
 def create_alt_text_proposal(*, store, application_id, product_id, product_title, images) -> dict:
     query = {"store": store, "product_id": product_id, "status": PENDING}
     if application_id:
-        query["application_id"] = application_id
+        query["application_id"] = {"$in": [application_id, None]}
     existing = alt_text_collection.find_one(query)
     if existing:
         return existing
@@ -207,7 +207,7 @@ def create_alt_text_proposal(*, store, application_id, product_id, product_title
 def _blocked_state(store, application_id) -> dict:
     query = {"store": store, "status": {"$in": [REJECTED, FAILED]}}
     if application_id:
-        query["application_id"] = application_id
+        query["application_id"] = {"$in": [application_id, None]}
     state = {}
     for d in alt_text_collection.find(query, {"product_id": 1, "status": 1}).sort("updated_at", 1):
         state[d.get("product_id")] = d.get("status")
@@ -256,7 +256,7 @@ async def prepare_alt_text_batch(client, *, store, application_id, batch_limit: 
     for p in failed_products:
         query = {"store": store, "product_id": p["product_id"], "status": FAILED}
         if application_id:
-            query["application_id"] = application_id
+            query["application_id"] = {"$in": [application_id, None]}
         doc = alt_text_collection.find_one(query, sort=[("updated_at", -1)])
         if doc:
             failed_items.append(serialize(doc))
@@ -279,7 +279,7 @@ def _load(store, application_id, proposal_id) -> dict:
         raise ValueError("Invalid proposal ID.")
     query = {"_id": oid, "store": store}
     if application_id:
-        query["application_id"] = application_id
+        query["application_id"] = {"$in": [application_id, None]}
     doc = alt_text_collection.find_one(query)
     if not doc:
         raise ValueError("Proposal not found.")

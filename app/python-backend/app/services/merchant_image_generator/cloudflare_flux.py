@@ -9,6 +9,10 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
+class CloudflareNSFWError(RuntimeError):
+    """Raised when Cloudflare FLUX rejects a prompt with safety/NSFW error 8007."""
+
+
 async def generate_product_image(prompt: str) -> bytes:
     """
     Generate a real product image using Cloudflare FLUX Schnell.
@@ -62,11 +66,16 @@ async def generate_product_image(prompt: str) -> bytes:
         raise RuntimeError("Could not connect to Cloudflare.") from None
 
     if response.status_code != 200:
+        err_body = (response.text or "")[:300]
         logger.error(
             "Cloudflare FLUX request failed with HTTP %s: %s",
             response.status_code,
-            (response.text or "")[:300],
+            err_body,
         )
+        if response.status_code == 400 and ("8007" in err_body or "nsfw" in err_body.lower()):
+            raise CloudflareNSFWError(
+                f"Cloudflare image generation rejected prompt (HTTP 400, code 8007): {err_body}"
+            )
         raise RuntimeError(
             f"Cloudflare image generation failed (HTTP {response.status_code})."
         )
@@ -142,10 +151,23 @@ async def _record_image(started, image_bytes, error):
         logger.warning("Could not record image usage: %s", exc)
 
 
-async def generate_product_image(prompt: str) -> bytes:
+async def generate_product_image(prompt: str, *, fallback_prompt: str | None = None) -> bytes:
     started = time.perf_counter()
     try:
         image_bytes = await _generate_without_tracking(prompt)
+    except CloudflareNSFWError:
+        clean_fallback = (fallback_prompt or "").strip()
+        if clean_fallback and clean_fallback != (prompt or "").strip():
+            logger.warning("Cloudflare FLUX rejected initial prompt (8007); retrying once with safe object-only prompt.")
+            try:
+                image_bytes = await _generate_without_tracking(clean_fallback)
+                await _record_image(started, image_bytes, None)
+                return image_bytes
+            except Exception as retry_exc:
+                await _record_image(started, None, type(retry_exc).__name__)
+                raise
+        await _record_image(started, None, CloudflareNSFWError.__name__)
+        raise
     except Exception as exc:
         await _record_image(started, None, type(exc).__name__)
         raise

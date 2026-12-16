@@ -692,12 +692,14 @@ export function ImageProposalCard({
               imageUrl={genImage.image_url}
               productId={genImage.product_id || productId}
               productTitle={genImage.product_title || productTitle}
-              status={genImage.status || 'generated_pending_merchant_approval'}
-              shopifyUploaded={Boolean(genImage.shopify_uploaded)}
+              status={(['applied', 'approved', 'verified', 'approved_applied', 'rejected', 'declined'].includes(String(proposal?.approval_status || proposal?.lifecycle_status || '').toLowerCase()) && (!genImage.status || genImage.status === 'generated_pending_merchant_approval')) ? (proposal?.approval_status || proposal?.lifecycle_status) : (genImage.status || 'generated_pending_merchant_approval')}
+              shopifyUploaded={Boolean(genImage.shopify_uploaded || proposal?.verified || ['applied', 'approved', 'verified', 'approved_applied'].includes(String(proposal?.approval_status || proposal?.lifecycle_status || '').toLowerCase()))}
               shopifyImageUrl={genImage.shopify_image_url || null}
               altText={genImage.alt_text || altText || null}
               onSendMessage={onSendMessage}
-              onApproved={() => setLocalImageAdded(true)}
+              onApproved={(res) => {
+                if (res?.status !== 'rejected') setLocalImageAdded(true)
+              }}
             />
           </BlockStack>
         </Card>
@@ -910,8 +912,8 @@ export function ImageProposalCard({
                 imageUrl={shownGenerated.image_url}
                 productId={shownGenerated.product_id || productId}
                 productTitle={shownGenerated.product_title || productTitle}
-                status={shownGenerated.status || 'generated_pending_merchant_approval'}
-                shopifyUploaded={Boolean(shownGenerated.shopify_uploaded)}
+                status={(['applied', 'approved', 'verified', 'approved_applied', 'rejected', 'declined'].includes(String(proposal?.approval_status || proposal?.lifecycle_status || '').toLowerCase()) && (!shownGenerated.status || shownGenerated.status === 'generated_pending_merchant_approval')) ? (proposal?.approval_status || proposal?.lifecycle_status) : (shownGenerated.status || 'generated_pending_merchant_approval')}
+                shopifyUploaded={Boolean(shownGenerated.shopify_uploaded || proposal?.verified || ['applied', 'approved', 'verified', 'approved_applied'].includes(String(proposal?.approval_status || proposal?.lifecycle_status || '').toLowerCase()))}
                 shopifyImageUrl={shownGenerated.shopify_image_url || null}
                 altText={shownGenerated.alt_text || altText || null}
                 onSendMessage={onSendMessage}
