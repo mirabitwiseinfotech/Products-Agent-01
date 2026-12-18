@@ -521,3 +521,8 @@ export const bulkRejectAltTextProposals = async (proposalIds) =>
   request('POST', '/agent/metafields/alt-text-proposals/bulk-reject', {
     data: { proposal_ids: proposalIds },
   })
+
+export const addCustomProposalTags = async (proposalId, tags) =>
+  request('POST', `/agent/proposals/${encodeURIComponent(proposalId)}/custom-tags`, { data: { tags } })
+export const removeCustomProposalTag = async (proposalId, tag) =>
+  request('POST', `/agent/proposals/${encodeURIComponent(proposalId)}/custom-tags/remove`, { data: { tags: [tag] } })

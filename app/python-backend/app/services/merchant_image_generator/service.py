@@ -247,7 +247,7 @@ def _sync_chat_message_generated_image(
         # and never mark a failed upload as rejected unless status == "rejected".
         image_only_filter = {
             **base_filter,
-            "proposed_updates": {"$in": [None, {}]},
+            "improvement_type": {"$in": ["image", None]},
             "category_proposal.proposal_id": {"$in": [None, ""]},
             "alt_text_proposals.proposal_id": {"$exists": False},
         }

@@ -911,3 +911,110 @@ async def save_ai_credentials_endpoint(
         application_id=context.application_id,
         credentials=body,
     )
+
+
+from datetime import datetime as _dt, timezone as _tz
+from pydantic import BaseModel as _BaseModel
+
+
+class _CustomTagsRequest(_BaseModel):
+    tags: list[str]
+
+
+@router.post("/proposals/{proposal_id}/custom-tags")
+async def add_custom_tags_to_proposal(
+    proposal_id: str,
+    request: _CustomTagsRequest,
+    context: StoreContext = Depends(require_store_context("proposals:write", allow_legacy_fallback=True)),
+):
+    try:
+        rec = get_proposal_record(
+            proposal_id,
+            shop_domain=context.shop_domain,
+            application_id=context.application_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    if rec.get("lifecycle_status") != "pending":
+        raise HTTPException(status_code=409, detail="Tags can only be added while the proposal is waiting for approval.")
+    current = (rec.get("proposed_updates") or {}).get("tags")
+    if not isinstance(current, list):
+        raise HTTPException(status_code=400, detail="This proposal does not change tags.")
+    merged = [str(t).strip() for t in current if str(t).strip()]
+    seen = {t.casefold() for t in merged}
+    _added_custom = []
+    for raw in request.tags:
+        tag = " ".join(str(raw).split())[:255]
+        if tag and tag.casefold() not in seen:
+            merged.append(tag)
+            _added_custom.append(tag)
+            seen.add(tag.casefold())
+    if len(merged) > 250:
+        raise HTTPException(status_code=400, detail="A product can have at most 250 tags.")
+    from app.db.mongodb import proposal_collection as _prop_coll
+    new_version = int(rec.get("proposal_version") or 1) + 1
+    _prop_coll.update_one(
+        {"_id": ObjectId(proposal_id)},
+        {"$set": {"proposed_updates.tags": merged, "proposal_version": new_version, "updated_at": _dt.now(_tz.utc)}, "$addToSet": {"custom_tags": {"$each": _added_custom}}},
+    )
+    try:
+        _ids = [proposal_id, ObjectId(proposal_id)]
+        task_collection.update_many(
+            {"result.proposals.proposal_id": {"$in": _ids}},
+            {"$set": {
+                "result.proposals.$[p].proposed_updates.tags": merged,
+                "result.proposals.$[p].proposal_version": new_version,
+            }},
+            array_filters=[{"p.proposal_id": {"$in": _ids}}],
+        )
+    except Exception:
+        pass
+    return {"proposal_id": proposal_id, "proposal_version": new_version, "tags": merged}
+
+@router.post("/proposals/{proposal_id}/custom-tags/remove")
+async def remove_custom_tag_from_proposal(
+    proposal_id: str,
+    request: _CustomTagsRequest,
+    context: StoreContext = Depends(require_store_context("proposals:write", allow_legacy_fallback=True)),
+):
+    try:
+        rec = get_proposal_record(
+            proposal_id,
+            shop_domain=context.shop_domain,
+            application_id=context.application_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    if rec.get("lifecycle_status") != "pending":
+        raise HTTPException(status_code=409, detail="Tags can only be removed while the proposal is waiting for approval.")
+    from app.db.mongodb import proposal_collection as _prop_coll
+    doc = _prop_coll.find_one({"_id": ObjectId(proposal_id)}) or {}
+    custom = [str(t) for t in (doc.get("custom_tags") or [])]
+    custom_keys = {t.casefold() for t in custom}
+    drop = {" ".join(str(t).split()).casefold() for t in request.tags}
+    drop = {t for t in drop if t in custom_keys}
+    if not drop:
+        raise HTTPException(status_code=400, detail="Only custom tags you added can be removed.")
+    current = (rec.get("proposed_updates") or {}).get("tags") or []
+    merged = [t for t in current if str(t).casefold() not in drop]
+    left = [t for t in custom if t.casefold() not in drop]
+    if not merged:
+        raise HTTPException(status_code=400, detail="A tags proposal needs at least one tag.")
+    new_version = int(rec.get("proposal_version") or 1) + 1
+    _prop_coll.update_one(
+        {"_id": ObjectId(proposal_id)},
+        {"$set": {"proposed_updates.tags": merged, "custom_tags": left, "proposal_version": new_version, "updated_at": _dt.now(_tz.utc)}},
+    )
+    try:
+        _ids = [proposal_id, ObjectId(proposal_id)]
+        task_collection.update_many(
+            {"result.proposals.proposal_id": {"$in": _ids}},
+            {"$set": {
+                "result.proposals.$[p].proposed_updates.tags": merged,
+                "result.proposals.$[p].proposal_version": new_version,
+            }},
+            array_filters=[{"p.proposal_id": {"$in": _ids}}],
+        )
+    except Exception:
+        pass
+    return {"proposal_id": proposal_id, "proposal_version": new_version, "tags": merged, "custom_tags": left}

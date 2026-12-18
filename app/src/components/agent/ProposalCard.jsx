@@ -15,9 +15,12 @@ import {
   Text,
   Thumbnail,
   Tooltip,
+  Modal,
+  Tag,
+  TextField,
 } from '@shopify/polaris'
 import { Check, X } from 'lucide-react'
-import { fetchGeneratedProductImage, getDescriptionProposal } from '../../services/api'
+import { addCustomProposalTags, removeCustomProposalTag, fetchGeneratedProductImage, getDescriptionProposal } from '../../services/api'
 
 function ProposalCardInner({
   proposal,
@@ -28,12 +31,33 @@ function ProposalCardInner({
   onRegenerateTrending,
   superseded = false,
   staleNotice = null,
+  onAddCustomTags,
+  onRemoveCustomTag,
 }) {
   const generatedImage = proposal?.generated_image || null
   const generatedImageUrl = generatedImage?.image_url || null
   const [genPreviewUrl, setGenPreviewUrl] = useState(null)
   const [genPreviewError, setGenPreviewError] = useState(null)
   const [identityConfirmed, setIdentityConfirmed] = useState(false)
+  const [tagModalOpen, setTagModalOpen] = useState(false)
+  const [tagText, setTagText] = useState('')
+  const [tagSaving, setTagSaving] = useState(false)
+  const [tagError, setTagError] = useState(null)
+  const submitCustomTags = async () => {
+    const list = tagText.split(',').map((t) => t.trim()).filter(Boolean)
+    if (!list.length || !onAddCustomTags) return
+    setTagSaving(true)
+    setTagError(null)
+    try {
+      await onAddCustomTags(list)
+      setTagModalOpen(false)
+      setTagText('')
+    } catch (err) {
+      setTagError(err?.message || 'Could not add tags.')
+    } finally {
+      setTagSaving(false)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -61,6 +85,7 @@ function ProposalCardInner({
   if (!proposal) return null
 
   const updates = proposal.proposed_updates || {}
+  const customTagKeys = new Set((Array.isArray(proposal.custom_tags) ? proposal.custom_tags : []).map((t) => String(t).toLowerCase()))
   const targetFields = Object.keys(updates)
   const lifecycle = (proposal.lifecycle_status || '').toLowerCase()
   const approval = (proposal.approval_status || '').toLowerCase()
@@ -913,15 +938,53 @@ function ProposalCardInner({
                     <Text variant="bodySm">
                       <strong>Tags:</strong>
                     </Text>
-                    {updates.tags.map((tag) => (
-                      <Badge key={tag} tone="info">
-                        {tag}
-                      </Badge>
-                    ))}
+                    {updates.tags.map((tag) =>
+                      customTagKeys.has(String(tag).toLowerCase()) && canAct && onRemoveCustomTag ? (
+                        <Tag key={tag} onRemove={() => onRemoveCustomTag(tag)}>
+                          {tag}
+                        </Tag>
+                      ) : (
+                        <Badge key={tag} tone="info">
+                          {tag}
+                        </Badge>
+                      ))}
                   </InlineStack>
                 )}
               </InlineStack>
             </Box>
+          )}
+
+          {updates.tags && canAct && onAddCustomTags && (
+            <>
+              <InlineStack>
+                <Button onClick={() => setTagModalOpen(true)} disabled={confirming}>
+                  Add custom tags
+                </Button>
+              </InlineStack>
+              <Modal
+                open={tagModalOpen}
+                onClose={() => setTagModalOpen(false)}
+                title="Add custom tags"
+                primaryAction={{
+                  content: 'Add tags',
+                  onAction: submitCustomTags,
+                  loading: tagSaving,
+                  disabled: !tagText.trim(),
+                }}
+                secondaryActions={[{ content: 'Cancel', onAction: () => setTagModalOpen(false) }]}
+              >
+                <Modal.Section>
+                  <TextField
+                    label="Tags"
+                    value={tagText}
+                    onChange={setTagText}
+                    autoComplete="off"
+                    helpText="Separate multiple tags with commas."
+                    error={tagError || undefined}
+                  />
+                </Modal.Section>
+              </Modal>
+            </>
           )}
 
           {/* 4b. Companion proposals (category, alt text) and keyword use */}
@@ -1309,6 +1372,7 @@ export function ProposalCard(props) {
             lifecycle_status: dbRec.lifecycle_status ?? proposal.lifecycle_status,
             current_values: dbRec.current_values ?? proposal.current_values,
             proposed_updates: dbRec.proposed_updates ?? proposal.proposed_updates,
+            custom_tags: dbRec.custom_tags ?? proposal.custom_tags,
             field_reasons: dbRec.field_reasons ?? proposal.field_reasons,
             seo_metadata: dbRec.seo_metadata ?? proposal.seo_metadata,
             keyword_research: dbRec.keyword_research ?? proposal.keyword_research,
@@ -1364,6 +1428,24 @@ export function ProposalCard(props) {
       }
     : undefined
 
+  const handleAddCustomTags = async (tagList) => {
+    await addCustomProposalTags(proposalId, tagList)
+    const fresh = await getDescriptionProposal(proposalId)
+    const rec = fresh?.proposal || fresh || null
+    if (rec && rec.proposal_id) {
+      setSaved((prev) => ({ ...(prev || {}), dbProposal: rec }))
+    }
+  }
+
+  const handleRemoveCustomTag = async (tag) => {
+    await removeCustomProposalTag(proposalId, tag)
+    const fresh = await getDescriptionProposal(proposalId)
+    const rec = fresh?.proposal || fresh || null
+    if (rec && rec.proposal_id) {
+      setSaved((prev) => ({ ...(prev || {}), dbProposal: rec }))
+    }
+  }
+
   const handleRegenerate = onRegenerateTrending
     ? async (p, regenMode) => {
         setRegenerating(true)
@@ -1383,6 +1465,8 @@ export function ProposalCard(props) {
       confirming={confirming || regenerating || checkingVersion}
       regenerating={regenerating}
       staleNotice={staleNotice}
+      onAddCustomTags={proposalId ? handleAddCustomTags : undefined}
+      onRemoveCustomTag={proposalId ? handleRemoveCustomTag : undefined}
       onRegenerateTrending={handleRegenerate}
     />
   )

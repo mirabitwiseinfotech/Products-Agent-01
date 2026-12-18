@@ -197,11 +197,13 @@ async def run_merchant_request(
     ))
     is_media_target = bool(target_fields and target_fields == ["media"])
     val_msg = (message or "").lower()
+    from app.agent.workflows.image_intent_router import wants_real_image_for_product as _wants_real_img_for_product
     is_prompt_only_msg = bool(re.search(r"\b(prompts?|image[\s-]*prompts?|photo[\s-]*prompts?)\b", val_msg))
     is_actual_img = (
         (
             is_media_target
             or is_actual_image_request(message)
+            or _wants_real_img_for_product(message)
             or bool(re.search(
                 r"\b(actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?|renders?|shots?)|"
                 r"(?:generate|create|produce|render|take)\s+(?:an?\s+)?actual\s+(?:product\s+)?(?:images?|photos?|photographs?|pictures?)|"
