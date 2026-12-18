@@ -12,6 +12,7 @@ AI_PATHS = {
     "/api/v1/agent-chat/message",
     "/api/v1/agent-chat/next-batch",
     "/api/v1/agent-chat/research-test",
+    "/api/v1/agent-chat/retry-batch",
     "/api/v1/report/product",
     "/api/v1/report/bulk",
     "/api/v1/merchant-images/generate",
@@ -25,6 +26,8 @@ AI_PATHS = {
 }
 # Always paid by the platform, even when the merchant has their own Gemini key.
 ALWAYS_PLATFORM = {"/api/v1/merchant-images/generate"}
+# Routes with an id inside the path cannot be listed exactly, so they are matched by their ending.
+AI_SUFFIXES = ("/category-proposal", "/value-proposals")
 
 MESSAGE = (
     "You have used all the AI credits in your plan for this period. "
@@ -64,7 +67,7 @@ class CreditLimitMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = (scope.get("path") or "").rstrip("/")
-        if scope["type"] != "http" or scope.get("method") != "POST" or path not in AI_PATHS:
+        if scope["type"] != "http" or scope.get("method") != "POST" or (path not in AI_PATHS and not path.endswith(AI_SUFFIXES)):
             await self.app(scope, receive, send)
             return
 

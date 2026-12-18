@@ -74,7 +74,7 @@ def ai_usage_table_by_plan(
 
     def credits_fn(provider, model, prompt_tokens, completion_tokens, est_cost_usd):
         cost = estimate_cost(model, prompt_tokens, completion_tokens) if provider == "gemini" else est_cost_usd
-        return round(cost / CREDIT_USD)
+        return round(cost / CREDIT_USD, 4)
 
     plan_key = (plan or "").strip().lower() or None
     return build_plan_usage(

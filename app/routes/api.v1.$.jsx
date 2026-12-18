@@ -36,7 +36,7 @@ async function proxyToBackend(request, params) {
 
   if (!["GET", "HEAD"].includes(request.method.toUpperCase())) {
     // AI endpoints need the plan so the backend can enforce the credit limit
-    if (/^(report\/|merchant-images\/generate$|collection-seo\/propose$|agent\/(chat|proposals)$)/.test(splat)) {
+    if (/^(report\/|merchant-images\/generate$|collection-seo\/propose$|agent\/(chat|proposals)$|.+\/(category-proposal|value-proposals)$)/.test(splat)) {
       const planHeaders = await getAgentPlanHeaders(admin, session?.shop);
       for (const [name, value] of Object.entries(planHeaders)) headers.set(name, value);
       if (splat !== "merchant-images/generate") {

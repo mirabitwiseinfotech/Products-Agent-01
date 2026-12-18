@@ -44,17 +44,6 @@ export default function UsageCard({ credits, disabled, pendingKind, onRun }) {
           </Text>
         </InlineStack>
 
-        <InlineStack gap="200" wrap>
-          <Button variant="primary" disabled={disabled} loading={pendingKind === "normal"} onClick={() => onRun("normal")}>
-            <Label icon={Play}>Run normal answer</Label>
-          </Button>
-          <Button disabled={disabled} loading={pendingKind === "search"} onClick={() => onRun("search")}>
-            <Label icon={Search}>Run answer with 1 search</Label>
-          </Button>
-          <Button disabled={disabled} loading={pendingKind === "renew"} onClick={() => onRun("renew")}>
-            <Label icon={RefreshCw}>Renew month</Label>
-          </Button>
-        </InlineStack>
       </BlockStack>
     </AnimatedCard>
   );

@@ -21,6 +21,7 @@ import {
 } from "./collectionsBackend.server";
 import { applyProposals, undoAudit } from "./collectionsApply.server";
 import { getAgentPlanHeaders } from "../planHeaders.server";
+import { getAgentGeminiHeaders } from "../geminiKey.server";
 
 async function collectionBackendHeaders(admin, shop) {
   const planHeaders = await getAgentPlanHeaders(admin, shop);
@@ -288,7 +289,7 @@ export async function handleCollectionsAction(admin, shop, request) {
           p.categoryCandidatesError = "";
         });
         await Promise.race([
-          attachCategoryCandidates(admin, chunk, backendHeaders),
+          attachCategoryCandidates(admin, chunk, { ...backendHeaders, ...(await getAgentGeminiHeaders(admin)) }),
           new Promise((resolve) => setTimeout(() => { timedOut = true; resolve(); }, 20000)),
         ]);
       }
@@ -308,8 +309,8 @@ export async function handleCollectionsAction(admin, shop, request) {
     }
 
     if (intent === "propose") {
-      const body = await buildProposalRequestBody(admin, shop, payload, { runCategoryPrepare: true, headers: backendHeaders });
-      const result = await requestProposals(body, backendHeaders);
+      const body = await buildProposalRequestBody(admin, shop, payload, { runCategoryPrepare: true, headers: { ...backendHeaders, ...(await getAgentGeminiHeaders(admin)) } });
+      const result = await requestProposals(body, { ...backendHeaders, ...(await getAgentGeminiHeaders(admin)) });
       return jsonResponse({ intent, ...result });
     }
 
@@ -321,7 +322,7 @@ export async function handleCollectionsAction(admin, shop, request) {
         ? formatBackendProposalPayload(shop, payload.collections, payload.products, payload, payload.candidatesById || null)
         : await buildProposalRequestBody(admin, shop, payload, { runCategoryPrepare: false, headers: backendHeaders });
       try {
-        const started = await startProposalJob(body, backendHeaders);
+        const started = await startProposalJob(body, { ...backendHeaders, ...(await getAgentGeminiHeaders(admin)) });
         return jsonResponse({ intent, ...started });
       } catch (error) {
         if (error.status === 404) {
