@@ -97,11 +97,18 @@ async function loadState(admin) {
       : Date.now() > new Date(record.periodEnd).getTime());
 
   if (stale) {
+    // Plan change inside a running paid cycle: keep the old cycle window so used credits carry over.
+    let effectiveEnd = null;
+    if (record && record.subscriptionId && subId && record.subscriptionId !== subId) {
+      const prevEnd = new Date(record.effectiveEnd || record.periodEnd).getTime();
+      if (Number.isFinite(prevEnd) && prevEnd > Date.now()) effectiveEnd = new Date(prevEnd).toISOString();
+    }
     record = {
       plan: plan.key,
       subscriptionId: subId,
       remaining: plan.credits,
       periodEnd: periodEnd ?? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      ...(effectiveEnd ? { effectiveEnd } : {}),
     };
     await saveRecord(admin, inst.id, record);
   }
@@ -112,7 +119,7 @@ function toView({ sub, plan, record }) {
   return {
     plan,
     subscription: sub ? { id: sub.id, test: sub.test, currentPeriodEnd: sub.currentPeriodEnd } : null,
-    credits: { remaining: record.remaining, total: plan.credits, periodEnd: record.periodEnd },
+    credits: { remaining: record.remaining, total: plan.credits, periodEnd: record.effectiveEnd || record.periodEnd },
   };
 }
 
@@ -162,7 +169,7 @@ async function recordedPlatformCredits(admin, installationId, periodEnd, planKey
 export async function getBillingState(admin) {
   const state = await loadState(admin);
   const view = toView(state);
-  const used = await recordedPlatformCredits(admin, state.installationId, state.record.periodEnd, state.plan.key);
+  const used = await recordedPlatformCredits(admin, state.installationId, state.record.effectiveEnd || state.record.periodEnd, state.plan.key);
   if (used !== null) {
     view.credits.remaining = Math.max(0, Math.floor(state.plan.credits - used));
   }
