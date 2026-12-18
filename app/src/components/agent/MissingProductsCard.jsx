@@ -19,7 +19,7 @@ export function MissingProductsCard({
   const products = useMemo(() => {
     const realFields = new Set(['title', 'description', 'category', 'tags', 'images', 'seo', 'seo_title', 'seo_description'])
     return (rawProducts || []).reduce((acc, prod) => {
-      if (prod && prod.weak_seo === false) {
+      if (prod && prod.weak_seo === false && /seo/i.test(String(filterField || ''))) {
         return acc
       }
       if (!Array.isArray(prod && prod.issues)) {
@@ -30,7 +30,7 @@ export function MissingProductsCard({
       if (issues.length > 0) acc.push({ ...prod, issues })
       return acc
     }, [])
-  }, [rawProducts])
+  }, [rawProducts, filterField])
 
   useEffect(() => {
     if (!disabled) {
