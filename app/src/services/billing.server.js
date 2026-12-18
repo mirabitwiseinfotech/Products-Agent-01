@@ -99,7 +99,7 @@ async function loadState(admin) {
   if (stale) {
     // Plan change inside a running paid cycle: keep the old cycle window so used credits carry over.
     let effectiveEnd = null;
-    if (record && record.subscriptionId && subId && record.subscriptionId !== subId) {
+    if (record && record.subscriptionId !== subId && (record.subscriptionId || record.effectiveEnd)) {
       const prevEnd = new Date(record.effectiveEnd || record.periodEnd).getTime();
       if (Number.isFinite(prevEnd) && prevEnd > Date.now()) effectiveEnd = new Date(prevEnd).toISOString();
     }
