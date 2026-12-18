@@ -23,6 +23,7 @@ import json
 import logging
 import re
 from typing import Any
+import unicodedata
 
 import httpx
 
@@ -45,6 +46,106 @@ _BROWSER_USER_AGENT = (
 _MEMORY_CACHE: dict[str, tuple[datetime, dict[str, Any]]] = {}
 _TRENDS_COOLDOWN_UNTIL: datetime | None = None
 _TRENDS_COOLDOWN_SECONDS = 300
+
+_LANGUAGE_SCRIPTS: dict[str, frozenset[str]] = {
+    # Latin-script languages
+    **{
+        code: frozenset({"LATIN"})
+        for code in (
+            "af", "ca", "cs", "da", "de", "en", "es", "et", "eu", "fi", "fr",
+            "gl", "hr", "hu", "id", "it", "lt", "lv", "ms", "nb", "nl", "nn",
+            "no", "pl", "pt", "ro", "sk", "sl", "sv", "sw", "tl", "tr", "vi",
+        )
+    },
+    # Non-Latin-script languages
+    **{code: frozenset({"CYRILLIC"}) for code in ("be", "bg", "kk", "ky", "mk", "mn", "ru", "sr", "tg", "uk")},
+    **{code: frozenset({"ARABIC"}) for code in ("ar", "fa", "ps", "ur")},
+    **{code: frozenset({"DEVANAGARI"}) for code in ("hi", "mr", "ne", "sa")},
+    "as": frozenset({"BENGALI"}),
+    "bn": frozenset({"BENGALI"}),
+    "el": frozenset({"GREEK"}),
+    "gu": frozenset({"GUJARATI"}),
+    "he": frozenset({"HEBREW"}),
+    "hy": frozenset({"ARMENIAN"}),
+    "iw": frozenset({"HEBREW"}),
+    "ja": frozenset({"HIRAGANA", "KATAKANA", "CJK"}),
+    "ka": frozenset({"GEORGIAN"}),
+    "kn": frozenset({"KANNADA"}),
+    "ko": frozenset({"HANGUL"}),
+    "ml": frozenset({"MALAYALAM"}),
+    "pa": frozenset({"GURMUKHI"}),
+    "ta": frozenset({"TAMIL"}),
+    "te": frozenset({"TELUGU"}),
+    "th": frozenset({"THAI"}),
+    "zh": frozenset({"CJK"}),
+}
+
+
+def extract_latin_tokens(*texts: Any) -> set[str]:
+    """Extract lowercased Latin-script alphanumeric tokens from product/brand metadata."""
+    tokens: set[str] = set()
+    for text in texts:
+        if isinstance(text, (list, tuple, set)):
+            for item in text:
+                tokens.update(extract_latin_tokens(item))
+        elif text:
+            for tok in re.findall(r"[A-Za-z0-9]+", str(text).casefold()):
+                if len(tok) >= 2:
+                    tokens.add(tok)
+    return tokens
+
+
+def is_keyword_language_valid(
+    keyword: str,
+    *,
+    language: str = "en",
+    allowed_latin_tokens: set[str] | None = None,
+) -> bool:
+    """
+    Validate that a keyword's Unicode scripts match the target language.
+
+    - For Latin-script languages (e.g. 'en'), all alphabetic characters must be LATIN.
+    - For non-Latin languages (e.g. 'ru', 'ja', 'ar'), characters must belong to the
+      language's script or LATIN (for brand/product names). Purely Latin keywords in
+      a non-Latin language are preserved when they match allowed_latin_tokens (or when
+      no product token filter is supplied).
+    """
+    kw = str(keyword or "").strip()
+    if not kw:
+        return False
+
+    lang = str(language or "en").strip().lower().replace("_", "-").split("-")[0]
+    expected_scripts = _LANGUAGE_SCRIPTS.get(lang)
+    if not expected_scripts:
+        return True
+
+    alpha_scripts: set[str] = set()
+    for ch in kw:
+        if ch.isalpha():
+            uname = unicodedata.name(ch, "")
+            script = uname.split(" ", 1)[0] if uname else ""
+            if script:
+                alpha_scripts.add(script)
+
+    if not alpha_scripts:
+        return bool(re.search(r"[0-9]", kw))
+
+    if expected_scripts == frozenset({"LATIN"}):
+        return alpha_scripts.issubset({"LATIN"})
+
+    allowed_scripts = expected_scripts | {"LATIN"}
+    if not alpha_scripts.issubset(allowed_scripts):
+        return False
+
+    if alpha_scripts & expected_scripts:
+        return True
+
+    # Purely Latin keyword in a non-Latin target language: preserve legitimate
+    # brand/product tokens when known, or allow at raw provider level if None.
+    if allowed_latin_tokens is None:
+        return True
+    kw_latin = extract_latin_tokens(kw)
+    return bool(kw_latin) and kw_latin.issubset(allowed_latin_tokens)
 _FAILURE_CACHE_TTL_SECONDS = 60
 
 STATUS_TRENDS_COMPLETED = "Trends Research Completed"
@@ -268,6 +369,7 @@ async def fetch_google_trends_keywords(
     cfg: Any = settings,
     http_client: httpx.AsyncClient | None = None,
     warm_up_session: bool | None = None,
+    allowed_latin_tokens: set[str] | None = None,
 ) -> dict[str, Any]:
     """
     Provider A: Retrieve Google Trends interest & top/rising related queries.
@@ -356,7 +458,7 @@ async def fetch_google_trends_keywords(
             items = []
             for entry in data.get("relatedQueries") or []:
                 kw = str(entry.get("query") or "").strip()
-                if not kw:
+                if not kw or not is_keyword_language_valid(kw, language=language, allowed_latin_tokens=allowed_latin_tokens):
                     continue
                 is_rising = bool(entry.get("isRising"))
                 items.append({
@@ -523,7 +625,11 @@ async def fetch_google_trends_keywords(
                     is_rising_list = idx == 1
                     for item in ranked.get("rankedKeyword") or []:
                         kw = str(item.get("query") or "").strip()
-                        if not kw or kw.casefold() in seen_kw:
+                        if (
+                            not kw
+                            or kw.casefold() in seen_kw
+                            or not is_keyword_language_valid(kw, language=language, allowed_latin_tokens=allowed_latin_tokens)
+                        ):
                             continue
                         seen_kw.add(kw.casefold())
                         raw_val = item.get("value")
@@ -646,6 +752,7 @@ async def fetch_google_autocomplete_keywords(
     language: str = "en",
     cfg: Any = settings,
     http_client: httpx.AsyncClient | None = None,
+    allowed_latin_tokens: set[str] | None = None,
 ) -> dict[str, Any]:
     """
     Provider B: Retrieve Google Autocomplete search suggestions using product seeds
@@ -696,7 +803,11 @@ async def fetch_google_autocomplete_keywords(
                     raw_list = payload[1] if isinstance(payload, list) and len(payload) > 1 and isinstance(payload[1], list) else []
                     for item in raw_list:
                         kw = str(item or "").strip()
-                        if not kw or kw.casefold() in seen:
+                        if (
+                            not kw
+                            or kw.casefold() in seen
+                            or not is_keyword_language_valid(kw, language=language, allowed_latin_tokens=allowed_latin_tokens)
+                        ):
                             continue
                         seen.add(kw.casefold())
                         suggestions.append({
@@ -832,6 +943,14 @@ async def research_product_keywords(
         }
 
     ttl_seconds = int(getattr(cfg, "KEYWORD_RESEARCH_CACHE_TTL_SECONDS", 21600) or 21600)
+    allowed_latin_tokens = extract_latin_tokens(
+        product.get("title"),
+        product.get("vendor"),
+        product.get("productType"),
+        (product.get("category") or {}).get("fullName"),
+        product.get("tags"),
+        seeds_info["collections"],
+    )
     key = _cache_key(
         product_id=product_id,
         seeds=seed_keywords,
@@ -844,13 +963,24 @@ async def research_product_keywords(
         if cached:
             cached["is_cached"] = True
             cached["cache_hit"] = True
-            cached["research_freshness"] = "Cached" if cached.get("available") else "Fallback"
+            valid_cached_ideas = []
             for item in cached.get("keyword_ideas") or []:
-                if isinstance(item, dict) and item.get("keyword"):
-                    if not item.get("intents"):
-                        item["intents"] = classify_keyword_intents(item["keyword"], country=eff_country)
-                    if not item.get("intent"):
-                        item["intent"] = item["intents"][0]
+                if not isinstance(item, dict) or not item.get("keyword"):
+                    continue
+                if not is_keyword_language_valid(
+                    item["keyword"],
+                    language=eff_lang,
+                    allowed_latin_tokens=allowed_latin_tokens,
+                ):
+                    continue
+                if not item.get("intents"):
+                    item["intents"] = classify_keyword_intents(item["keyword"], country=eff_country)
+                if not item.get("intent"):
+                    item["intent"] = item["intents"][0]
+                valid_cached_ideas.append(item)
+            cached["keyword_ideas"] = valid_cached_ideas
+            cached["available"] = bool(valid_cached_ideas)
+            cached["research_freshness"] = "Cached" if cached.get("available") else "Fallback"
             return cached
 
     trends_res, auto_res = await asyncio.gather(
@@ -860,6 +990,7 @@ async def research_product_keywords(
             language=eff_lang,
             cfg=cfg,
             http_client=http_client,
+            allowed_latin_tokens=allowed_latin_tokens,
         ),
         fetch_google_autocomplete_keywords(
             seed_keywords,
@@ -867,6 +998,7 @@ async def research_product_keywords(
             language=eff_lang,
             cfg=cfg,
             http_client=http_client,
+            allowed_latin_tokens=allowed_latin_tokens,
         ),
     )
 
@@ -874,7 +1006,7 @@ async def research_product_keywords(
     merged_map: dict[str, dict[str, Any]] = {}
     for item in (trends_res.get("keywords") or []) + (auto_res.get("keywords") or []):
         kw = str(item.get("keyword") or "").strip()
-        if not kw:
+        if not kw or not is_keyword_language_valid(kw, language=eff_lang, allowed_latin_tokens=allowed_latin_tokens):
             continue
         norm = re.sub(r"\s+", " ", kw.casefold()).strip()
         if norm not in merged_map:

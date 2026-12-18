@@ -25,6 +25,8 @@ from app.services.keyword_research_service import (
     STATUS_SHOPIFY_ONLY,
     STATUS_UNAVAILABLE,
     classify_keyword_intents,
+    extract_latin_tokens,
+    is_keyword_language_valid,
 )
 
 _STOPWORDS = {
@@ -74,7 +76,7 @@ def _fallback_product_keywords(title: str, product_type: str) -> tuple[str | Non
 
 
 def _tokenize(text: str) -> set[str]:
-    tokens = re.findall(r"[a-z0-9]+", (text or "").casefold())
+    tokens = re.findall(r"[^\W_]+", (text or "").casefold())
     return {t for t in tokens if len(t) >= 2 and t not in _STOPWORDS}
 
 
@@ -89,7 +91,7 @@ def _intent_score(keyword: str, intents: list[str] | None = None) -> float:
         return 0.01
     if intent_set & {"local", "seasonal"}:
         return 0.10
-    tokens = set(re.findall(r"[a-z0-9]+", kw_lower))
+    tokens = set(re.findall(r"[^\W_]+", kw_lower))
     if tokens & _COMMERCIAL_INTENT_TOKENS:
         return 0.12
     return 0.04
@@ -168,6 +170,15 @@ def select_keywords_for_product(
     scored_candidates: list[dict[str, Any]] = []
     seen_norm: set[str] = set()
     rejected_keywords: list[dict[str, str]] = []
+    target_language = str(research_result.get("language") or "en").strip().lower()
+    allowed_latin_tokens = extract_latin_tokens(
+        title,
+        product.get("vendor"),
+        product_type,
+        category,
+        tags,
+        collections,
+    )
 
     for idea in research_result.get("keyword_ideas") or []:
         kw = str(idea.get("keyword") or "").strip()
@@ -177,6 +188,14 @@ def select_keywords_for_product(
         if kw_norm in seen_norm:
             continue
         seen_norm.add(kw_norm)
+
+        if not is_keyword_language_valid(
+            kw,
+            language=target_language,
+            allowed_latin_tokens=allowed_latin_tokens,
+        ):
+            rejected_keywords.append({"keyword": kw, "reason": "language_mismatch"})
+            continue
 
         kw_tokens = _tokenize(kw)
         if not kw_tokens:

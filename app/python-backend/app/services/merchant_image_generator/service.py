@@ -222,14 +222,15 @@ def _sync_chat_message_generated_image(
     try:
         from app.db.mongodb import proposal_collection
 
-        prop_status = "approved" if shopify_uploaded else "rejected"
+        now_dt = datetime.now(timezone.utc)
+        base_filter = {
+            "store": str(store_id).strip(),
+            "generated_image.image_id": str(image_id).strip(),
+        }
         prop_updates: dict = {
-            "approval_status": prop_status,
-            "status": prop_status,
-            "lifecycle_status": prop_status,
             "generated_image.status": status,
             "generated_image.shopify_uploaded": shopify_uploaded,
-            "updated_at": datetime.now(timezone.utc),
+            "updated_at": now_dt,
         }
         if media_id is not None:
             prop_updates["generated_image.media_id"] = media_id
@@ -238,13 +239,43 @@ def _sync_chat_message_generated_image(
         if alt_text is not None:
             prop_updates["generated_image.alt_text"] = alt_text
 
-        proposal_collection.update_many(
-            {
-                "store": str(store_id).strip(),
-                "generated_image.image_id": str(image_id).strip(),
-            },
-            {"$set": prop_updates},
-        )
+        # Always synchronize generated_image metadata on all matching proposals
+        # without overwriting combined/text proposals' approval or verification state.
+        proposal_collection.update_many(base_filter, {"$set": prop_updates})
+
+        # Only update top-level approval/lifecycle status for genuinely image-only proposals,
+        # and never mark a failed upload as rejected unless status == "rejected".
+        image_only_filter = {
+            **base_filter,
+            "proposed_updates": {"$in": [None, {}]},
+            "category_proposal.proposal_id": {"$in": [None, ""]},
+            "alt_text_proposals.proposal_id": {"$exists": False},
+        }
+        if shopify_uploaded:
+            proposal_collection.update_many(
+                image_only_filter,
+                {
+                    "$set": {
+                        "approval_status": "approved",
+                        "status": "verified",
+                        "lifecycle_status": "verified",
+                        "verified_at": now_dt,
+                        "updated_at": now_dt,
+                    }
+                },
+            )
+        elif str(status or "").strip().lower() == "rejected":
+            proposal_collection.update_many(
+                image_only_filter,
+                {
+                    "$set": {
+                        "approval_status": "rejected",
+                        "status": "rejected",
+                        "lifecycle_status": "rejected",
+                        "updated_at": now_dt,
+                    }
+                },
+            )
     except Exception as exc:
         logger.warning("Could not sync proposal_collection for image %s: %s", image_id, exc)
 
