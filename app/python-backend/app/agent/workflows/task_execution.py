@@ -539,13 +539,15 @@ async def execute_planned_task(
                                         except Exception:
                                             _img_task = {}
                                         from app.core.config import settings as _img_settings
+                                        from app.key_usage.context import current_shop_domain as _img_ctx_shop
                                         _img_store_domain = (
                                             locals().get("store_domain")
                                             or locals().get("shop_domain")
                                             or _img_task.get("store")
-                                            or getattr(locals().get("shopify_client"), "shop_domain", None)
-                                            or _img_settings.SHOPIFY_STORE_DOMAIN
+                                            or _img_ctx_shop.get()
                                         )
+                                        if not _img_store_domain:
+                                            raise RuntimeError("Store could not be verified for image generation.")
 
                                         from app.services.image_prompt_builder import build_safe_object_prompt
                                         _safe_cat = ""
