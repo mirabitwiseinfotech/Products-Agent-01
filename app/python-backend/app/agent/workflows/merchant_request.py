@@ -597,6 +597,10 @@ async def run_merchant_request(
 
 
     # Generate an actual image only after Shopify product matching succeeds.
+    if is_actual_img and not (explicit_product_match or explicit_product_matches):
+        from app.agent.workflows.image_intent_router import wants_real_images_for_catalog as _wants_imgs_catalog
+        if _wants_imgs_catalog(message):
+            scope = "all_products"
     if is_actual_img and (explicit_product_match or explicit_product_matches or not (scope in {"all_products", "incomplete_products"})):
         target_matches = (
             [explicit_product_match]
