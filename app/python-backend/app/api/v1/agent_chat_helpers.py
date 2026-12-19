@@ -416,7 +416,7 @@ async def _answer_missing_category_request(
             elif pid_ in rejected_ids or pid_ in _skip:
                 suggestions[id(prod)] = {
                     "status": "skipped",
-                    "reason": "Skipped: rejected before, or no suggestion was available.",
+                    "reason": ("Skipped: you rejected the earlier category suggestion. Type 'retry' to get a new one." if pid_ in rejected_ids else "Skipped: no reliable suggestion was found recently. Type 'retry' to try again now."),
                 }
             else:
                 candidates.append(prod)
@@ -522,7 +522,7 @@ async def _answer_missing_category_request(
         elif skipped_count:
             reply += (
                 f" {skipped_count} product(s) have no proposal "
-                "(rejected before, or no suggestion was available)."
+                "(rejected before, or no suggestion was available). Type 'retry' to try them again."
             )
             _why = "; ".join(
                 f"{i.get('title')}: {i.get('reason')}"

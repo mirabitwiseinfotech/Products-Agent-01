@@ -2,8 +2,9 @@ import { Badge, Checkbox, Text } from "@shopify/polaris";
 import { FIELD_LABELS, displayValue } from "../../services/collections/collectionsConstants";
 import { afterCellStyle, beforeCellStyle, tableStyle, tableWrapStyle, tdStyle, thStyle } from "../../services/collections/collectionsStyles";
 import GeneratedImagePreview from "../agent/GeneratedImagePreview";
+import EditableTagsCell from "./EditableTagsCell";
 
-export default function ProposalReviewTable({ proposals, selected, onToggle, onToggleAll }) {
+export default function ProposalReviewTable({ proposals, selected, onToggle, onToggleAll, onEditTags }) {
   const allSelected = proposals.length > 0 && proposals.every((p) => selected.has(p.id));
   return (
     <div style={tableWrapStyle}>
@@ -43,6 +44,8 @@ export default function ProposalReviewTable({ proposals, selected, onToggle, onT
                     status={p.proposed?.status}
                     showActions={false}
                   />
+                ) : p.field === "tags" && onEditTags ? (
+                  <EditableTagsCell tags={p.proposed} onChange={(next) => onEditTags(p.id, next)} />
                 ) : displayValue(p.field, p.proposed)}
               </td>
             </tr>

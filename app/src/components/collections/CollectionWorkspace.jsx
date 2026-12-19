@@ -788,6 +788,10 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
     await runBatch(failedProducts, batchStateRef.current?.batchIndex ?? 0, { isRetry: true, retryFieldsByProduct });
   };
 
+  const editProposalTags = (id, tags) => {
+    setProposals((prev) => prev.map((p) => (p.id === id && p.field === "tags" ? { ...p, proposed: tags } : p)));
+  };
+
   const discardProposals = () => {
     setProposals([]);
     setSelected(new Set());
@@ -1095,6 +1099,7 @@ export default function CollectionWorkspace({ workspace, shop, onClose }) {
               selected={selected}
               onToggle={(id) => toggleInSet(setSelected, id)}
               onToggleAll={() => setSelected(selected.size === proposals.length ? new Set() : new Set(proposals.map((p) => p.id)))}
+              onEditTags={editProposalTags}
             />
             <InlineStack align="space-between">
               <Button onClick={discardProposals}>Discard</Button>
