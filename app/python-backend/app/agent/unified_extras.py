@@ -43,18 +43,24 @@ def should_attach(improvement_type: str | None, message: str | None = None) -> b
     return (improvement_type or "").lower() in {"combined", "all", "improve_all", "improve_all_issues"}
 
 
-def _keyword_alt(title: Any, keyword_research: dict, index: int) -> str | None:
-    """Alt text that names the product and one researched keyword it does not already contain."""
+def _keyword_alt(title: Any, keyword_research: dict, index: int, *, vendor: str = "", product_type: str = "", facts_corpus: str = "") -> str | None:
+    """Clean, plain-text descriptive alt text validated by _build_clean_alt_text."""
+    from app.agent_guides.seo.generator import _build_clean_alt_text
+
     clean_title = re.sub(r"\s+", " ", str(title or "")).strip()
     if not clean_title:
         return None
-    candidates = [str(keyword_research.get("primary_keyword") or "").strip()]
-    candidates += [str(k).strip() for k in (keyword_research.get("supporting_keywords") or [])]
-    keyword = next((k for k in candidates if k and k.casefold() not in clean_title.casefold()), "")
-    if not keyword:
+    suffix = f" (view {index})" if index and index > 1 else ""
+    raw = _build_clean_alt_text(
+        "",
+        product_title=clean_title,
+        vendor=vendor,
+        product_type=product_type,
+        facts_corpus=facts_corpus,
+    )
+    if not raw:
         return None
-    suffix = f", image {index}" if index and index > 1 else ""
-    return f"{clean_title} - {keyword}{suffix}"[:125]
+    return f"{raw}{suffix}"[:125].strip()
 
 
 async def attach_unified_extras(
@@ -124,9 +130,25 @@ async def attach_unified_extras(
 
                 missing = base._missing_images((product.get("media") or {}).get("nodes"))
                 if missing:
+                    _facts_corpus = " ".join(
+                        p for p in (
+                            str(product.get("title") or ""),
+                            str(product.get("vendor") or ""),
+                            str(product.get("productType") or ""),
+                            " ".join(str(t) for t in (product.get("tags") or []) if t),
+                            re.sub(r"<[^>]*>", " ", str(product.get("descriptionHtml") or "")),
+                        ) if p
+                    )
                     images = []
                     for item in missing:
-                        proposed = _keyword_alt(product.get("title"), keyword_research, item.get("position") or 1) or base.build_alt_text(
+                        proposed = _keyword_alt(
+                            product.get("title"),
+                            keyword_research,
+                            item.get("position") or 1,
+                            vendor=str(product.get("vendor") or ""),
+                            product_type=str(product.get("productType") or ""),
+                            facts_corpus=_facts_corpus,
+                        ) or base.build_alt_text(
                             product.get("title"), product.get("productType"), product.get("vendor"), item.get("position") or 1
                         )
                         images.append({

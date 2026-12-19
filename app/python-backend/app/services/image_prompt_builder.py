@@ -171,9 +171,14 @@ def build_ecommerce_image_prompt(
 
     full_prompt = " ".join(prompt_parts) + "\n\n" + NEGATIVE_CONSTRAINTS
 
-    alt_text = f"Professional e-commerce product photograph of {title}"
-    if product_type:
-        alt_text += f" ({product_type})"
+    from app.agent_guides.seo.generator import _build_clean_alt_text
+
+    alt_text = _build_clean_alt_text(
+        "",
+        product_title=title,
+        vendor=vendor,
+        product_type=product_type,
+    )
 
     concept_summary = (
         f"Photorealistic commercial hero studio photograph of {title} with centered composition, "
@@ -242,9 +247,14 @@ async def generate_ai_image_prompt(
             if "no text" not in cleaned.lower() and "watermark" not in cleaned.lower():
                 cleaned += f"\n\n{NEGATIVE_CONSTRAINTS}"
 
-            alt_text = f"Professional e-commerce product photograph of {title}"
-            if product_type:
-                alt_text += f" ({product_type})"
+            from app.agent_guides.seo.generator import _build_clean_alt_text
+
+            alt_text = _build_clean_alt_text(
+                "",
+                product_title=title,
+                vendor=vendor,
+                product_type=product_type,
+            )
 
             return {
                 "prompt": cleaned,

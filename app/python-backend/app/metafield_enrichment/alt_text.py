@@ -96,17 +96,18 @@ def build_alt_text(title, product_type=None, vendor=None, index: int = 1) -> str
     ptype = _clean(product_type)
     brand = _clean(vendor)
     suffix = f", image {index}" if index and index > 1 else ""
-    base = f"Product photo of {title}"
-    full = base
-    if ptype and ptype.lower() not in title.lower():
-        full += f" ({ptype})"
-    if brand and brand.lower() not in full.lower():
-        full += f" by {brand}"
-    for candidate in (full + suffix, base + suffix):
-        if len(candidate.split()) <= 20:
-            return candidate[:500]
+    from app.agent_guides.seo.generator import _build_clean_alt_text
+
+    cleaned_alt = _build_clean_alt_text(
+        "",
+        product_title=title,
+        vendor=brand,
+        product_type=ptype,
+    )
+    if cleaned_alt:
+        return f"{cleaned_alt}{suffix}"[:125].strip()
     short_title = " ".join(title.split()[:14])
-    return f"Product photo of {short_title}{suffix}"[:500]
+    return f"{short_title}{suffix}"[:125].strip()
 
 
 def _missing_images(media_nodes):

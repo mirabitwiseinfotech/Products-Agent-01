@@ -743,38 +743,53 @@ def select_keywords_for_product(
 
     # Fill supporting keywords ONLY with grounded, non-price/discount, non-trivia candidates.
     supporting = list(commercial_supporting)
-    used_sup = {primary["keyword"], *(c["keyword"] for c in supporting)}
+    used_sup = {primary["keyword"].casefold(), *(c["keyword"].casefold() for c in supporting)}
     if len(supporting) < max_supporting:
         for cand in remaining:
             if (
-                cand["keyword"] not in used_sup
+                cand["keyword"].casefold() not in used_sup
                 and cand.get("copy_eligible", True)
                 and not cand.get("is_price_or_question")
                 and cand["word_count"] >= 2
             ):
                 supporting.append(cand)
-                used_sup.add(cand["keyword"])
+                used_sup.add(cand["keyword"].casefold())
                 if len(supporting) >= max_supporting:
                     break
     if len(supporting) < max_supporting:
         for cand in informational_list:
-            if cand["keyword"] not in used_sup and cand.get("copy_eligible", True):
+            if cand["keyword"].casefold() not in used_sup and cand.get("copy_eligible", True):
                 supporting.append(cand)
-                used_sup.add(cand["keyword"])
+                used_sup.add(cand["keyword"].casefold())
                 if len(supporting) >= max_supporting:
                     break
 
     if len(long_tail) < max_long_tail:
-        used_lt = {primary["keyword"], *(c["keyword"] for c in supporting), *(c["keyword"] for c in long_tail)}
+        used_lt = {
+            primary["keyword"].casefold(),
+            *(c["keyword"].casefold() for c in supporting),
+            *(c["keyword"].casefold() for c in long_tail),
+        }
         for cand in remaining:
             if (
-                cand["keyword"] not in used_lt
+                cand["keyword"].casefold() not in used_lt
                 and cand.get("copy_eligible", True)
                 and cand["word_count"] >= 3
                 and len(long_tail) < max_long_tail
             ):
                 long_tail.append(cand)
-                used_lt.add(cand["keyword"])
+                used_lt.add(cand["keyword"].casefold())
+
+    def _dedupe_ci(items: list[str]) -> list[str]:
+        out: list[str] = []
+        seen_ci: set[str] = set()
+        for item in items:
+            s = re.sub(r"\s+", " ", str(item or "").strip())
+            key = s.casefold()
+            if s and key not in seen_ci:
+                seen_ci.add(key)
+                out.append(s)
+        return out
 
     selected_all = [primary, *supporting, *long_tail]
     commercial_available = primary["is_commercial"] or len(commercial_supporting) > 0
@@ -800,7 +815,7 @@ def select_keywords_for_product(
     for cand in selected_all + informational_list[:5]:
         for intent_key in (cand.get("intents") or [cand.get("intent") or "informational"]):
             bucket = intent_summary.setdefault(intent_key, [])
-            if cand["keyword"] not in bucket:
+            if cand["keyword"].casefold() not in {b.casefold() for b in bucket}:
                 bucket.append(cand["keyword"])
     intent_distribution = {k: len(v) for k, v in intent_summary.items()}
 
@@ -817,11 +832,11 @@ def select_keywords_for_product(
         "retrieved_at": research_result.get("retrieved_at"),
         "interest_summary": research_result.get("interest_summary"),
         "primary_keyword": primary_kw,
-        "supporting_keywords": [c["keyword"] for c in supporting],
-        "commercial_supporting_keywords": [c["keyword"] for c in commercial_supporting],
-        "informational_keywords": [c["keyword"] for c in informational_list[:5]],
-        "long_tail_keywords": [c["keyword"] for c in long_tail],
-        "research_only_keywords": [c["keyword"] for c in research_only],
+        "supporting_keywords": _dedupe_ci([c["keyword"] for c in supporting]),
+        "commercial_supporting_keywords": _dedupe_ci([c["keyword"] for c in commercial_supporting]),
+        "informational_keywords": _dedupe_ci([c["keyword"] for c in informational_list])[:5],
+        "long_tail_keywords": _dedupe_ci([c["keyword"] for c in long_tail]),
+        "research_only_keywords": _dedupe_ci([c["keyword"] for c in research_only]),
         "commercial_keywords_available": commercial_available,
         "commercial_relevance_status": commercial_relevance_status,
         "intent_summary": intent_summary,

@@ -55,10 +55,17 @@ async def prepare_product_image_proposal(
         re.IGNORECASE,
     )
     if url_match:
+        from app.agent_guides.seo.generator import _build_clean_alt_text
+
         url = url_match.group(0)
         return {
             "url": url,
-            "altText": f"Product photography of {prod_title}",
+            "altText": _build_clean_alt_text(
+                "",
+                product_title=prod_title,
+                vendor=vendor,
+                product_type=ptype,
+            ),
             "reason": "Merchant-provided image URL to add to Shopify product media.",
             "is_ai_generated": False,
             "has_prompt_only": False,
@@ -80,8 +87,15 @@ async def prepare_product_image_proposal(
             merchant_preferences=message,
         )
 
+    from app.agent_guides.seo.generator import _build_clean_alt_text
+
     prompt = prompt_data["prompt"]
-    alt_text = prompt_data["alt_text"]
+    alt_text = _build_clean_alt_text(
+        prompt_data.get("alt_text") or "",
+        product_title=prod_title,
+        vendor=vendor,
+        product_type=ptype,
+    )
 
     existing_images = (product.get("images") or {}).get("nodes", [])
     featured_img = (product.get("featuredImage") or {}).get("url")
