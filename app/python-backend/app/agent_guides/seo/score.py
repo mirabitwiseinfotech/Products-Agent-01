@@ -12,12 +12,12 @@ Usage
     from .score import score_seo, score_seo_pair
 
     result = score_seo(
-        seo_title="Buy Gardening Tool Online | Khurpa Steel Handle GreenRoot",
-        meta_description="Shop the Khurpa Steel Handle ...",
-        name="Khurpa Steel Handle with Grip No. MMI 89",
-        brand="GreenRoot",
+        seo_title="Buy Gardening Tool Online | Steel Hand Trowel ExampleBrand",
+        meta_description="Shop the Steel Hand Trowel ...",
+        name="Steel Hand Trowel",
+        brand="ExampleBrand",
         primary_keyword="gardening tool online",
-        supporting_keywords=["khurpa tool price", "steel handle price"],
+        supporting_keywords=["hand trowel price", "steel trowel price"],
         kind="product",            # or "collection"
     )
     result["label"]  # "85/100"
@@ -295,15 +295,15 @@ def score_seo_pair(
 
 if __name__ == "__main__":
     demo = score_seo(
-        seo_title="Buy Gardening Tool Online | Khurpa Steel Handle GreenRoot",
+        seo_title="Buy Gardening Tool Online | Steel Hand Trowel ExampleBrand",
         meta_description=(
-            "Shop the Khurpa Steel Handle with Grip No. MMI 89 by GreenRoot online. "
+            "Shop the Steel Hand Trowel by ExampleBrand online. "
             "Essential gardening tool designed for planting, weeding, and soil preparation."
         ),
-        name="Khurpa Steel Handle with Grip No. MMI 89 - Gardening Tool",
-        brand="GreenRoot",
+        name="Steel Hand Trowel - Gardening Tool",
+        brand="ExampleBrand",
         primary_keyword="gardening tool online",
-        supporting_keywords=["khurpa tool price", "steel handle price", "gardening tool price"],
+        supporting_keywords=["hand trowel price", "steel trowel price", "gardening tool price"],
     )
     print(demo["label"], demo["grade"])
     for row in demo["breakdown"]:

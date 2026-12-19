@@ -1,11 +1,14 @@
-export const PLANS = {
-  free:    { key: "free",    name: "Free",    price: 0,  credits: 200,   support: null },
-  starter: { key: "starter", name: "Starter", price: 40, credits: 10000, support: "Email support" },
-  growth:  { key: "growth",  name: "Growth",  price: 60, credits: 18000, support: "Priority support" },
-  pro:     { key: "pro",     name: "Pro",     price: 90, credits: 30000, support: "Priority support" },
-};
+import { PLANS as PLAN_LIST, CREDITS } from "./billingplans.js";
 
-export const COST = { normal: 8, search: 14 };
+// Built from billingplans.js, the single place where plans are defined.
+export const PLANS = Object.fromEntries(
+  PLAN_LIST.map((p) => [
+    p.id,
+    { key: p.id, name: p.name, price: p.price, credits: p.credits, support: p.support ?? null },
+  ]),
+);
+
+export const COST = { normal: CREDITS.answer, search: CREDITS.search };
 export const isTestBilling = () => process.env.BILLING_TEST !== "false";
 
 const STATE_QUERY = `#graphql

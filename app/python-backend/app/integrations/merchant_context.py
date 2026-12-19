@@ -285,7 +285,7 @@ def resolve_store_context(
     2. External Application API Key (X-API-Key) + Shop Domain (X-Shop-Domain)
     3. Explicit legacy single-store fallback ONLY when allow_legacy_fallback is True.
 
-    Never falls back to GreenRoot on multi-store requests.
+    Never falls back to a default store on multi-store requests.
     """
     # -------------------------------------------------------------
     # 1. Shopify App Bridge Session Token
@@ -374,7 +374,7 @@ def resolve_store_context(
         # Verify active connection exists for (application_id, target_shop)
         conn_record = get_shopify_connection_record(application_id, target_shop)
         if not conn_record:
-            # If legacy fallback allowed and matches greenroot, allow if connection exists or legacy mode
+            # If legacy fallback is allowed and the target is the configured default store, allow it
             if allow_legacy_fallback and target_shop == settings.SHOPIFY_STORE_DOMAIN:
                 from app.shopify.access import shopify_client
                 return StoreContext(
