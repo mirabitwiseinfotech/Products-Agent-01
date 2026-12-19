@@ -6,7 +6,7 @@ Responsibilities:
 - Retrieves real shop identity (shop name, canonical myshopify domain) and live product catalog data.
 - Counts real products returned without mutating anything.
 - Enforces strict tenant isolation: creates ShopifyClient strictly for the target store and application.
-- Never falls back to default store or GreenRoot credentials.
+- Never falls back to a default store or another store's credentials.
 - Persists verification result (shop_name, product_count, verification_status, verified_at, verification_error).
 - Marks store active ONLY after successful live verification.
 """
@@ -70,7 +70,7 @@ async def verify_store_connection(
     """
     Verify a connected Shopify store using read-only Admin GraphQL queries.
 
-    1. Uses the specific store's credentials (never falls back to GreenRoot or another store).
+    1. Uses the specific store's credentials (never falls back to a default store or another store).
     2. Performs read-only GraphQL query for shop details and product list.
     3. Counts returned products.
     4. Updates MongoDB connection record with verification details and product count.

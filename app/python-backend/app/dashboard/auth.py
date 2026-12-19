@@ -23,7 +23,7 @@ def _b64(data: str) -> bytes:
 
 
 def verify_session_token(token: str) -> str:
-    """Returns the shop domain (e.g. greenroot-vaezy4pd.myshopify.com) or raises AuthError."""
+    """Returns the shop domain (e.g. your-store.myshopify.com) or raises AuthError."""
     if not config.SHOPIFY_API_SECRET or not config.SHOPIFY_API_KEY:
         raise AuthError("SHOPIFY_API_KEY / SHOPIFY_API_SECRET are not set")
     try:
