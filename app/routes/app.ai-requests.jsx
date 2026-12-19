@@ -1,5 +1,4 @@
 import { authenticate } from "../shopify.server";
-import { getBillingState } from "../src/services/billing.server";
 import { BYO_GEMINI_PLAN_KEYS } from "../src/services/billingplans";
 
 export const loader = async ({ request }) => {
