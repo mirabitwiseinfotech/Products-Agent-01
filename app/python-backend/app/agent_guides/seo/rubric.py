@@ -202,12 +202,23 @@ def _title_items(title: str, kw: str, name: str, brand: str) -> list[dict]:
         e, note = 0, f"{n} chars (target 30-60)"
     items.append(_item("title_length", "Title length", e, 4, note))
 
-    if kw and _has_phrase(title, kw):
-        pos = _norm(title).find(_norm(kw))
-        early = pos <= max(1, len(_norm(title)) // 2)
+    if kw and (_has_phrase(title, kw) or _has_tokens(title, kw)):
+        norm_title = _norm(title)
+        norm_kw = _norm(kw)
+        if _has_phrase(title, kw):
+            pos = norm_title.find(norm_kw)
+            early = pos <= max(1, len(norm_title) // 2)
+        else:
+            title_toks = _tokens(title)
+            need = set(_content(kw))
+            matched_positions = [
+                i for i, t in enumerate(title_toks)
+                if any(_token_matches(n, (t,)) for n in need)
+            ]
+            early = bool(matched_positions) and (
+                (sum(matched_positions) / len(matched_positions)) <= max(1, len(title_toks) // 2)
+            )
         e, note = (4, "primary keyword in first half") if early else (3, "primary keyword present but late")
-    elif kw and _has_tokens(title, kw):
-        e, note = 2, "keyword words present, not as one phrase"
     else:
         e, note = 0, "primary keyword missing"
     items.append(_item("title_keyword", "Primary keyword in title", e, 4, note))
@@ -243,10 +254,8 @@ def _meta_items(meta: str, title: str, kw: str) -> list[dict]:
         e, note = 0, f"{n} chars (target 120-155)" if n else "empty"
     items.append(_item("meta_length", "Meta length", e, 5, note))
 
-    if kw and _has_phrase(meta, kw):
+    if kw and (_has_phrase(meta, kw) or _has_tokens(meta, kw)):
         e, note = 4, "primary keyword present"
-    elif kw and _has_tokens(meta, kw):
-        e, note = 2, "keyword words present, not as one phrase"
     else:
         e, note = 0, "primary keyword missing"
     items.append(_item("meta_keyword", "Primary keyword in meta", e, 4, note))
@@ -284,10 +293,11 @@ def _description_items(html: str, kw: str) -> list[dict]:
     e = 6 if words >= 80 else 4 if words >= 40 else 1.5 if words >= 15 else 0
     items.append(_item("desc_length", "Description length", e, 6, f"{words} words"))
 
-    if kw and _has_phrase(text, kw):
-        e, note = 3, "primary keyword present"
-    elif kw and _has_tokens(text, kw):
-        e, note = 1.5, "keyword words present, not as one phrase"
+    early_text = " ".join(text.split()[:100])
+    if kw and (_has_phrase(early_text, kw) or _has_tokens(early_text, kw)):
+        e, note = 3, "primary keyword in opening"
+    elif kw and (_has_phrase(text, kw) or _has_tokens(text, kw)):
+        e, note = 1.5, "primary keyword present, after opening"
     else:
         e, note = 0, "primary keyword missing"
     items.append(_item("desc_keyword", "Keyword in description", e, 3, note))
@@ -327,8 +337,9 @@ def _keyword_items(
         e = 4 if ov >= 0.5 else 2 if ov >= 0.25 else 0
         items.append(_item("kw_relevance", "Keyword describes the product", e, 4, f"{int(ov * 100)}% of product words in keyword"))
 
-    fields = [("title", title), ("meta", meta)] + ([("description", desc_text)] if desc_text is not None else [])
-    hits = [n for n, v in fields if kw and _has_phrase(v, kw)]
+    early_desc = " ".join(desc_text.split()[:100]) if desc_text is not None else None
+    fields = [("title", title), ("meta", meta)] + ([("description", early_desc)] if early_desc is not None else [])
+    hits = [n for n, v in fields if kw and (_has_phrase(v, kw) or _has_tokens(v, kw))]
     needed = min(2, len(fields))
     e = 4 if len(hits) >= needed else 2 if hits else 0
     items.append(_item("kw_placement", "Primary keyword placed across fields", e, 4, f"in: {', '.join(hits) or 'none'}"))

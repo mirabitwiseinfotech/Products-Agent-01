@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from app.agent_guides.seo.qualifiers import (
+    _stem,
     build_product_identity_profile,
     check_keyword_class_conflict,
 )
@@ -60,18 +61,251 @@ _NON_PRODUCT_INTENT_TOKENS = {
 }
 
 
-def _fallback_product_keywords(title: str, product_type: str) -> tuple[str | None, list[str]]:
+_SEO_TITLE_MAX_LEN = 60
+_SEO_TITLE_SEPARATOR = " | "
+_PRIMARY_MIN_WORDS = 2
+_PRIMARY_MAX_WORDS = 4
+
+_PRICE_QUESTION_TOKENS = {
+    "price", "cost", "how", "what", "why", "when", "where", "which", "who",
+    "vs", "review", "reviews", "meaning", "near",
+}
+
+_TRAILING_COMMERCIAL_MODIFIERS = {
+    "price", "cost", "buy", "online", "shop", "order", "sale", "best", "cheap",
+    "near", "me", "for", "in", "at", "delivery", "store", "deal", "deals",
+}
+
+
+def _compute_title_budget(
+    vendor: str,
+    *,
+    title_limit: int = _SEO_TITLE_MAX_LEN,
+    separator: str = _SEO_TITLE_SEPARATOR,
+) -> int:
+    """Derive max primary keyword length from real SEO title budget (limit - brand - separator)."""
+    clean_vendor = (vendor or "").strip()
+    if clean_vendor:
+        return max(20, title_limit - len(clean_vendor) - len(separator))
+    return title_limit
+
+
+def _extract_numeric_tokens(text: str) -> tuple[set[str], set[str]]:
+    """Return (bare_numbers, number_unit_pairs) found in text via generic regex (no unit lists)."""
+    low = re.sub(r"\s+", " ", (text or "").casefold())
+    bare_nums = set(re.findall(r"\b\d+(?:\.\d+)?\b", low))
+    num_units: set[str] = set()
+    for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*([a-z]+)\b", low):
+        num_units.add(f"{m.group(1)} {m.group(2)}")
+        num_units.add(f"{m.group(1)}{m.group(2)}")
+    for m in re.finditer(r"\b(\d+(?:\.\d+)?)([a-z]+)\b", low):
+        bare_nums.add(m.group(1))
+        num_units.add(f"{m.group(1)}{m.group(2)}")
+        num_units.add(f"{m.group(1)} {m.group(2)}")
+    return bare_nums, num_units
+
+
+def _has_unverified_numeric_claim(keyword: str, facts_corpus: str) -> bool:
+    """Reject a keyword if it contains any number or number+unit not present in product data."""
+    kw_nums, kw_units = _extract_numeric_tokens(keyword)
+    if not kw_nums and not kw_units:
+        return False
+    corpus_nums, corpus_units = _extract_numeric_tokens(facts_corpus)
+    if not kw_nums.issubset(corpus_nums):
+        return True
+    # Only fail a unit pair if the exact number appears with an alpha unit absent from corpus
+    low_kw = re.sub(r"\s+", " ", (keyword or "").casefold())
+    for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*([a-z]+)\b", low_kw):
+        num, unit = m.group(1), m.group(2)
+        if unit in _STOPWORDS or unit in _TRAILING_COMMERCIAL_MODIFIERS:
+            continue
+        if f"{num}{unit}" not in corpus_units and f"{num} {unit}" not in corpus_units:
+            return True
+    return False
+
+
+def _has_head_noun_conflict(
+    keyword: str,
+    profile: dict[str, Any],
+    corpus_tokens: set[str],
+) -> str | None:
+    """Reject a candidate whose head noun or immediate subtype modifier contradicts the product."""
+    if not profile.get("supported_language", True):
+        return None
+    head_stems: set[str] = set()
+    for key in ("title_head_noun_term", "product_type_head_noun_term", "head_noun_term"):
+        val = str(profile.get(key) or "").strip()
+        if val:
+            head_stems.add(_stem(val))
+    head_stems |= set(profile.get("class_stems") or set())
+    if not head_stems:
+        return None
+
+    corpus_stems = {_stem(t) for t in corpus_tokens} | set(profile.get("allowed_stems") or set())
+    raw_words = re.findall(r"[a-z0-9]+", (keyword or "").casefold())
+    # Strip trailing generic transactional/stop words to find the noun phrase head
+    core = list(raw_words)
+    while core and (core[-1] in _STOPWORDS or core[-1] in _TRAILING_COMMERCIAL_MODIFIERS):
+        core.pop()
+    if not core:
+        return None
+
+    last = core[-1]
+    last_stem = _stem(last)
+    if last_stem in head_stems:
+        # Check immediate modifier before the head noun (e.g. "nose" in "nose ring" vs "ring")
+        if len(core) >= 2:
+            prev = core[-2]
+            prev_stem = _stem(prev)
+            if (
+                prev not in _STOPWORDS
+                and prev not in _TRAILING_COMMERCIAL_MODIFIERS
+                and prev not in corpus_tokens
+                and prev_stem not in corpus_stems
+            ):
+                return f"head_noun_conflict:{prev} {last}"
+        return None
+
+    # Candidate ends in a completely different noun not grounded in product data
+    if last not in corpus_tokens and last_stem not in corpus_stems:
+        return f"head_noun_mismatch:{last}"
+    return None
+
+
+def _is_price_or_question(keyword: str, is_trivia_question: bool) -> bool:
+    if is_trivia_question or "?" in (keyword or ""):
+        return True
+    toks = set(re.findall(r"[a-z0-9]+", (keyword or "").casefold()))
+    return bool(toks & _PRICE_QUESTION_TOKENS)
+
+
+def _is_primary_eligible(
+    keyword: str,
+    *,
+    title_budget: int,
+    is_trivia_question: bool,
+    allow_single_word: bool = False,
+) -> bool:
+    kw_clean = re.sub(r"\s+", " ", (keyword or "").strip())
+    if not kw_clean or len(kw_clean) > title_budget:
+        return False
+    wc = len(kw_clean.split())
+    min_w = 1 if allow_single_word else _PRIMARY_MIN_WORDS
+    if wc < min_w or wc > _PRIMARY_MAX_WORDS:
+        return False
+    if _is_price_or_question(kw_clean, is_trivia_question):
+        return False
+    return True
+
+
+def _build_product_candidates(
+    title: str,
+    product_type: str,
+    tags: list[str],
+    category: str,
+    *,
+    title_budget: int,
+    profile: dict[str, Any],
+) -> list[str]:
+    """Build valid 2-4 word keyword candidates from the product's own data within title_budget."""
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    head_stems = {
+        _stem(str(profile.get(k) or "").strip())
+        for k in ("title_head_noun_term", "product_type_head_noun_term", "head_noun_term")
+        if str(profile.get(k) or "").strip()
+    } | set(profile.get("class_stems") or set())
+
+    def _add(phrase: str) -> None:
+        cleaned = re.sub(r"\s+", " ", (phrase or "").strip(" -|:,;"))
+        if not cleaned or len(cleaned) > title_budget:
+            return
+        words = cleaned.split()
+        if not (1 <= len(words) <= _PRIMARY_MAX_WORDS):
+            return
+        key = cleaned.casefold()
+        if key not in seen:
+            seen.add(key)
+            candidates.append(cleaned)
+
+    clean_title = re.sub(r"\s+", " ", (title or "").strip())
+    head_title = re.split(r"\s+[-|:–—]\s+", clean_title)[0].strip() if clean_title else ""
+    t_words = [w for w in head_title.split() if re.search(r"[A-Za-z0-9]", w)]
+
+    # 1. Exact cleaned title head if it fits 2-4 words and budget
+    if _PRIMARY_MIN_WORDS <= len(t_words) <= _PRIMARY_MAX_WORDS:
+        _add(" ".join(t_words))
+
+    # 2. Contiguous 2-4 word windows from the product title (prefer head-noun windows)
+    for size in (4, 3, 2):
+        if len(t_words) >= size:
+            for i in range(len(t_words) - size + 1):
+                chunk = " ".join(t_words[i : i + size])
+                chunk_stems = {_stem(w) for w in re.findall(r"[a-z0-9]+", chunk.casefold())}
+                if not head_stems or (chunk_stems & head_stems):
+                    _add(chunk)
+
+    # 3. Title + product_type if type isn't already in title
+    clean_type = re.sub(r"\s+", " ", (product_type or "").strip())
+    if clean_type and head_title and clean_type.casefold() not in head_title.casefold():
+        _add(f"{head_title} {clean_type}")
+        if t_words:
+            _add(f"{t_words[0]} {clean_type}")
+
+    # 4. Tags and leaf category combined with head noun when helpful
+    head_term = str(profile.get("title_head_noun_term") or profile.get("head_noun_term") or "").strip()
+    if category and category.casefold() != "uncategorized":
+        leaf = category.split(">")[-1].strip()
+        if leaf:
+            _add(leaf)
+            if head_term and _stem(head_term) not in {_stem(w) for w in re.findall(r"[a-z0-9]+", leaf.casefold())}:
+                _add(f"{head_term} {leaf}")
+    for tag in tags[:5]:
+        clean_tag = re.sub(r"\s+", " ", (tag or "").strip())
+        if clean_tag and not _has_unverified_numeric_claim(clean_tag, f"{title} {product_type} {category}"):
+            _add(clean_tag)
+
+    # 5. Fallback single-word title/type only if nothing else was generated
+    if not candidates:
+        if t_words:
+            _add(t_words[0])
+        elif clean_type:
+            _add(clean_type)
+
+    return candidates
+
+
+def _fallback_product_keywords(
+    title: str,
+    product_type: str,
+    *,
+    title_budget: int = _SEO_TITLE_MAX_LEN,
+) -> tuple[str | None, list[str]]:
     """Derive primary and supporting keywords from product name and type when no researched keywords match."""
     clean_title = re.sub(r"\s+", " ", (title or "").strip())
     clean_type = re.sub(r"\s+", " ", (product_type or "").strip())
     if not clean_title and not clean_type:
         return None, []
-    if clean_title and clean_type and clean_type.casefold() not in clean_title.casefold():
-        primary = f"{clean_title} {clean_type}"
+    head_title = re.split(r"\s+[-|:–—]\s+", clean_title)[0].strip() if clean_title else ""
+    if head_title and clean_type and clean_type.casefold() not in head_title.casefold():
+        combined = f"{head_title} {clean_type}"
+        primary = combined if (len(combined) <= title_budget and len(combined.split()) <= _PRIMARY_MAX_WORDS) else head_title
         supporting = [clean_type]
     else:
-        primary = clean_title or clean_type
+        primary = head_title or clean_type
         supporting = [clean_type] if clean_type and clean_type.casefold() != primary.casefold() else []
+    if primary and (len(primary) > title_budget or len(primary.split()) > _PRIMARY_MAX_WORDS):
+        words = primary.split()
+        kept: list[str] = []
+        for w in words:
+            cand = " ".join([*kept, w])
+            if len(cand) <= title_budget and len(kept) < _PRIMARY_MAX_WORDS:
+                kept.append(w)
+            else:
+                break
+        if kept:
+            primary = " ".join(kept)
     return primary, supporting
 
 
@@ -124,10 +358,26 @@ def select_keywords_for_product(
     researched Google Trends / Autocomplete candidates, preserving real evidence.
     """
     title = str(product.get("title") or "").strip()
+    vendor = str(product.get("vendor") or "").strip()
     product_type = str(product.get("productType") or "").strip()
     category = str(((product.get("category") or {}).get("fullName") or "")).strip()
     tags = [str(t).strip() for t in (product.get("tags") or []) if str(t).strip()]
     collections = (research_result or {}).get("collections") or []
+    title_budget = _compute_title_budget(vendor)
+
+    raw_desc_html = str(product.get("descriptionHtml") or "")
+    plain_desc = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", raw_desc_html)).strip()
+    variant_titles = [
+        str(v.get("title")).strip()
+        for v in ((product.get("variants") or {}).get("nodes") or [])
+        if isinstance(v, dict) and v.get("title") and str(v.get("title")).strip().casefold() not in {"default", "default title"}
+    ]
+    raw_mf = product.get("metafields")
+    mf_nodes = raw_mf.get("nodes", []) if isinstance(raw_mf, dict) else (raw_mf if isinstance(raw_mf, list) else [])
+    mf_vals = [str(m.get("value")).strip() for m in mf_nodes if isinstance(m, dict) and m.get("value")]
+    facts_corpus = " ".join(
+        p for p in (title, vendor, product_type, category, " ".join(tags), " ".join(str(c) for c in collections), plain_desc, " ".join(variant_titles), " ".join(mf_vals)) if p
+    )
 
     profile = identity_profile or build_product_identity_profile(product, collections=collections)
     title_tokens = _tokenize(title)
@@ -144,7 +394,7 @@ def select_keywords_for_product(
     if not research_result or not research_result.get("available") or not research_result.get("keyword_ideas"):
         raw_status = (research_result or {}).get("research_status") or (research_result or {}).get("status")
         status = raw_status if raw_status in {STATUS_SHOPIFY_ONLY, STATUS_UNAVAILABLE} else STATUS_SHOPIFY_ONLY
-        fb_primary, fb_supporting = _fallback_product_keywords(title, product_type)
+        fb_primary, fb_supporting = _fallback_product_keywords(title, product_type, title_budget=title_budget)
         return {
             "research_available": False,
             "research_status": status,
@@ -211,6 +461,13 @@ def select_keywords_for_product(
         if class_conflict:
             rejected_keywords.append({"keyword": kw, "reason": class_conflict})
             continue
+        if _has_unverified_numeric_claim(kw, facts_corpus):
+            rejected_keywords.append({"keyword": kw, "reason": "unverified_numeric_claim"})
+            continue
+        head_conflict = _has_head_noun_conflict(kw, profile, corpus_tokens)
+        if head_conflict:
+            rejected_keywords.append({"keyword": kw, "reason": head_conflict})
+            continue
 
         title_overlap = len(kw_tokens & title_tokens)
         identity_overlap = len(kw_tokens & identity_tokens)
@@ -236,6 +493,12 @@ def select_keywords_for_product(
         intent_sc = _intent_score(kw, intents)
         total_score = round(relevance + exact_title_bonus + trend_sc + intent_sc, 4)
 
+        is_trivia = kw_norm.startswith(_INFORMATIONAL_ONLY_PREFIXES)
+        primary_eligible = _is_primary_eligible(
+            kw,
+            title_budget=title_budget,
+            is_trivia_question=is_trivia,
+        )
         providers = list(idea.get("providers") or [idea.get("provider") or "Google Autocomplete"])
         scored_candidates.append({
             "keyword": kw,
@@ -244,17 +507,87 @@ def select_keywords_for_product(
             "intents": intents,
             "intent": idea.get("intent") or intents[0],
             "is_commercial": bool(set(intents) & {"commercial", "transactional"}),
-            "is_trivia_question": kw_norm.startswith(_INFORMATIONAL_ONLY_PREFIXES),
+            "is_trivia_question": is_trivia,
+            "primary_eligible": primary_eligible,
+            "is_price_or_question": _is_price_or_question(kw, is_trivia),
             "source": idea.get("source") or "google_autocomplete",
             "providers": providers,
             "trend_type": idea.get("trend_type"),
             "is_rising": bool(idea.get("is_rising")),
             "trend_interest": idea.get("trend_interest"),
             "rising_value": idea.get("rising_value"),
+            "from_product_data": False,
+        })
+
+    # Build product-data candidates (title, productType, tags, category) and rank them
+    # using keyword research evidence so the primary is always grounded and fits SEO title.
+    product_data_candidates = _build_product_candidates(
+        title, product_type, tags, category, title_budget=title_budget, profile=profile,
+    )
+    for prod_kw in product_data_candidates:
+        prod_norm = re.sub(r"\s+", " ", prod_kw.casefold()).strip()
+        if prod_norm in seen_norm:
+            continue
+        prod_tokens = _tokenize(prod_kw)
+        if not prod_tokens:
+            continue
+        if _has_unverified_numeric_claim(prod_kw, facts_corpus):
+            continue
+        if _has_head_noun_conflict(prod_kw, profile, corpus_tokens):
+            continue
+        # Boost product candidate using matching valid researched keyword evidence
+        research_boost = 0.0
+        matched_providers: list[str] = ["Shopify Product Record"]
+        matched_rising = False
+        matched_interest: int | None = None
+        for rc in scored_candidates:
+            rc_tokens = _tokenize(rc["keyword"])
+            if not rc_tokens:
+                continue
+            ov = len(prod_tokens & rc_tokens) / max(1, len(prod_tokens))
+            if ov >= 0.75:
+                research_boost = max(research_boost, min(0.20, rc["score"] * 0.25))
+                if rc.get("is_rising"):
+                    matched_rising = True
+                ti = rc.get("trend_interest")
+                if isinstance(ti, int) and (matched_interest is None or ti > matched_interest):
+                    matched_interest = ti
+                for p in rc.get("providers") or []:
+                    if p not in matched_providers:
+                        matched_providers.append(p)
+        title_ov = len(prod_tokens & title_tokens) / max(1, len(title_tokens)) if title_tokens else 0.0
+        identity_ov = len(prod_tokens & identity_tokens) / max(1, len(prod_tokens))
+        exact_title_bonus = (
+            0.12 if title and prod_norm == re.sub(r"\s+", " ", title.casefold()).strip() else 0.0
+        )
+        prod_score = round((0.45 * title_ov) + (0.25 * identity_ov) + exact_title_bonus + research_boost, 4)
+        seen_norm.add(prod_norm)
+        scored_candidates.append({
+            "keyword": prod_kw,
+            "score": prod_score,
+            "word_count": len(prod_norm.split()),
+            "intents": ["commercial"],
+            "intent": "commercial",
+            "is_commercial": False,
+            "is_trivia_question": False,
+            "primary_eligible": _is_primary_eligible(
+                prod_kw,
+                title_budget=title_budget,
+                is_trivia_question=False,
+                allow_single_word=(len(product_data_candidates) == 1),
+            ),
+            "is_price_or_question": False,
+            "source": "product_data",
+            "providers": matched_providers,
+            "trend_type": None,
+            "is_rising": matched_rising,
+            "trend_interest": matched_interest,
+            "rising_value": None,
+            "from_product_data": True,
         })
 
     if not scored_candidates:
-        fb_primary, fb_supporting = _fallback_product_keywords(title, product_type)
+        fb_primary, fb_supporting = _fallback_product_keywords(title, product_type, title_budget=title_budget)
         return {
             "research_available": False,
             "research_status": STATUS_SHOPIFY_ONLY,
@@ -275,26 +608,57 @@ def select_keywords_for_product(
 
     scored_candidates.sort(
         key=lambda c: (
+            -(1 if c.get("primary_eligible") else 0),
+            -(1 if c.get("from_product_data") else 0),
             -(1 if c["is_commercial"] else 0),
             -c["score"],
             -(1 if c["is_rising"] else 0),
             -(c["trend_interest"] or 0),
-            c["word_count"],
+            abs(c["word_count"] - 3),
         )
     )
 
-    # Prefer a close product match with commercial/transactional intent when available;
-    # otherwise fall back to the highest-scoring non-trivia product match.
-    non_trivia = [c for c in scored_candidates if not c["is_trivia_question"]]
-    primary = (non_trivia[0] if non_trivia else scored_candidates[0])
-    remaining = [c for c in scored_candidates if c["keyword"] != primary["keyword"]]
+    # Pick primary strictly from eligible (2-4 words, fits SEO title budget, no price/question/trivia).
+    # Long-tail, question, and price-style phrases are routed to supporting / long_tail / FAQ below.
+    eligible_primary = [c for c in scored_candidates if c.get("primary_eligible")]
+    if eligible_primary:
+        primary = eligible_primary[0]
+    else:
+        fb_primary, _ = _fallback_product_keywords(title, product_type, title_budget=title_budget)
+        primary_kw_fb = fb_primary or scored_candidates[0]["keyword"]
+        primary = {
+            "keyword": primary_kw_fb,
+            "score": 0.5,
+            "word_count": len(primary_kw_fb.split()),
+            "intents": ["commercial"],
+            "intent": "commercial",
+            "is_commercial": False,
+            "is_trivia_question": False,
+            "primary_eligible": True,
+            "is_price_or_question": False,
+            "source": "product_data",
+            "providers": ["Shopify Product Record"],
+            "trend_type": None,
+            "is_rising": False,
+            "trend_interest": None,
+            "rising_value": None,
+            "from_product_data": True,
+        }
+    remaining = [c for c in scored_candidates if c["keyword"].casefold() != primary["keyword"].casefold()]
 
     commercial_supporting: list[dict[str, Any]] = []
     informational_list: list[dict[str, Any]] = []
     long_tail: list[dict[str, Any]] = []
 
     for cand in remaining:
-        if cand["is_commercial"]:
+        if cand.get("is_trivia_question"):
+            informational_list.append(cand)
+        elif cand.get("is_price_or_question") or cand["word_count"] > _PRIMARY_MAX_WORDS or len(cand["keyword"]) > title_budget:
+            if len(long_tail) < max_long_tail:
+                long_tail.append(cand)
+            else:
+                informational_list.append(cand)
+        elif cand["is_commercial"]:
             if len(commercial_supporting) < max_supporting:
                 commercial_supporting.append(cand)
             elif cand["word_count"] >= 3 and len(long_tail) < max_long_tail:

@@ -48,17 +48,41 @@ def _meaningfully_different(proposed: str, current: str) -> bool:
     return True
 
 
+def _strip_markdown_and_html(text: str) -> str:
+    """Return clean plain text with HTML tags and markdown formatting removed."""
+    s = str(text or "")
+    if not s:
+        return ""
+    # Replace markdown links [label](url) with label
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    # Strip HTML tags
+    s = re.sub(r"<[^>]*>", " ", s)
+    # Strip markdown bold/italic/code markers
+    s = re.sub(r"\*\*(.+?)\*\*", r"\1", s, flags=re.DOTALL)
+    s = re.sub(r"__(.+?)__", r"\1", s, flags=re.DOTALL)
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    s = re.sub(r"(?<!\w)\*(?!\s)(.+?)(?<!\s)\*(?!\w)", r"\1", s, flags=re.DOTALL)
+    s = re.sub(r"(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)", r"\1", s, flags=re.DOTALL)
+    s = s.replace("**", "").replace("__", "").replace("`", "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _clean_description_html(html: str) -> str:
+    """Convert raw markdown bold (**x** / __x__) to <strong>x</strong> in HTML descriptions."""
+    s = str(html or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s, flags=re.DOTALL)
+    s = re.sub(r"__(.+?)__", r"<strong>\1</strong>", s, flags=re.DOTALL)
+    return s
+
+
 def _contains_primary_keyword(text: str, primary_keyword: str) -> bool:
     if not primary_keyword:
         return True
-    text_l = re.sub(r"\s+", " ", (text or "").casefold())
-    kw_l = re.sub(r"\s+", " ", primary_keyword.casefold()).strip()
-    if kw_l in text_l:
-        return True
-    kw_tokens = [t for t in re.findall(r"[a-z0-9]+", kw_l) if len(t) >= 2]
-    if not kw_tokens:
-        return True
-    return all(tok in text_l for tok in kw_tokens)
+    from app.agent_guides.seo.rubric import _has_phrase, _has_tokens
+
+    return _has_phrase(text or "", primary_keyword) or _has_tokens(text or "", primary_keyword)
 
 
 _DANGLING_PHRASE_RE = re.compile(
@@ -517,8 +541,12 @@ def validate_seo_proposal(
                     f"Product head noun '{identity_profile.get('head_noun_term')}' was replaced or omitted from seo_title."
                 )
 
-    if not errors and primary_keyword and _facts_support_keyword(primary_keyword, facts_corpus):
-        if not _contains_primary_keyword(combined, primary_keyword):
+    if primary_keyword and _facts_support_keyword(primary_keyword, facts_corpus):
+        if needs_title and seo_title and not _contains_primary_keyword(seo_title, primary_keyword):
+            errors.append(f"Primary keyword '{primary_keyword}' is missing from SEO title.")
+        if needs_description and seo_description and not _contains_primary_keyword(seo_description, primary_keyword):
+            errors.append(f"Primary keyword '{primary_keyword}' is missing from meta description.")
+        if not needs_title and not needs_description and not _contains_primary_keyword(combined, primary_keyword):
             errors.append(f"Primary keyword '{primary_keyword}' is missing from generated SEO.")
 
     return (len(errors) == 0, errors)
@@ -821,16 +849,17 @@ class SeoGenerator:
         if isinstance(catalog_profile, dict) and catalog_profile:
             seo_context["store_profile"] = {**(seo_context.get("store_profile") or {}), "catalog": catalog_profile}
 
-        # Generate + validate with 1 automatic retry if validation fails
+        # Generate + validate with automatic retry if validation fails
         from app.agent_guides.seo.rubric import derive_primary_keyword
 
-        scored_primary_kw = derive_primary_keyword(product)
+        selected_primary_kw = (selection.get("primary_keyword") or "").strip()
+        scored_primary_kw = selected_primary_kw or derive_primary_keyword(product)
         seo_context["required_primary_keyword"] = scored_primary_kw
         validation_errors: list[str] = []
         result: dict[str, Any] = {}
         candidate_title: str | None = None
         candidate_desc: str | None = None
-        primary_kw = scored_primary_kw or selection.get("primary_keyword") or ""
+        primary_kw = scored_primary_kw
         related_kws: list[str] = []
 
         max_attempts = 3  # unified-patch4
@@ -843,7 +872,7 @@ class SeoGenerator:
         _salv_title = None  # unified-patch4
         _salv_desc = None
         score_issues: list[str] = []
-        target_primary = selection.get("primary_keyword") or ""
+        target_primary = scored_primary_kw
         target_support = [
             k for k in (selection.get("supporting_keywords") or [])
             if k.casefold() != target_primary.casefold()
@@ -865,7 +894,15 @@ class SeoGenerator:
                 f"- seo_description_suggestion: {_rules['meta_description'][0]}-{_rules['meta_description'][1]} keywords\n"
                 f"- product_description_suggestion: {_rules['description'][0]}-{_rules['description'][1]} keywords\n"
                 f"- suggested_tags: {_rules['tags'][0]}-{_rules['tags'][1]} keywords\n"
+                "- FACTUALITY: Never invent facts (purity, weight, stones, price, discounts, delivery) that are not in the product data.\n"
+                "- FORMATTING: Plain text only (no markdown, no HTML) for seo_title_suggestion, seo_description_suggestion, alt_text, and suggested_tags. "
+                "In product_description_suggestion, use clean HTML (no raw markdown like **...**).\n"
             )
+            if scored_primary_kw:
+                prompt += (
+                    f"- PRIMARY KEYWORD: '{scored_primary_kw}' MUST appear naturally in BOTH seo_title_suggestion (30-60 chars) "
+                    "and seo_description_suggestion (120-155 chars), and in the opening of product_description_suggestion.\n"
+                )
             if seo_mode == "trending":
                 _rewrite_scope = (
                     "Rewrite BOTH the SEO title and the meta description."
@@ -915,14 +952,9 @@ class SeoGenerator:
 
             result = parsed
 
-            # Enforce keyword selection strictly from supplied research when available
+            # Keep the validated, budget-safe primary keyword chosen by keyword selection
+            primary_kw = target_primary or primary_kw
             if supplied_kw_map:
-                gemini_primary = str(result.get("primary_keyword") or "").strip()
-                if gemini_primary.casefold() in supplied_kw_map:
-                    primary_kw = supplied_kw_map[gemini_primary.casefold()]
-                else:
-                    primary_kw = selection.get("primary_keyword") or ""
-
                 gemini_related = result.get("related_keywords") if isinstance(result.get("related_keywords"), list) else []
                 filtered_related = [
                     supplied_kw_map[str(rk).strip().casefold()]
@@ -938,11 +970,12 @@ class SeoGenerator:
                             break
                 related_kws = list(dict.fromkeys(filtered_related))[:_kw_cap]
             else:
-                primary_kw = str(result.get("primary_keyword") or "").strip() or (title.lower() if title else "")
+                if not primary_kw:
+                    primary_kw = str(result.get("primary_keyword") or "").strip() or (title.lower() if title else "")
                 raw_rel = result.get("related_keywords") if isinstance(result.get("related_keywords"), list) else []
                 related_kws = [str(k).strip() for k in raw_rel if str(k).strip() and str(k).strip().casefold() != primary_kw.casefold()][:_kw_cap]
 
-            raw_title = (result.get("seo_title_suggestion") or "").strip().strip('"\'')
+            raw_title = _strip_markdown_and_html((result.get("seo_title_suggestion") or "").strip().strip('"\''))
             if raw_title and len(raw_title) < 30 and vendor and vendor.lower() not in raw_title.lower():
                 cand = f"{raw_title} | {vendor}"
                 if len(cand) <= 60:
@@ -951,7 +984,7 @@ class SeoGenerator:
                 cand = f"{raw_title} - {product_type}"
                 if len(cand) <= 60:
                     raw_title = cand
-            raw_desc = (result.get("seo_description_suggestion") or "").strip().strip('"\'')
+            raw_desc = _strip_markdown_and_html((result.get("seo_description_suggestion") or "").strip().strip('"\''))
 
             sanitized = validate_seo_and_title_fields(
                 product,
@@ -1355,11 +1388,13 @@ class SeoGenerator:
         proposed_seo: dict[str, str] = {}
         field_reasons: dict[str, str] = {}
         if title_eval["needs_improvement"] and candidate_title:
+            candidate_title = _strip_markdown_and_html(candidate_title)
             proposed_seo["title"] = candidate_title
             field_reasons["seo_title"] = (
                 f"Optimized SEO title ({len(candidate_title)} characters) within 30–60 character target."
             )
         if desc_eval["needs_improvement"] and candidate_desc:
+            candidate_desc = _strip_markdown_and_html(candidate_desc)
             proposed_seo["description"] = candidate_desc
             field_reasons["seo_description"] = (
                 f"Formatted search engine meta description ({len(candidate_desc)} characters) within 120–155 character target."
@@ -1436,6 +1471,7 @@ class SeoGenerator:
             ):
                 if "<" not in raw_prod_desc:
                     raw_prod_desc = f"<p>{raw_prod_desc}</p>"
+                raw_prod_desc = _clean_description_html(raw_prod_desc)
                 proposed_updates_out["descriptionHtml"] = raw_prod_desc
                 field_reasons["descriptionHtml"] = (
                     f"Keyword-optimized product description integrating '{primary_kw}' using verified Shopify facts."
@@ -1473,7 +1509,7 @@ class SeoGenerator:
                 if len(_matched_keywords(" ".join(aligned_tags), _all_target_kws)) > _tag_max:
                     aligned_tags = _trim_tags_to_kw_limit(aligned_tags, _all_target_kws, _tag_max)
             if sorted(aligned_tags) != sorted(str(t) for t in tags):
-                proposed_updates_out["tags"] = aligned_tags
+                proposed_updates_out["tags"] = [_strip_markdown_and_html(t) for t in aligned_tags if _strip_markdown_and_html(t)]
                 field_reasons["tags"] = "Suggested Shopify tags aligned with product attributes and researched keywords."
 
         # Product highlights, Image SEO suggestions, FAQs, and Seasonal/Local opportunities
@@ -1482,8 +1518,9 @@ class SeoGenerator:
 
         raw_img_seo = result.get("image_seo") if isinstance(result.get("image_seo"), dict) else {}
         default_filename = f"{suggested_handle or raw_slug}.jpg"
+        _raw_alt = str(raw_img_seo.get("alt_text") or "").strip() or (f"{title} by {vendor}" if vendor else title)
         image_seo = {
-            "alt_text": str(raw_img_seo.get("alt_text") or "").strip() or (f"{title} by {vendor}" if vendor else title),
+            "alt_text": _strip_markdown_and_html(_raw_alt),
             "filename": re.sub(r"[^a-z0-9._-]+", "-", str(raw_img_seo.get("filename") or default_filename).strip().lower()).strip("-") or default_filename,
             "keywords": [
                 str(k).strip()
@@ -1608,7 +1645,7 @@ class SeoGenerator:
                         f"Highlights: {_tag_summary}" if _tag_summary else "",
                     ) if b
                 )
-                _built_html = f"{_desc_p1}<ul>{_desc_bullets}</ul>"
+                _built_html = _clean_description_html(f"{_desc_p1}<ul>{_desc_bullets}</ul>")
                 if len(re.sub(r"<[^>]*>", " ", _built_html).split()) >= 12:
                     proposed_updates_out["descriptionHtml"] = _built_html
                     is_updated = True
