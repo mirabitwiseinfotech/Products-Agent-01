@@ -1,33 +1,243 @@
 """
-Product-Specific E-Commerce Image Prompt Builder.
+Shared E-Commerce Image Prompt Builder.
 
 Responsibilities:
-- Build dynamic, tailored, commercial studio product photography prompts for Shopify listings.
-- Use existing AI text-generation provider (Gemini / ProviderManager) to craft high-converting prompts.
-- Derive visual features strictly from verified catalog data (title, verified description, product type, category, vendor).
-- Never invent unverified characteristics (e.g. flower colors, cultivar, pots, rope, unverified materials).
-- Provide clear negative constraints (no text, watermarks, decorative borders, or invented accessories).
+- Build one consistent, deterministic, store-agnostic commercial studio product
+  photography prompt from a product's own verified catalog data:
+  title, product type, category, tags, vendor, variant options, and description.
+- Use only attributes present in the product data; never invent missing details
+  (no hard-coded store, product, category, material, or color lists).
+- Express the universal e-commerce photo standard as positive instructions only,
+  because Cloudflare FLUX (`@cf/black-forest-labs/flux-1-schnell`) only accepts
+  `prompt` (max 2048 chars) and `steps` and does not accept `negative_prompt`.
+- Append optional merchant "Additional instructions" after the standard.
+- Shared by both the agent chat flows and the Collections flow.
 - Read-only: does not call image generation APIs or upload media to Shopify.
 """
 
 from __future__ import annotations
 
-import logging
+import html
 import re
 from typing import Any
 
-from app.agent.gemini_client import generate_gemini_text
+# Cloudflare @cf/black-forest-labs/flux-1-schnell accepts `prompt` up to 2048 chars.
+# Leave headroom below the 2000-char guard used by workflow callers.
+MAX_PROMPT_LENGTH = 1950
 
-logger = logging.getLogger(__name__)
+# Kept for backward compatibility with callers/schema fields expecting this symbol.
+# Not appended to FLUX prompts because FLUX Schnell ignores negative prompts.
+NEGATIVE_CONSTRAINTS = ""
 
-NEGATIVE_CONSTRAINTS = (
-    "Negative instructions: No text, typography, watermarks, logos, brand badges, or decorative borders. "
-    "No blurry details, distorted shapes, pixelation, or low resolution. "
-    "No incorrect plant species, fictional cultivars, invented flowers on planters, or mismatched colors. "
-    "No clutter, unrelated objects, people, or invented accessories. "
-    "No cartoon, illustration, painting, 3D-render or CGI look. "
-    "No duplicated products, floating objects, or fake logos and labels."
+_WORN_OR_HELD_RE = re.compile(
+    r"\b(?:worn\s+(?:by|on|around)|held\s+(?:in|by)\s+(?:a\s+)?(?:hand|hands|person)|on\s+(?:a\s+)?model)\b",
+    re.IGNORECASE,
 )
+
+_STUDIO_STANDARD_ALONE = (
+    "E-commerce studio product photograph. Only the exact described product appears alone "
+    "in the frame, centered and completely visible with comfortable even margin on all sides. "
+    "Seamless plain light neutral studio background and clean flat surface extending smoothly "
+    "edge to edge. Soft even diffused studio lighting with a subtle natural contact shadow "
+    "directly beneath the product. Tack-sharp focus, crisp realistic textures, true-to-life "
+    "proportions and natural colors matching the product details, square 1:1 composition, "
+    "high-resolution commercial catalog photography."
+)
+
+_STUDIO_STANDARD_IN_USE = (
+    "E-commerce studio product photograph. The exact described product is shown as specified "
+    "in the product details, centered and completely visible with comfortable even margin on "
+    "all sides. Seamless plain light neutral studio background and clean flat surface extending "
+    "smoothly edge to edge. Soft even diffused studio lighting with a subtle natural contact "
+    "shadow. Tack-sharp focus, crisp realistic textures, true-to-life proportions and natural "
+    "colors matching the product details, square 1:1 composition, high-resolution commercial "
+    "catalog photography."
+)
+
+
+def _clean_text(value: Any, max_len: int | None = None) -> str:
+    """Normalize whitespace, unescape HTML entities, and strip HTML tags."""
+    if value is None:
+        return ""
+    text = str(value)
+    if "<" in text or "&" in text:
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = html.unescape(text)
+    text = " ".join(text.split()).strip()
+    if max_len and len(text) > max_len:
+        cut = text[:max_len].rsplit(" ", 1)[0].strip()
+        text = (cut if cut else text[:max_len].strip()).rstrip(".,;:-")
+    return text
+
+
+def _extract_category_name(product: dict[str, Any], category_override: Any = None) -> str:
+    """Extract category full name or name from an override or product dict."""
+    source = category_override if category_override is not None else product.get("category")
+    if isinstance(source, dict):
+        return _clean_text(source.get("fullName") or source.get("name"), 160)
+    if isinstance(source, str):
+        return _clean_text(source, 160)
+    return ""
+
+
+def _extract_tags(product: dict[str, Any], limit: int = 8) -> str:
+    """Format non-empty tags as a concise comma-separated list."""
+    raw_tags = product.get("tags")
+    if not raw_tags:
+        return ""
+    if isinstance(raw_tags, str):
+        items = [t.strip() for t in raw_tags.split(",")]
+    elif isinstance(raw_tags, (list, tuple)):
+        items = [_clean_text(t, 60) for t in raw_tags]
+    else:
+        return ""
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not item:
+            continue
+        key = item.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(item)
+        if len(deduped) >= limit:
+            break
+    return ", ".join(deduped)
+
+
+def _extract_variant_options(product: dict[str, Any], limit: int = 6) -> str:
+    """Extract verified variant options from Shopify `options` or `variants` fields."""
+    grouped: dict[str, list[str]] = {}
+
+    def _add(name: Any, val: Any) -> None:
+        clean_name = _clean_text(name, 40)
+        clean_val = _clean_text(val, 60)
+        if not clean_name or not clean_val:
+            return
+        # Skip Shopify's placeholder default option.
+        if clean_name.casefold() == "title" and clean_val.casefold() == "default title":
+            return
+        bucket = grouped.setdefault(clean_name, [])
+        if clean_val.casefold() not in {v.casefold() for v in bucket} and len(bucket) < 5:
+            bucket.append(clean_val)
+
+    raw_options = product.get("options")
+    if isinstance(raw_options, list):
+        for opt in raw_options:
+            if not isinstance(opt, dict):
+                continue
+            name = opt.get("name")
+            values = opt.get("values")
+            if isinstance(values, list):
+                for val in values:
+                    _add(name, val)
+
+    raw_variants = product.get("variants")
+    variant_nodes: list[Any] = []
+    if isinstance(raw_variants, dict):
+        nodes = raw_variants.get("nodes") or raw_variants.get("edges") or []
+        for entry in nodes:
+            if isinstance(entry, dict) and isinstance(entry.get("node"), dict):
+                variant_nodes.append(entry["node"])
+            else:
+                variant_nodes.append(entry)
+    elif isinstance(raw_variants, list):
+        variant_nodes = raw_variants
+
+    for var in variant_nodes:
+        if not isinstance(var, dict):
+            continue
+        selected = var.get("selectedOptions")
+        if isinstance(selected, list):
+            for opt in selected:
+                if isinstance(opt, dict):
+                    _add(opt.get("name"), opt.get("value"))
+
+    if not grouped:
+        return ""
+
+    parts = [f"{name}: {', '.join(vals)}" for name, vals in list(grouped.items())[:limit]]
+    return "; ".join(parts)
+
+
+def _assemble_prompt(
+    title: str,
+    product_type: str,
+    category: str,
+    vendor: str,
+    options_text: str,
+    tags_text: str,
+    desc_text: str,
+    additional_instructions: str,
+) -> str:
+    """Assemble the positive-only studio prompt within MAX_PROMPT_LENGTH."""
+    combined_for_usage = f"{title} {desc_text}"
+    studio_standard = (
+        _STUDIO_STANDARD_IN_USE
+        if _WORN_OR_HELD_RE.search(combined_for_usage)
+        else _STUDIO_STANDARD_ALONE
+    )
+
+    subject_parts = [f"Subject: {title}."]
+    if product_type:
+        subject_parts.append(f"Product type: {product_type}.")
+    if category:
+        subject_parts.append(f"Category: {category}.")
+    if vendor:
+        subject_parts.append(f"Brand: {vendor}.")
+    if options_text:
+        subject_parts.append(f"Options: {options_text}.")
+    if tags_text:
+        subject_parts.append(f"Attributes: {tags_text}.")
+
+    tail_parts = [studio_standard]
+    if additional_instructions:
+        tail_parts.append(f"Additional instructions: {additional_instructions}.")
+
+    def _build(desc_value: str, tags_value: str, opts_value: str) -> str:
+        s_parts = [f"Subject: {title}."]
+        if product_type:
+            s_parts.append(f"Product type: {product_type}.")
+        if category:
+            s_parts.append(f"Category: {category}.")
+        if vendor:
+            s_parts.append(f"Brand: {vendor}.")
+        if opts_value:
+            s_parts.append(f"Options: {opts_value}.")
+        if tags_value:
+            s_parts.append(f"Attributes: {tags_value}.")
+        if desc_value:
+            s_parts.append(f"Description: {desc_value}.")
+        return " ".join(s_parts + tail_parts)
+
+    prompt = _build(desc_text, tags_text, options_text)
+    if len(prompt) <= MAX_PROMPT_LENGTH:
+        return prompt
+
+    # Trim description first so the subject, studio standard, and additional instructions stay intact.
+    if desc_text:
+        fixed_len = len(_build("", tags_text, options_text))
+        budget = MAX_PROMPT_LENGTH - fixed_len - 16
+        if budget > 40:
+            trimmed_desc = _clean_text(desc_text, budget)
+            prompt = _build(trimmed_desc, tags_text, options_text)
+            if len(prompt) <= MAX_PROMPT_LENGTH:
+                return prompt
+        prompt = _build("", tags_text, options_text)
+        if len(prompt) <= MAX_PROMPT_LENGTH:
+            return prompt
+
+    # Next trim tags, then options, while preserving studio standard and additional instructions.
+    prompt = _build("", "", options_text)
+    if len(prompt) <= MAX_PROMPT_LENGTH:
+        return prompt
+
+    prompt = _build("", "", "")
+    if len(prompt) <= MAX_PROMPT_LENGTH:
+        return prompt
+
+    return prompt[:MAX_PROMPT_LENGTH].rsplit(" ", 1)[0].strip()
 
 
 def build_safe_object_prompt(
@@ -35,16 +245,20 @@ def build_safe_object_prompt(
     product_type: str = "",
     category: str = "",
 ) -> str:
-    """Build a short, strictly object-focused studio product photography prompt from verified fields."""
-    clean_title = " ".join(str(title or "Product").split()).strip() or "Product"
-    detail = " ".join(str(category or product_type or "").split()).strip()
-    subject = f"{clean_title} ({detail})" if detail else clean_title
-    return (
-        f"Clean commercial studio product photograph of {subject}, "
-        "isolated single product centered on a neutral seamless light studio background, "
-        "soft diffused studio lighting, realistic material texture and accurate proportions, "
-        "no people, no text, no watermarks, no unrelated objects."
-    )[:1000]
+    """Build a short, strictly positive studio product prompt from verified fields."""
+    clean_title = _clean_text(title, 160) or "Product"
+    clean_type = _clean_text(product_type, 100)
+    clean_cat = _clean_text(category, 140)
+    return _assemble_prompt(
+        title=clean_title,
+        product_type=clean_type,
+        category=clean_cat,
+        vendor="",
+        options_text="",
+        tags_text="",
+        desc_text="",
+        additional_instructions="",
+    )
 
 
 def build_ecommerce_image_prompt(
@@ -52,124 +266,38 @@ def build_ecommerce_image_prompt(
     merchant_preferences: str | None = None,
     image_analysis: dict[str, Any] | None = None,
     variation_seed: str | None = None,
-) -> dict[str, str]:
+    category: Any = None,
+) -> dict[str, Any]:
     """
-    Build a product-specific photorealistic e-commerce prompt deterministically from verified facts.
-    Used directly or as a reliable fallback when external AI text generation is offline.
+    Build the single shared, deterministic e-commerce studio prompt from a product's
+    own catalog data. Used by both agent chat flows and the Collections flow.
     """
-    title = product.get("title") or "Product"
-    product_type = product.get("productType") or ""
-    vendor = product.get("vendor") or ""
-    category = ((product.get("category") or {}).get("fullName") or "")
-    description_html = product.get("descriptionHtml") or ""
+    title = _clean_text(product.get("title"), 160) or "Product"
+    product_type = _clean_text(product.get("productType"), 100)
+    vendor = _clean_text(product.get("vendor"), 100)
+    category_name = _extract_category_name(product, category_override=category)
+    options_text = _extract_variant_options(product)
+    tags_text = _extract_tags(product)
 
-    # Strip HTML to get clean text
-    clean_desc = re.sub(r"<[^>]+>", " ", description_html)
-    clean_desc = re.sub(r"\s+", " ", clean_desc).strip()
-    desc_excerpt = clean_desc[:250].strip()
+    raw_desc = product.get("descriptionHtml") or product.get("description") or ""
+    desc_text = _clean_text(raw_desc, 400)
 
-    title_lower = title.lower()
-    type_lower = product_type.lower()
-    combined_text = f"{title_lower} {type_lower} {clean_desc.lower()}"
-
-    # Disambiguate planters/pots from live plants
-    is_planter_or_pot = bool(re.search(
-        r"\b(planter|planters|pot|pots|pottery|vase|vases|container|containers|saucer|saucers|holder|holders|urn|urns|stoneware)\b",
-        combined_text,
-    ))
-    has_live_indicator = bool(re.search(
-        r"\b(live plant|succulent|succulents|rose|roses|flower|flowers|flowering|bloom|blooms|blossom|blossoms|tree|trees|palm|palms|lily|lilies|fern|ferns|monstera|ficus|foliage|cactus|cacti|botanical|pinkflower)\b",
-        combined_text,
-    ))
-    is_live_plant = has_live_indicator or (bool(re.search(r"\bplant\b", title_lower)) and not is_planter_or_pot)
-
-    is_apparel = any(kw in title_lower or kw in type_lower for kw in ["shirt", "dress", "jacket", "pants", "hoodie", "apparel", "clothing", "shoe"])
-    is_jewellery = any(kw in title_lower or kw in type_lower for kw in ["ring", "necklace", "earring", "bracelet", "pendant", "jewel", "gold", "silver"])
-
-    prompt_parts = [
-        f"Commercial e-commerce studio product photograph of {title}."
+    extra_parts = [
+        _clean_text(merchant_preferences, 400),
+        _clean_text(variation_seed, 300),
     ]
+    additional_instructions = " ".join(p for p in extra_parts if p).strip().rstrip(".")
 
-    if is_planter_or_pot and not is_live_plant:
-        prompt_parts.append(
-            f"Subject: Centered commercial hero product photograph of {title}, showcasing the authentic ceramic pot/planter material craftsmanship, "
-            f"smooth surface finish, clean structural lines, and empty presentation on a neutral studio surface. "
-            f"No invented plants, flowers, or accessories."
-        )
-    elif is_live_plant:
-        # Check specific botanical sub-categories
-        is_succulent = bool(re.search(r"\b(succulent|succulents|aeonium|black rose|cactus|cacti|rosette|echeveria|crassula|sedum)\b", combined_text))
-        is_pink_flower = bool(re.search(r"\b(pinkflower|pink flower|pink roses?|pink blooms?)\b", combined_text)) or ("pink" in combined_text and bool(re.search(r"\b(flower|flowers|blooms?|blossoms?)\b", combined_text)))
-        is_flowering = is_pink_flower or bool(re.search(r"\b(flower|flowers|flowering|bloom|blooms|blossom|blossoms|hibiscus|orchid|daisy)\b", combined_text))
-
-        if is_succulent:
-            if "black rose" in combined_text or "dark" in combined_text or "aeonium" in combined_text:
-                prompt_parts.append(
-                    f"Subject: The authentic {title} displaying characteristic dark burgundy-purple to black fleshy succulent leaves "
-                    f"arranged in a natural geometric rosette formation, emerald green center core, healthy foliage, and verified botanical plant proportions."
-                )
-            else:
-                prompt_parts.append(
-                    f"Subject: The authentic {title} displaying natural succulent foliage arranged in a compact rosette formation, "
-                    f"healthy organic textures, clean details, and verified botanical plant proportions."
-                )
-        elif is_pink_flower:
-            prompt_parts.append(
-                f"Subject: The authentic {title} displaying vibrant pink floral blossoms, delicate petals, healthy fresh green foliage, "
-                f"natural branches and flower arrangement, and verified botanical plant proportions."
-            )
-        elif is_flowering:
-            prompt_parts.append(
-                f"Subject: The authentic {title} displaying natural floral blossoms, delicate petals, healthy fresh green foliage, "
-                f"natural botanical stems and flower arrangement, and verified botanical plant proportions."
-            )
-        else:
-            prompt_parts.append(
-                f"Subject: The actual {title} displayed with accurate botanical appearance, natural proportions, "
-                f"healthy vibrant foliage, and realistic organic textures matching verified plant identity."
-            )
-        prompt_parts.append(
-            "Professional botanical nursery e-commerce photography, balanced softbox diffuse studio lighting, "
-            "tack-sharp focus across leaves, true-to-life colors, soft natural contact shadow. "
-            "The plant is shown growing in a plain, neutral nursery pot resting on a clean studio surface, "
-            "seen from a natural eye-level three-quarter angle, against a clean seamless light studio background, "
-            "high-resolution commercial product listing composition."
-        )
-    elif is_jewellery:
-        prompt_parts.append(
-            f"Subject: The fine jewellery piece {title} displayed elegantly on a clean matte studio surface, "
-            f"precise directional studio lighting accentuating genuine metallic luster and stone clarity, "
-            f"macro sharp depth of field, delicate natural contact shadow, clean neutral background, 8k catalogue quality."
-        )
-    elif is_apparel:
-        prompt_parts.append(
-            f"Subject: The garment {title} showcasing authentic fabric drape, texture, and seam craftsmanship, "
-            f"ghost mannequin or clean flat-lay presentation on neutral seamless studio backdrop, soft diffused studio lighting, "
-            f"accurate colors and commercial apparel catalog composition."
-        )
-    else:
-        prompt_parts.append(
-            f"Subject: Centered hero product photograph of {title}"
-            + (f" ({product_type})" if product_type else "")
-            + f", commercial studio lighting, clean neutral seamless backdrop, sharp focus, natural depth of field, authentic material finish."
-        )
-
-    if desc_excerpt:
-        prompt_parts.append(f"Product Context: {desc_excerpt}.")
-
-    if merchant_preferences:
-        prompt_parts.append(f"Merchant styling preference: {merchant_preferences.strip()}.")
-
-    if variation_seed:
-        prompt_parts.append(f"Creative Composition Variation: {variation_seed.strip()}.")
-
-    prompt_parts.append(
-        "Composition: The exact product is the main subject, centered and fully visible with a small margin, filling about two thirds of the frame, "
-        "framed for a Shopify hero listing. Style: realistic professional commercial product photography with natural lighting "
-        "and accurate materials, colors and proportions; show only the actual product, nothing added."
+    full_prompt = _assemble_prompt(
+        title=title,
+        product_type=product_type,
+        category=category_name,
+        vendor=vendor,
+        options_text=options_text,
+        tags_text=tags_text,
+        desc_text=desc_text,
+        additional_instructions=additional_instructions,
     )
-
-    full_prompt = " ".join(prompt_parts) + "\n\n" + NEGATIVE_CONSTRAINTS
 
     from app.agent_guides.seo.generator import _build_clean_alt_text
 
@@ -181,16 +309,18 @@ def build_ecommerce_image_prompt(
     )
 
     concept_summary = (
-        f"Photorealistic commercial hero studio photograph of {title} with centered composition, "
-        f"neutral clean background, balanced natural studio lighting, and verified product proportions."
+        f"Studio product photograph of {title}, centered and fully visible on a clean "
+        "seamless neutral background with soft even lighting and sharp focus."
     )
 
     return {
         "prompt": full_prompt,
-        "negative_prompt": NEGATIVE_CONSTRAINTS,
+        "negative_prompt": "",
         "alt_text": alt_text,
         "summary": concept_summary,
         "status": "Prompt Generated",
+        "prompt_status": "Prompt Generated",
+        "is_fallback": False,
     }
 
 
@@ -199,82 +329,16 @@ async def generate_ai_image_prompt(
     merchant_preferences: str | None = None,
     image_analysis: dict[str, Any] | None = None,
     variation_seed: str | None = None,
-) -> dict[str, str]:
+    category: Any = None,
+) -> dict[str, Any]:
     """
-    Generate a dynamic, high-quality e-commerce image generation prompt using the existing AI text provider.
-    Tailors the prompt strictly from verified Shopify product information without inventing unverified facts.
-    Falls back gracefully to deterministic prompt builder if AI provider is unavailable.
+    Async wrapper around the single shared deterministic prompt builder so all flows
+    (agent chat proposals, direct generation, and Collections) produce consistent prompts.
     """
-    title = product.get("title") or "Product"
-    product_type = product.get("productType") or ""
-    vendor = product.get("vendor") or ""
-    category = ((product.get("category") or {}).get("fullName") or "")
-    description_html = product.get("descriptionHtml") or ""
-    tags = product.get("tags") or []
-
-    clean_desc = re.sub(r"<[^>]+>", " ", description_html)
-    clean_desc = re.sub(r"\s+", " ", clean_desc).strip()
-    desc_excerpt = clean_desc[:300].strip()
-
-    images_node = (product.get("images") or {}).get("nodes", [])
-    has_images = len(images_node) > 0
-
-    from app.agent.system_instructions import build_image_prompt_instructions
-
-    system_request = build_image_prompt_instructions(
-        title=title,
-        product_type=product_type,
-        category=category,
-        vendor=vendor,
-        desc_excerpt=desc_excerpt,
-        tags=tags,
-        has_images=has_images,
-        merchant_preferences=merchant_preferences,
-        variation_seed=variation_seed,
-    )
-
-    try:
-        raw_text = await generate_gemini_text(system_request)
-        if raw_text and raw_text.strip():
-            # Clean preamble, quotes, and markdown backticks
-            cleaned = raw_text.strip()
-            cleaned = re.sub(r"^```(?:markdown|text)?", "", cleaned, flags=re.IGNORECASE).strip()
-            cleaned = re.sub(r"```$", "", cleaned).strip()
-            cleaned = re.sub(r"^(?:Here is(?: the)? (?:prompt|image generation prompt):?\s*)", "", cleaned, flags=re.IGNORECASE).strip()
-            cleaned = cleaned.strip('"\'')
-
-            # Ensure negative constraints are present
-            if "no text" not in cleaned.lower() and "watermark" not in cleaned.lower():
-                cleaned += f"\n\n{NEGATIVE_CONSTRAINTS}"
-
-            from app.agent_guides.seo.generator import _build_clean_alt_text
-
-            alt_text = _build_clean_alt_text(
-                "",
-                product_title=title,
-                vendor=vendor,
-                product_type=product_type,
-            )
-
-            return {
-                "prompt": cleaned,
-                "negative_prompt": NEGATIVE_CONSTRAINTS,
-                "alt_text": alt_text,
-                "summary": f"AI-generated studio photography prompt for {title}",
-                "status": "Prompt Generated",
-                "prompt_status": "Prompt Generated",
-                "is_fallback": False,
-            }
-    except Exception as exc:
-        logger.info("AI provider prompt generation encountered %s. Using verified facts prompt builder.", exc)
-
-    fallback_res = build_ecommerce_image_prompt(
+    return build_ecommerce_image_prompt(
         product,
         merchant_preferences=merchant_preferences,
         image_analysis=image_analysis,
         variation_seed=variation_seed,
+        category=category,
     )
-    fallback_res["is_fallback"] = True
-    fallback_res["status"] = "Fallback Prompt Generated"
-    fallback_res["prompt_status"] = "Fallback Prompt Generated"
-    return fallback_res
