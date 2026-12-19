@@ -66,15 +66,62 @@ _SEO_TITLE_SEPARATOR = " | "
 _PRIMARY_MIN_WORDS = 2
 _PRIMARY_MAX_WORDS = 4
 
-_PRICE_QUESTION_TOKENS = {
-    "price", "cost", "how", "what", "why", "when", "where", "which", "who",
+_PRICE_DISCOUNT_TOKENS = {
+    "price", "prices", "cost", "cheap", "cheapest", "discount", "discounts",
+    "deal", "deals", "offer", "offers", "sale", "lowest", "budget",
+    "affordable", "wholesale", "mrp", "rate",
+}
+
+_PRICE_QUESTION_TOKENS = _PRICE_DISCOUNT_TOKENS | {
+    "how", "what", "why", "when", "where", "which", "who",
     "vs", "review", "reviews", "meaning", "near",
 }
 
 _TRAILING_COMMERCIAL_MODIFIERS = {
-    "price", "cost", "buy", "online", "shop", "order", "sale", "best", "cheap",
-    "near", "me", "for", "in", "at", "delivery", "store", "deal", "deals",
+    "price", "prices", "cost", "buy", "online", "shop", "order", "sale", "best", "cheap",
+    "cheapest", "discount", "discounts", "offer", "offers", "affordable", "budget",
+    "near", "me", "for", "in", "at", "delivery", "store", "deal", "deals", "rate", "mrp",
 }
+
+_GENERIC_TRANSACTIONAL_WORDS = {
+    "buy", "shop", "order", "online", "store", "delivery", "shipping",
+}
+
+
+def is_price_or_discount_phrase(keyword: str) -> bool:
+    """Return True if a phrase contains price, cheap, discount, or deal-style terms."""
+    toks = set(re.findall(r"[a-z0-9]+", (keyword or "").casefold()))
+    return bool(toks & _PRICE_DISCOUNT_TOKENS)
+
+
+def are_all_qualifiers_grounded(
+    keyword: str,
+    facts_corpus: str,
+    corpus_tokens: set[str] | None = None,
+    allowed_stems: set[str] | None = None,
+) -> bool:
+    """Return True only if every qualifier/content word in `keyword` is grounded in product data.
+
+    Generic and store-agnostic: no product, material, or category word lists.
+    """
+    raw_words = re.findall(r"[a-z0-9]+", (keyword or "").casefold())
+    content_words = [
+        w for w in raw_words
+        if len(w) >= 2 and w not in _STOPWORDS and w not in _GENERIC_TRANSACTIONAL_WORDS
+    ]
+    if not content_words:
+        return False
+    c_tokens = corpus_tokens if corpus_tokens is not None else _tokenize(facts_corpus)
+    c_stems = {_stem(t) for t in c_tokens} | set(allowed_stems or set())
+    if facts_corpus:
+        f_toks = set(re.findall(r"[a-z0-9]+", facts_corpus.casefold()))
+        c_tokens = c_tokens | f_toks
+        c_stems = c_stems | {_stem(t) for t in f_toks}
+    for w in content_words:
+        if w in c_tokens or _stem(w) in c_stems:
+            continue
+        return False
+    return True
 
 
 def _compute_title_budget(
@@ -494,11 +541,27 @@ def select_keywords_for_product(
         total_score = round(relevance + exact_title_bonus + trend_sc + intent_sc, 4)
 
         is_trivia = kw_norm.startswith(_INFORMATIONAL_ONLY_PREFIXES)
-        primary_eligible = _is_primary_eligible(
+        is_price_disc = is_price_or_discount_phrase(kw)
+        all_grounded = are_all_qualifiers_grounded(
             kw,
-            title_budget=title_budget,
-            is_trivia_question=is_trivia,
+            facts_corpus,
+            corpus_tokens=corpus_tokens,
+            allowed_stems=set(profile.get("allowed_stems") or set()),
         )
+        if not all_grounded:
+            rejected_keywords.append({"keyword": kw, "reason": "ungrounded_qualifier"})
+        if is_price_disc:
+            rejected_keywords.append({"keyword": kw, "reason": "price_or_discount_phrase"})
+        primary_eligible = (
+            all_grounded
+            and not is_price_disc
+            and _is_primary_eligible(
+                kw,
+                title_budget=title_budget,
+                is_trivia_question=is_trivia,
+            )
+        )
+        copy_eligible = all_grounded and not is_price_disc and not is_trivia
         providers = list(idea.get("providers") or [idea.get("provider") or "Google Autocomplete"])
         scored_candidates.append({
             "keyword": kw,
@@ -508,6 +571,9 @@ def select_keywords_for_product(
             "intent": idea.get("intent") or intents[0],
             "is_commercial": bool(set(intents) & {"commercial", "transactional"}),
             "is_trivia_question": is_trivia,
+            "is_price_or_discount": is_price_disc,
+            "all_qualifiers_grounded": all_grounded,
+            "copy_eligible": copy_eligible,
             "primary_eligible": primary_eligible,
             "is_price_or_question": _is_price_or_question(kw, is_trivia),
             "source": idea.get("source") or "google_autocomplete",
@@ -570,6 +636,9 @@ def select_keywords_for_product(
             "intent": "commercial",
             "is_commercial": False,
             "is_trivia_question": False,
+            "is_price_or_discount": False,
+            "all_qualifiers_grounded": True,
+            "copy_eligible": True,
             "primary_eligible": _is_primary_eligible(
                 prod_kw,
                 title_budget=title_budget,
@@ -649,8 +718,14 @@ def select_keywords_for_product(
     commercial_supporting: list[dict[str, Any]] = []
     informational_list: list[dict[str, Any]] = []
     long_tail: list[dict[str, Any]] = []
+    research_only: list[dict[str, Any]] = []
 
     for cand in remaining:
+        # Ungrounded qualifiers or price/discount phrases stay in research panel ONLY
+        # and are never promoted to supporting_keywords / tags / copy.
+        if not cand.get("all_qualifiers_grounded", True) or cand.get("is_price_or_discount", False):
+            research_only.append(cand)
+            continue
         if cand.get("is_trivia_question"):
             informational_list.append(cand)
         elif cand.get("is_price_or_question") or cand["word_count"] > _PRIMARY_MAX_WORDS or len(cand["keyword"]) > title_budget:
@@ -666,16 +741,16 @@ def select_keywords_for_product(
         else:
             informational_list.append(cand)
 
-    # Fill supporting keywords with commercial terms first, then long-tail / non-trivia
-    # product matches up to max_supporting so trending mode can reach 4-5 supporting keywords.
+    # Fill supporting keywords ONLY with grounded, non-price/discount, non-trivia candidates.
     supporting = list(commercial_supporting)
     used_sup = {primary["keyword"], *(c["keyword"] for c in supporting)}
     if len(supporting) < max_supporting:
         for cand in remaining:
             if (
                 cand["keyword"] not in used_sup
-                and not cand["is_trivia_question"]
-                and cand["word_count"] >= 3
+                and cand.get("copy_eligible", True)
+                and not cand.get("is_price_or_question")
+                and cand["word_count"] >= 2
             ):
                 supporting.append(cand)
                 used_sup.add(cand["keyword"])
@@ -683,7 +758,7 @@ def select_keywords_for_product(
                     break
     if len(supporting) < max_supporting:
         for cand in informational_list:
-            if cand["keyword"] not in used_sup and not cand["is_trivia_question"]:
+            if cand["keyword"] not in used_sup and cand.get("copy_eligible", True):
                 supporting.append(cand)
                 used_sup.add(cand["keyword"])
                 if len(supporting) >= max_supporting:
@@ -694,7 +769,7 @@ def select_keywords_for_product(
         for cand in remaining:
             if (
                 cand["keyword"] not in used_lt
-                and not cand["is_trivia_question"]
+                and cand.get("copy_eligible", True)
                 and cand["word_count"] >= 3
                 and len(long_tail) < max_long_tail
             ):
@@ -746,6 +821,7 @@ def select_keywords_for_product(
         "commercial_supporting_keywords": [c["keyword"] for c in commercial_supporting],
         "informational_keywords": [c["keyword"] for c in informational_list[:5]],
         "long_tail_keywords": [c["keyword"] for c in long_tail],
+        "research_only_keywords": [c["keyword"] for c in research_only],
         "commercial_keywords_available": commercial_available,
         "commercial_relevance_status": commercial_relevance_status,
         "intent_summary": intent_summary,

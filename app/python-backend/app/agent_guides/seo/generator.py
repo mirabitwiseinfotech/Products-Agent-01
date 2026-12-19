@@ -77,6 +77,94 @@ def _clean_description_html(html: str) -> str:
     return s
 
 
+def _is_brand_first(seo_title: str, vendor: str) -> bool:
+    """Return True if seo_title starts with the brand/vendor followed by a separator."""
+    t = (seo_title or "").strip()
+    v = (vendor or "").strip()
+    if not t or not v:
+        return False
+    pattern = re.compile(rf"^\s*{re.escape(v)}\s*[:|\-–—]\s+", re.IGNORECASE)
+    return bool(pattern.match(t))
+
+
+def _ensure_brand_last(seo_title: str, vendor: str) -> str:
+    """Reorder '{Brand}: {Rest}' / '{Brand} | {Rest}' to '{Rest} | {Brand}' so brand is last."""
+    t = (seo_title or "").strip()
+    v = (vendor or "").strip()
+    if not t or not v:
+        return t
+    m = re.match(rf"^\s*({re.escape(v)})\s*[:|\-–—]\s+(.+?)\s*$", t, re.IGNORECASE)
+    if not m:
+        return t
+    brand_part = m.group(1).strip()
+    rest = m.group(2).strip(" -|:,")
+    if not rest:
+        return t
+    return f"{rest} | {brand_part}"
+
+
+_ALT_PROMO_TOKENS = frozenset({
+    "buy", "shop", "order", "online", "price", "prices", "cost", "cheap",
+    "cheapest", "discount", "discounts", "deal", "deals", "offer", "offers", "sale",
+})
+
+
+def _build_clean_alt_text(
+    raw_alt: str,
+    *,
+    product_title: str,
+    vendor: str = "",
+    product_type: str = "",
+    facts_corpus: str = "",
+) -> str:
+    """Return plain-text descriptive alt text (product name + brand or one grounded attribute).
+
+    Never returns comma-separated keyword lists or promotional/price phrasing.
+    """
+    title = _strip_markdown_and_html(product_title)
+    brand = _strip_markdown_and_html(vendor)
+    ptype = _strip_markdown_and_html(product_type)
+    cleaned = _strip_markdown_and_html(raw_alt)
+
+    def _fallback() -> str:
+        if title and brand and brand.casefold() not in title.casefold():
+            cand = f"{title} by {brand}"
+            if len(cand) <= 125:
+                return cand
+        if title and ptype and ptype.casefold() not in title.casefold():
+            cand = f"{title} - {ptype}"
+            if len(cand) <= 125:
+                return cand
+        return (title or brand)[:125].strip()
+
+    if not cleaned or len(cleaned) < 5 or len(cleaned) > 125:
+        return _fallback()
+    # Reject comma-separated keyword lists (e.g. "... - buy X, X online")
+    if "," in cleaned and len([p for p in cleaned.split(",") if p.strip()]) >= 2:
+        # Allow a normal phrase with 1 comma only if it has no promo tokens and is descriptive
+        alt_toks = set(re.findall(r"[a-z0-9]+", cleaned.casefold()))
+        if alt_toks & _ALT_PROMO_TOKENS or len(cleaned.split(",")) >= 3:
+            return _fallback()
+    # Reject promotional/transactional phrasing in alt text
+    alt_toks = set(re.findall(r"[a-z0-9]+", cleaned.casefold()))
+    if alt_toks & _ALT_PROMO_TOKENS:
+        return _fallback()
+    # Reject if alt text introduces ungrounded qualifiers not in product data
+    if facts_corpus and not _facts_support_keyword(cleaned, facts_corpus, title):
+        return _fallback()
+    return cleaned
+
+
+def _is_copy_safe_keyword(keyword: str, facts_corpus: str, product_title: str = "") -> bool:
+    """Return True only if keyword has all qualifiers grounded and is not a price/discount phrase."""
+    from app.services.keyword_selection_service import is_price_or_discount_phrase
+
+    kw = str(keyword or "").strip()
+    if not kw or is_price_or_discount_phrase(kw):
+        return False
+    return _facts_support_keyword(kw, facts_corpus, product_title)
+
+
 def _contains_primary_keyword(text: str, primary_keyword: str) -> bool:
     if not primary_keyword:
         return True
@@ -400,10 +488,12 @@ def _enforce_seo_title_length(
     vendor: str = "",
     identity_profile: dict[str, Any] | None = None,
 ) -> str:
-    """Deterministically enforce 30-60 chars on seo_title instead of failing on length."""
+    """Deterministically enforce 30-60 chars and brand-last ordering on seo_title."""
     t = re.sub(r"\s+", " ", (seo_title or "").strip()).strip(" -|:,")
     if not t:
         return ""
+    if vendor:
+        t = _ensure_brand_last(t, vendor)
 
     if len(t) > 60:
         # First drop trailing brand / qualifier segments separated by | or -
@@ -876,6 +966,7 @@ class SeoGenerator:
         target_support = [
             k for k in (selection.get("supporting_keywords") or [])
             if k.casefold() != target_primary.casefold()
+            and _is_copy_safe_keyword(k, facts_corpus, title)
         ][:_kw_cap]
 
         for attempt in range(max_attempts):
@@ -895,6 +986,9 @@ class SeoGenerator:
                 f"- product_description_suggestion: {_rules['description'][0]}-{_rules['description'][1]} keywords\n"
                 f"- suggested_tags: {_rules['tags'][0]}-{_rules['tags'][1]} keywords\n"
                 "- FACTUALITY: Never invent facts (purity, weight, stones, price, discounts, delivery) that are not in the product data.\n"
+                "- NO PRICE/DISCOUNT OR UNGROUNDED TERMS: Never write price, cheap, discount, offer, deal, or ungrounded qualifiers into title, meta, description, tags, or alt text.\n"
+                "- TITLE ORDER: Put the product name / primary keyword FIRST and the brand/vendor LAST (never brand-first like 'Brand: Product').\n"
+                "- ALT TEXT: Describe the product in plain text (product name + brand or one verified attribute). Never write keyword lists or buy/online/price phrasing.\n"
                 "- FORMATTING: Plain text only (no markdown, no HTML) for seo_title_suggestion, seo_description_suggestion, alt_text, and suggested_tags. "
                 "In product_description_suggestion, use clean HTML (no raw markdown like **...**).\n"
             )
@@ -1509,8 +1603,18 @@ class SeoGenerator:
                 if len(_matched_keywords(" ".join(aligned_tags), _all_target_kws)) > _tag_max:
                     aligned_tags = _trim_tags_to_kw_limit(aligned_tags, _all_target_kws, _tag_max)
             if sorted(aligned_tags) != sorted(str(t) for t in tags):
-                proposed_updates_out["tags"] = [_strip_markdown_and_html(t) for t in aligned_tags if _strip_markdown_and_html(t)]
-                field_reasons["tags"] = "Suggested Shopify tags aligned with product attributes and researched keywords."
+                existing_tag_set = {str(t).strip().casefold() for t in tags if str(t).strip()}
+                clean_tags: list[str] = []
+                for t in aligned_tags:
+                    ct = _strip_markdown_and_html(t)
+                    if not ct:
+                        continue
+                    # Keep pre-existing merchant tags; gate any newly added tag by grounding + no price/discount
+                    if ct.casefold() in existing_tag_set or _is_copy_safe_keyword(ct, facts_corpus, title):
+                        clean_tags.append(ct)
+                if sorted(clean_tags) != sorted(str(t) for t in tags):
+                    proposed_updates_out["tags"] = clean_tags
+                    field_reasons["tags"] = "Suggested Shopify tags aligned with product attributes and researched keywords."
 
         # Product highlights, Image SEO suggestions, FAQs, and Seasonal/Local opportunities
         raw_highlights = result.get("product_highlights") if isinstance(result.get("product_highlights"), list) else []
@@ -1518,9 +1622,15 @@ class SeoGenerator:
 
         raw_img_seo = result.get("image_seo") if isinstance(result.get("image_seo"), dict) else {}
         default_filename = f"{suggested_handle or raw_slug}.jpg"
-        _raw_alt = str(raw_img_seo.get("alt_text") or "").strip() or (f"{title} by {vendor}" if vendor else title)
+        _raw_alt = str(raw_img_seo.get("alt_text") or "").strip()
         image_seo = {
-            "alt_text": _strip_markdown_and_html(_raw_alt),
+            "alt_text": _build_clean_alt_text(
+                _raw_alt,
+                product_title=title,
+                vendor=vendor,
+                product_type=product_type,
+                facts_corpus=facts_corpus,
+            ),
             "filename": re.sub(r"[^a-z0-9._-]+", "-", str(raw_img_seo.get("filename") or default_filename).strip().lower()).strip("-") or default_filename,
             "keywords": [
                 str(k).strip()
@@ -1568,6 +1678,7 @@ class SeoGenerator:
             "commercial_supporting_keywords": selection.get("commercial_supporting_keywords") or [],
             "informational_keywords": selection.get("informational_keywords") or [],
             "long_tail_keywords": selection.get("long_tail_keywords") or [],
+            "research_only_keywords": selection.get("research_only_keywords") or [],
             "commercial_keywords_available": bool(selection.get("commercial_keywords_available")),
             "commercial_relevance_status": selection.get("commercial_relevance_status") or "Limited Commercial Evidence (Informational Only)",
             "intent_summary": selection.get("intent_summary") or {},
@@ -1868,6 +1979,7 @@ class SeoGenerator:
             "commercial_supporting_keywords": selection.get("commercial_supporting_keywords") or [],
             "informational_keywords": selection.get("informational_keywords") or [],
             "long_tail_keywords": selection.get("long_tail_keywords") or [],
+            "research_only_keywords": selection.get("research_only_keywords") or [],
             "commercial_keywords_available": bool(selection.get("commercial_keywords_available")),
             "commercial_relevance_status": selection.get("commercial_relevance_status") or "Limited Commercial Evidence (Informational Only)",
             "intent_summary": selection.get("intent_summary") or {},
