@@ -1080,7 +1080,16 @@ class BulkJobService:
                     if imp_type == "image":
                         try:
                             from app.agent.workflows.image_generate_attach import attach_generated_image
-                            await attach_generated_image(summary, existing_pending, proposal_collection, store, message)
+                            _img_gen = await attach_generated_image(summary, existing_pending, proposal_collection, store, message)
+                            try:
+                                if (_img_gen or summary.get("generated_image")) and not summary.get("generated_image_error") and proposal_collection is not None and existing_pending.get("_id") is not None:
+                                    summary["is_read_only"] = False
+                                    summary["approval_status"] = "pending"
+                                    summary["lifecycle_status"] = "pending"
+                                    summary["status"] = "pending"
+                                    proposal_collection.update_one({"_id": existing_pending["_id"]}, {"$set": {"approval_status": "pending", "lifecycle_status": "pending", "status": "pending", "is_read_only": False}})
+                            except Exception as _st_exc:
+                                logger.warning("Could not mark generated image proposal pending for %s: %s", pid, _st_exc)
                         except Exception as _gen_exc:
                             logger.warning("Auto image generation skipped for %s: %s", pid, _gen_exc)
                             summary["generated_image_error"] = str(_gen_exc)
